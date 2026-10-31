@@ -1,0 +1,145 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/.next-drill/
+/.next-keyless/
+/.next-e2e/
+/.next-trip/
+/.next-tripsim/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# android release signing keys (never commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+.env.e2e
+# local env dumps + android build artifacts (never commit)
+vercel-prod.env
+*.apk
+
+# vercel
+.vercel
+public/hero-dish-*.png
+public/hero-dish-user-*.jpg
+public/hero-feast-*.jpg
+nul
+.kilo/
+*.txt
+*.json
+*.log
+!package.json
+!package-lock.json
+!capacitor.config.json
+
+!tsconfig.json
+!next.config.ts
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# testing reports
+/test-results/
+/playwright-report/
+lint_report.txt
+
+# miscellaneous
+*.png
+!public/*.png
+
+.vercel
+.env*.local
+
+# ── GSD baseline (auto-generated) ──
+.gsd
+.gsd-id
+.mcp.json
+.bg-shell/
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.code-workspace
+.env
+.env.*
+!.env.example
+onboarding/*.json
+env
+node_modules/
+.next/
+dist/
+build/
+release/
+__pycache__/
+*.pyc
+.venv/
+venv/
+target/
+vendor/
+coverage/
+.cache/
+tmp/
+superpowers/
+.superpowers/
+.gemini/
+.codex/
+graphify-out/
+
+# chrome profiles
+.chrome-profile/
+.chrome-profile-headful/
+
+scripts/bin/
+.secrets/
+
+# git worktrees
+.worktrees/
+
+# ── root cleanup (2026-08-06) ──
+/password.md
+/graphify-out/
+/.graphify_detect.json
+/skills-lock.json
+*.tsbuildinfo
+
+.opencode/goals/state.json.sessions/
+.opencode/goals/state.json.lock
+.opencode/goals/state.json.lock.claims-v2/
+
+.worktrees/
+
+# local agent config (never commit)
+.claude/

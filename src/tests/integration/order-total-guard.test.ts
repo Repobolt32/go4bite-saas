@@ -1,0 +1,66 @@
+import { describe, it, expect, afterAll } from 'vitest';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+// HUNT-004: create_order_with_items must recompute total_amount server-side.
+// A tampered client total (1) must be corrected to line_sum + fee - discount.
+// Tagged fixture only; swept in afterAll with 0-row verification.
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const serviceKey =
+  process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const isDBConfigured =
+  supabaseUrl && !supabaseUrl.includes('your-project') && serviceKey !== '' && serviceKey !== 'placeholder';
+
+const TAG = `ZZ-VERIFY-H004-${Date.now()}`;
+const createdIds: string[] = [];
+let admin: SupabaseClient;
+
+describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
+  it('corrects a tampered client total to the recomputed value', async () => {
+    admin = createClient(supabaseUrl, serviceKey);
+    const p_order = {
+      customer_name: TAG,
+      customer_phone: '9000000001',
+      delivery_address: 'verify address, Test City',
+      items: [{ name: 'X', price: 100, quantity: 2 }],
+      total_amount: 1,
+      payment_method: 'cod',
+      payment_status: 'pending',
+      order_status: 'confirmed',
+      lat: 24.79,
+      lng: 85.0,
+      delivery_fee: 45,
+      discount_amount: 0,
+    };
+    const p_items = [{ menu_item_id: null, price_at_order: 100, quantity: 2 }];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: orderId, error } = await admin.rpc('create_order_with_items' as any, {
+      p_order,
+      p_items,
+    });
+    expect(error).toBeNull();
+    expect(orderId).toBeTruthy();
+    createdIds.push(orderId as string);
+
+    const { data: row, error: readError } = await admin
+      .from('orders')
+      .select('total_amount')
+      .eq('id', orderId as string)
+      .single();
+    expect(readError).toBeNull();
+    expect(Number((row as { total_amount: number }).total_amount)).toBe(245);
+  });
+
+  afterAll(async () => {
+    if (!isDBConfigured) return;
+    const svc = createClient(supabaseUrl, serviceKey);
+    for (const id of createdIds) {
+      await svc.from('order_items').delete().eq('order_id', id);
+      await svc.from('orders').delete().eq('id', id);
+    }
+    const { count } = await svc
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('customer_name', TAG);
+    expect(count ?? -1).toBe(0);
+  });
+});

@@ -1,0 +1,491 @@
+'use client';
+
+import { useState, useEffect, memo } from 'react';
+import { motion } from 'framer-motion';
+import { CheckCircle2, Truck, MapPin, Zap, Bike, Printer, AlertTriangle } from 'lucide-react';
+import type { OrderRecord } from '@/types/orders';
+import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
+import PrepTimer from './PrepTimer';
+import RiderPanel from './RiderPanel';
+import PickupOtpPanel from './PickupOtpPanel';
+import ReturnControl from './ReturnControl';
+import ReturnOtpPanel from './ReturnOtpPanel';
+import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import RapidoDispatch from './RapidoDispatch';
+
+
+interface OrderCardProps {
+  order: OrderRecord;
+  updating: boolean;
+  // Optional for cancelled-order Food Returns cards only — all other callers
+  // (Kitchen/Dispatched/Pending Acceptance) must pass these lifecycle handlers.
+  // Guards below make missing handlers a no-button rather than a silent no-op.
+  onAccept?: (id: string) => void;
+  onFoodReady?: (id: string) => void;
+  onDispatch?: (id: string) => void;
+  onMarkDelivered?: (orderId: string) => void;
+  onConfirmDeliveryOverride?: (orderId: string) => void;
+  onBookRapido?: (orderId: string) => void;
+  onUnbookRapido?: (orderId: string) => void;
+  recommendation?: BatchRecommendationResult | null;
+  anchorFriendlyId?: string;
+  onCombine?: (orderAId: string, orderBId: string) => void;
+  combinedRiderName?: string | null;
+  mergeAlert?: LostBatchAlert | null;
+  onMerge?: (orderAId: string, orderBId: string) => void;
+  dispatchError?: string | null;
+  onPrintBill?: (id: string) => void;
+  onPrintKot?: (id: string) => void;
+  hasPendingReturn?: boolean;
+  onReturnResolved?: () => void;
+  showReturnOtp?: boolean;
+}
+
+const statusBadge = (status: string | null) => {
+  const colors: Record<string, string> = {
+    confirmed: 'bg-red-50 text-red-600 border-red-200',
+    preparing: 'bg-yellow-50 text-yellow-600 border-yellow-100',
+    ready: 'bg-amber-50 text-amber-600 border-amber-100',
+    awaiting_pickup_otp: 'bg-blue-50 text-blue-600 border-blue-200',
+    out_for_delivery: 'bg-orange-50 text-orange-600 border-orange-100',
+    delivered: 'bg-green-50 text-green-600 border-green-100',
+    cancelled: 'bg-gray-50 text-gray-500 border-gray-200',
+  };
+  return `px-3 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border ${colors[status || 'confirmed'] || colors.confirmed}`;
+};
+
+function OFDElapsedTimer({ startedAt, isRapido, overdueAfter = 60, remindPhone, orderId }: { startedAt: string | null; isRapido: boolean; overdueAfter?: number; remindPhone?: string | null; orderId?: string }) {
+  const [elapsedMin, setElapsedMin] = useState(0);
+
+  useEffect(() => {
+    if (!startedAt) return;
+    const update = () => {
+      const started = new Date(startedAt).getTime();
+      if (Number.isFinite(started)) {
+        setElapsedMin(Math.floor((Date.now() - started) / 60000));
+      }
+    };
+    update();
+    const interval = setInterval(update, 30000);
+    return () => clearInterval(interval);
+  }, [startedAt]);
+
+  const isOverdue = elapsedMin >= overdueAfter;
+
+  return (
+    <div className={`p-3 rounded-2xl border ${isOverdue ? 'border-red-200 bg-red-50' : 'border-orange-200 bg-orange-50'}`}>
+      <p
+        className={`text-[11px] font-semibold flex items-center justify-between ${
+          isOverdue ? 'text-red-700' : 'text-orange-700'
+        }`}
+      >
+        <span>{isRapido ? '🛵 Out with Rapido' : '📦 Out (manual dispatch)'}</span>
+        <span>{elapsedMin}m elapsed {isOverdue && `⚠️ Overdue (>${overdueAfter}m)`}</span>
+      </p>
+      {isOverdue && remindPhone && (
+        <a
+          href={`https://wa.me/91${remindPhone}?text=${encodeURIComponent(`Reminder: order ${orderId} has been out for delivery ${elapsedMin} min. Please update the status.`)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="ml-2 font-semibold underline"
+        >
+          Remind rider
+        </a>
+      )}
+    </div>
+  );
+}
+
+function OrderCardInner({
+  order,
+  updating,
+  onAccept,
+  onFoodReady,
+  onDispatch,
+  onMarkDelivered,
+  onConfirmDeliveryOverride,
+  onBookRapido,
+  onUnbookRapido,
+  recommendation,
+  anchorFriendlyId,
+  onCombine,
+  combinedRiderName,
+  mergeAlert,
+  onMerge,
+  dispatchError,
+  onPrintBill,
+  onPrintKot,
+  hasPendingReturn,
+  onReturnResolved,
+  showReturnOtp,
+}: OrderCardProps) {
+  const [recDismissed, setRecDismissed] = useState(false);
+  const [mergeDismissed, setMergeDismissed] = useState(false);
+  // Rider presence, reported up by RiderPanel (null = unknown → fail open).
+  const [riderOnline, setRiderOnline] = useState<boolean | null>(null);
+  const riderOffline = riderOnline === false;
+  const isBatchedTrip = !!order.batch_id;
+  const isRapidoBooked = !!order.rapido_booked_at;
+  // The server refuses batched-trip dispatch for offline riders (E4), so the
+  // button is disabled up-front. Solo dispatch has no online check server-side,
+  // so it stays enabled — the chip still warns.
+  const showRecommend =
+    order.order_status === 'ready' &&
+    !order.rider_id &&
+    !order.batch_id &&
+    recommendation &&
+    onCombine &&
+    !recDismissed;
+  const showCombined =
+    order.order_status === 'ready' &&
+    order.batch_id &&
+    order.rider_id;
+  const showMerge =
+    mergeAlert &&
+    onMerge &&
+    !mergeDismissed &&
+    !order.batch_id;
+  return (
+    <motion.div
+      layout="position"
+      initial={{ opacity: 0, x: -20 }}
+      animate={{ opacity: 1, x: 0 }}
+      exit={{ opacity: 0, scale: 0.95 }}
+      className={`glass-card p-6 ${updating ? 'opacity-70 pointer-events-none' : ''}`}
+    >
+      <div className="flex flex-col gap-4">
+        {/* Header */}
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-3">
+            <span className="text-primary/60 font-mono font-bold text-xs bg-primary/5 px-2 py-1 rounded-lg">
+              {formatFriendlyId(order.friendly_id, order.id)}
+            </span>
+            <span className={statusBadge(order.order_status)}>
+              {order.order_status?.replace(/_/g, ' ')}
+            </span>
+            {order.delivery_override_reason ? (
+              <span
+                title={order.delivery_override_reason}
+                className="px-3 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border bg-amber-50 text-amber-700 border-amber-200"
+              >
+                Owner override · {order.delivery_override_reason.length > 60 ? order.delivery_override_reason.slice(0, 57) + '…' : order.delivery_override_reason}
+              </span>
+            ) : null}
+            {isRapidoBooked && (
+              <span className="px-2.5 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border border-orange-300 bg-orange-100 text-orange-700 flex items-center gap-1">
+                <Bike size={11} className="shrink-0" /> Rapido
+              </span>
+            )}
+            {order.prep_deadline && order.order_status === 'preparing' && (
+              <PrepTimer prepDeadline={order.prep_deadline} />
+            )}
+          </div>
+          <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
+          <p className="text-[10px] font-bold text-slate-400">{order.customer_phone}</p>
+        </div>
+
+        {/* Items */}
+        <div className="flex flex-wrap gap-1">
+          {order.items.map((item) => (
+            <span key={item.id ?? `${item.name}-${item.quantity}`} className="text-[9px] bg-slate-50 px-2 py-0.5 rounded-md text-slate-600 font-bold">
+              {item.quantity}x {item.name}
+            </span>
+          ))}
+        </div>
+
+        {/* Delivery */}
+        <div className="flex items-center gap-2 text-[10px] text-slate-400">
+          <MapPin size={12} />
+          <span className="line-clamp-1">{order.delivery_address}</span>
+          {order.rider_earning != null && order.rider_earning > 0 && (
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap">
+              Rider earns ₹{order.rider_earning}
+            </span>
+          )}
+          {order.total_amount && (
+            <span className="font-semibold text-slate-800 ml-auto">INR {order.total_amount}</span>
+          )}
+        </div>
+
+        {/* Rider Panel */}
+        <RiderPanel
+          orderId={order.id}
+          orderStatus={order.order_status || 'confirmed'}
+          riderId={order.rider_id}
+          riderPhone={order.rider_phone}
+          onPresence={setRiderOnline}
+        />
+
+        {/* Offline chip: visible prevention instead of a blocked-click alert */}
+        {order.rider_id && riderOffline && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3">
+            <p className="text-[11px] font-semibold text-amber-800">
+              {isBatchedTrip
+                ? 'Rider offline — trip won\u2019t dispatch'
+                : 'Rider offline'}
+            </p>
+          </div>
+        )}
+
+        {/* Rapido fallback — collapsed icon on EVERY card, display-only (zero DB writes) */}
+        <div className="flex justify-end">
+          <RapidoDispatch
+            orderId={order.id}
+            friendlyId={order.friendly_id}
+            customerName={order.customer_name}
+            customerPhone={order.customer_phone}
+            deliveryAddress={order.delivery_address}
+            lat={order.lat ?? null}
+            lng={order.lng ?? null}
+            totalAmount={order.total_amount}
+          />
+        </div>
+
+        {/* Rapido booking controls */}
+        {!isRapidoBooked &&
+          !order.rider_id &&
+          ['preparing', 'ready'].includes(order.order_status ?? '') &&
+          onBookRapido && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={updating}
+                onClick={() => onBookRapido(order.id)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-700 text-[9px] font-semibold uppercase tracking-wide transition-colors disabled:opacity-50"
+              >
+                <Bike size={12} className="shrink-0" />
+                Book Rapido
+              </button>
+            </div>
+          )}
+
+        {isRapidoBooked && order.order_status !== 'out_for_delivery' && (
+          <div className="flex items-center justify-between p-2.5 rounded-xl border border-orange-200 bg-orange-50/70">
+            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 text-[9px] font-semibold uppercase tracking-wide border border-orange-300">
+              <Bike size={12} className="shrink-0" />
+              Booked for Rapido
+            </span>
+            {onUnbookRapido && (
+              <button
+                type="button"
+                disabled={updating}
+                onClick={() => onUnbookRapido(order.id)}
+                className="text-[10px] font-semibold text-orange-600 hover:text-orange-800 underline underline-offset-2 disabled:opacity-50"
+              >
+                Unbook
+              </button>
+            )}
+          </div>
+        )}
+
+        {order.order_status === 'out_for_delivery' && (
+          <OFDElapsedTimer
+            startedAt={order.rider_started_at ?? order.updated_at}
+            isRapido={isRapidoBooked}
+            overdueAfter={order.rider_id ? 90 : 60}
+            remindPhone={order.rider_id ? order.rider_phone : null}
+            orderId={order.id}
+          />
+        )}
+
+        {/* Inline dispatch failure (replaces alert() — visible on a busy screen) */}
+        {dispatchError && (
+          <div className="rounded-2xl border border-red-200 bg-red-50 p-3">
+            <p className="text-[11px] font-semibold text-red-700">{dispatchError}</p>
+          </div>
+        )}
+
+        {/* Batch recommend block (Phase 2): ready + unassigned + engine match */}
+        {showRecommend && recommendation && onCombine && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-2">
+            <p className="text-[11px] font-semibold text-amber-800 flex items-center gap-1.5">
+              <Zap size={13} className="shrink-0" />
+              <span>
+                RECOMMEND: Batch onto {recommendation.riderName || 'Rider'}&apos;s trip
+                (Order A {anchorFriendlyId ? formatFriendlyId(anchorFriendlyId, recommendation.orderAId) : formatFriendlyId(null, recommendation.orderAId)})
+              </span>
+            </p>
+            <p className="text-[10px] font-bold text-amber-700">
+              1 rider · 1 trip · 2 stops
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => onCombine(recommendation.orderAId, recommendation.orderBId)}
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide transition-colors"
+              >
+                <CheckCircle2 size={14} /> Combine with {recommendation.riderName || 'Rider'}
+              </button>
+              <button
+                onClick={() => setRecDismissed(true)}
+                className="flex-1 px-4 py-2.5 bg-white text-amber-700 rounded-xl border border-amber-200 hover:bg-amber-100 text-[10px] font-semibold uppercase tracking-wide transition-colors"
+              >
+                Assign solo
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Post-hoc merge banner (B4): both stops already held by one rider */}
+        {showMerge && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 space-y-2">
+            <p className="text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5">
+              <Zap size={13} className="shrink-0" />
+              <span>
+                {`Both stops already with ${mergeAlert.riderName || 'Rider'} — tap Merge to combine into 1 trip.`}
+              </span>
+            </p>
+            <p className="text-[10px] font-bold text-emerald-700">
+              {`Solo ₹${mergeAlert.soloA}+₹${mergeAlert.soloB} → Trip ₹${mergeAlert.tripEarning}`}
+            </p>
+            <p className="text-[10px] font-bold text-emerald-700">
+              {`window closes when rider taps Start Riding`}
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => onMerge(mergeAlert.orderAId, mergeAlert.orderBId)}
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide transition-colors"
+              >
+                <CheckCircle2 size={14} /> Merge into 1 trip
+              </button>
+              <button
+                onClick={() => setMergeDismissed(true)}
+                className="flex-1 px-4 py-2.5 bg-white text-emerald-700 rounded-xl border border-emerald-200 hover:bg-emerald-100 text-[10px] font-semibold uppercase tracking-wide transition-colors"
+              >
+                Not now
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Just-combined banner: Dispatch moves BOTH stops together */}
+        {showCombined && (
+          <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3">
+            <p className="text-[11px] font-semibold text-blue-800">
+              Combined{combinedRiderName ? ` with ${combinedRiderName}` : ''} · Stop 2 of 2 — tap Dispatch
+            </p>
+          </div>
+        )}
+
+        {/* Action Buttons */}
+        <div className="flex gap-2">
+          {order.order_status === 'confirmed' && onAccept && (
+            <>
+              {onPrintKot && (
+                <button
+                  type="button"
+                  onClick={() => onPrintKot(order.id)}
+                  disabled={updating}
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-white text-gray-700 rounded-xl border border-gray-200 hover:bg-gray-50 text-[10px] font-semibold uppercase tracking-wide btn-press disabled:opacity-50"
+                >
+                  <Printer size={14} /> KOT
+                </button>
+              )}
+              <button
+                onClick={() => onAccept(order.id)}
+                className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide btn-press"
+              >
+                <CheckCircle2 size={14} /> Accept (5 min)
+              </button>
+            </>
+          )}
+          {order.order_status === 'preparing' && onFoodReady && (
+            <>
+              {onPrintKot && (
+                <button
+                  type="button"
+                  onClick={() => onPrintKot(order.id)}
+                  disabled={updating}
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-white text-gray-700 rounded-xl border border-gray-200 hover:bg-gray-50 text-[10px] font-semibold uppercase tracking-wide btn-press disabled:opacity-50"
+                >
+                  <Printer size={14} /> KOT
+                </button>
+              )}
+              <button
+                onClick={() => onFoodReady(order.id)}
+                className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-emerald-50 text-emerald-600 rounded-xl border border-emerald-100 hover:bg-emerald-600 hover:text-white text-[10px] font-semibold uppercase tracking-wide btn-press"
+              >
+                <CheckCircle2 size={14} /> Food Ready
+              </button>
+            </>
+          )}
+          {order.order_status === 'ready' && onDispatch && (
+            <>
+              {onPrintBill && (
+                <button
+                  type="button"
+                  onClick={() => onPrintBill(order.id)}
+                  disabled={updating}
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-white text-gray-700 rounded-xl border border-gray-200 hover:bg-gray-50 text-[10px] font-semibold uppercase tracking-wide btn-press disabled:opacity-50"
+                >
+                  <Printer size={14} /> Bill
+                </button>
+              )}
+              {order.rider_id ? (
+                <div className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-blue-50 text-blue-600 rounded-xl border border-blue-200 text-[10px] font-semibold uppercase tracking-wide cursor-not-allowed">
+                  <Bike size={14} /> Awaiting rider arrival
+                </div>
+              ) : (
+                <button
+                  onClick={() => onDispatch(order.id)}
+                  title="No rider assigned — moves to Out for Delivery without a rider"
+                  className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-blue-500 hover:bg-blue-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide btn-press"
+                >
+                  <Truck size={14} /> Out for Delivery
+                </button>
+              )}
+            </>
+          )}
+          {order.order_status === 'out_for_delivery' && (
+            <>
+              {onPrintBill && (
+                <button
+                  type="button"
+                  onClick={() => onPrintBill(order.id)}
+                  disabled={updating}
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-white text-gray-700 rounded-xl border border-gray-200 hover:bg-gray-50 text-[10px] font-semibold uppercase tracking-wide btn-press disabled:opacity-50"
+                >
+                  <Printer size={14} /> Bill
+                </button>
+              )}
+              {onConfirmDeliveryOverride && !!order.rider_id && (
+                <button
+                  onClick={() => onConfirmDeliveryOverride?.(order.id)}
+                  disabled={updating}
+                  title="Rider at door but proof/GPS failed — credit the rider and record delivery"
+                  className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide btn-press disabled:opacity-40"
+                >
+                  <AlertTriangle size={14} /> Override
+                </button>
+              )}
+              <button
+                onClick={() => onMarkDelivered?.(order.id)}
+                disabled={!!order.rider_id || updating}
+                title={
+                  order.rider_id
+                    ? 'Rider completes delivery'
+                    : undefined
+                }
+                className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide btn-press disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-green-500"
+              >
+                <CheckCircle2 size={14} /> Delivered
+              </button>
+            </>
+          )}
+        </div>
+
+        {order.order_status === 'awaiting_pickup_otp' && (
+          <PickupOtpPanel orderId={order.id} />
+        )}
+
+        {hasPendingReturn && (
+          <>
+            {showReturnOtp && <ReturnOtpPanel orderId={order.id} />}
+            <ReturnControl orderId={order.id} canForceClose onDone={onReturnResolved} />
+          </>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+export default memo(OrderCardInner);

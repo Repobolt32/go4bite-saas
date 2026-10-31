@@ -1,0 +1,223 @@
+@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;700&display=swap');
+@import "tailwindcss";
+@source not "../node_modules";
+
+@custom-variant desk (@media (min-width: 900px));
+
+@theme {
+  --color-primary: #E11D48; /* Hedgehog Red / Rose 600 */
+  --color-primary-dark: #BE123C; /* Rose 700 */
+  --color-primary-light: #FB7185; /* Rose 400 */
+  
+  --color-accent: #10B981; /* Emerald 500 for success/active */
+  --color-accent-dark: #059669;
+  
+  --color-surface: #ffffff;
+  --color-surface-glass: rgba(255, 255, 255, 0.7);
+  --color-surface-muted: #f8fafc;
+  
+  --font-sans: var(--font-jakarta), system-ui, sans-serif;
+  --font-mono: "Fira Code", monospace;
+  
+  --radius-bento: 2rem;
+  --radius-glass: 1.5rem;
+
+  --color-z-bg: #1C1C1C;
+  --color-z-surface: #252525;
+  --color-z-surface-elevated: #2C2C2C;
+  --color-z-border: #363636;
+  --color-z-text-primary: #FFFFFF;
+  --color-z-text-secondary: #9C9C9C;
+  --color-z-text-tertiary: #696969;
+  --color-z-red: #E23744;
+  --color-z-red-dark: #CB202D;
+  --color-z-red-light: #F9E5E7;
+  --color-z-green: #3AB757;
+  --color-z-gold: #F3C117;
+
+  --color-store-bg: #f1f1f2;
+  --color-store-card: #ffffff;
+  --color-store-ink: #2b2622;
+  --color-store-muted: #6f6a63;
+  --color-store-accent: #c1440e;
+  --color-store-pill: #363028;
+
+  --radius-store-sm: 12px;
+  --radius-store-md: 14px;
+  --radius-store-lg: 16px;
+  --radius-store-pill: 999px;
+
+  --font-display: var(--font-jakarta), sans-serif;
+  --font-body: var(--font-jakarta), sans-serif;
+}
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  touch-action: manipulation;
+  overscroll-behavior: contain;
+}
+
+/* --- PREMIUM UTILITIES --- */
+
+/* Flat Surface Utilities */
+.flat-panel {
+  @apply bg-z-surface border border-z-border shadow-md;
+}
+
+.flat-card {
+  @apply bg-z-surface border border-z-border rounded-2xl hover:bg-z-surface-elevated transition-all duration-300;
+}
+
+/* Category Tab Scrollbar Hide */
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.hide-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Bento Card - Hardened Borders */
+.bento-card {
+  @apply border-2 border-slate-100 shadow-md;
+  transition: all 400ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.bento-card:hover {
+  transform: translateY(-8px);
+  box-shadow: 0 30px 60px -15px rgba(0, 0, 0, 0.15);
+}
+
+/* Steam Effect for Hero Image */
+.hero-steam-wrapper {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+  overflow: hidden;
+}
+
+/* Steam Effect for Hero Image - HIGH REALISM */
+.hero-steam-wrapper {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50; /* Ensure on top of all vignettes */
+  overflow: hidden;
+}
+
+.organic-steam {
+  position: absolute;
+  bottom: 28%; /* Aligned with center curry bowl in v2 image */
+  background: radial-gradient(ellipse at center, rgba(255,255,255,0.8) 0%, rgba(255,255,255,0.3) 40%, rgba(255,255,255,0) 80%);
+  filter: blur(12px);
+  opacity: 0;
+  animation: organicRise infinite ease-in-out;
+  transform-origin: bottom center;
+}
+
+/* 5 Progressive Layers for Depth and Variety - Shifted right by 50px (~3%) */
+.steam-1 { width: 40px; height: 120px; right: 27%; animation-duration: 3.5s; animation-delay: 0.0s; }
+.steam-2 { width: 55px; height: 140px; right: 30%; animation-duration: 5.0s; animation-delay: 1.2s; }
+.steam-3 { width: 35px; height: 100px; right: 26%; animation-duration: 4.2s; animation-delay: 2.4s; }
+.steam-4 { width: 60px; height: 160px; right: 31%; animation-duration: 6.0s; animation-delay: 0.6s; }
+.steam-5 { width: 45px; height: 110px; right: 28%; animation-duration: 4.8s; animation-delay: 1.8s; }
+
+@keyframes organicRise {
+  0% {
+    transform: translateY(0) translateX(0) scale(0.6) rotate(0deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.95; /* Significant density increase */
+  }
+  60% {
+    transform: translateY(-90px) translateX(-30px) scale(2.0) rotate(15deg);
+    opacity: 0.6;
+  }
+  85% {
+    opacity: 0.3;
+  }
+  100% {
+    transform: translateY(-220px) translateX(40px) scale(3.8) rotate(-15deg);
+    opacity: 0;
+  }
+}
+
+/* --- STRONG BUTTON UTILITY --- */
+.btn-strong {
+  @apply font-semibold tracking-[0.5px] transition-all active:scale-95;
+  font-family: var(--font-sans);
+}
+
+/* --- OWNER POS SURFACE SYSTEM --- */
+/* Elevation: soft layered shadows replace hard borders (org todo.md texture refresh).
+   Keep .glass-card class name — E2E locators depend on it. */
+:root {
+  --shadow-elev-1: 0 1px 2px rgb(0 0 0 / 0.04), 0 1px 1px rgb(0 0 0 / 0.03);
+  --shadow-elev-2: 0 4px 12px -2px rgb(0 0 0 / 0.06), 0 2px 4px -2px rgb(0 0 0 / 0.04);
+  --shadow-elev-3: 0 12px 32px -8px rgb(0 0 0 / 0.10), 0 4px 8px -4px rgb(0 0 0 / 0.05);
+  --radius-card: 1.25rem;
+  --radius-ctl: 0.75rem;
+}
+
+.glass-card {
+  background: var(--color-surface);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-elev-2);
+  transition: box-shadow 0.2s ease-out, transform 0.2s ease-out;
+}
+
+.glass-card:hover {
+  box-shadow: var(--shadow-elev-3);
+  transform: translateY(-2px) !important;
+}
+
+/* Tap feedback for POS action buttons (consumed in Task 3) */
+.btn-press {
+  transition: transform 0.2s ease-out, background-color 0.2s ease-out, color 0.2s ease-out;
+}
+.btn-press:active {
+  transform: scale(0.98);
+}
+
+/* Jakarta display face for headings. The @theme --font-body token is inert at
+   :root (next/font variables live on <body>), so resolve the var at element level. */
+.font-heading {
+  font-family: var(--font-jakarta), sans-serif;
+}
+
+/* Customer-facing surfaces opt into a 10% smaller type ramp. Scoped to the
+   `.customer-type` wrapper so admin/rider keep the default scale. Line-height
+   tokens are unitless ratios, so they scale with font-size automatically. */
+.customer-type {
+  --text-xs: 0.675rem;
+  --text-sm: 0.7875rem;
+  --text-base: 0.9rem;
+  --text-lg: 1.0125rem;
+  --text-xl: 1.125rem;
+  --text-2xl: 1.35rem;
+  --text-3xl: 1.6875rem;
+  --text-4xl: 2.025rem;
+  --text-5xl: 2.7rem;
+  --text-6xl: 3.375rem;
+  --text-7xl: 4.05rem;
+  --text-8xl: 5.4rem;
+  --text-9xl: 7.2rem;
+}
+
+/* Single source of truth for vertical clearance below the absolute <Header>.
+   Customer pages that render content directly under the header apply this
+   class instead of ad-hoc pt-* utilities, so the logo can never collide with a
+   heading. 6rem clears the tallest header state (desktop logo row + padding). */
+.customer-header-offset {
+  padding-top: 6rem;
+}

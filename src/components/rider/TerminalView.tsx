@@ -1,0 +1,481 @@
+'use client';
+
+import { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Power, TrendingUp, ShoppingBag, Route, Navigation, CheckCircle, AlertCircle, MapPin,
+} from 'lucide-react';
+import OrderBroadcast from './OrderBroadcast';
+import DeliveryConfirmationModal from './DeliveryConfirmationModal';
+import ReturnToRestaurantCard from './ReturnToRestaurantCard';
+import PickupCodeDisplay from './PickupCodeDisplay';
+import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { buildGoogleMapsDirUrl } from '@/lib/navigation';
+import { haversineKm, type LatLng } from '@/lib/batch';
+
+
+
+interface RiderStats {
+  todayEarnings: number;
+  todayDeliveries: number;
+  todayDistanceKm: number;
+}
+
+interface ActiveOrder {
+  id: string;
+  friendly_id: string | null;
+  order_status: string | null;
+  customer_name: string;
+  delivery_address: string;
+  distance_km: number | null;
+  rider_earning: number | null;
+  lat: number | null;
+  lng: number | null;
+  manual_dispatch: boolean | null;
+  batch_id: string | null;
+  batch_index: number | null;
+  rider_accepted_at?: string | null;
+}
+
+
+interface TerminalViewProps {
+  riderId: string;
+  sessionToken: string;
+  isOnline: boolean;
+  geoError: string | null;
+  stats: RiderStats | null;
+  activeOrder?: ActiveOrder | null;
+  activeOrders?: ActiveOrder[];
+  riderPos?: LatLng | null;
+  actionLoading: boolean;
+  onToggleOnline: () => void;
+  onStartRiding: (orderId: string) => void;
+  onArrived: (orderId: string) => void;
+  onDelivered: (orderId: string) => Promise<{ success: boolean; error?: string }>;
+  onAcceptBroadcast: () => void;
+  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
+  restoLat?: number | null;
+  restoLng?: number | null;
+  onReturnVerified?: () => void;
+  payoutConfig?: RiderPayoutConfig;
+}
+
+export default function TerminalView({
+  riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, riderPos, actionLoading,
+  onToggleOnline, onDelivered, onAcceptBroadcast, onArrived,
+  pendingReturns, restoLat, restoLng, onReturnVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
+}: TerminalViewProps) {
+  const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
+  const todayEarnings = stats?.todayEarnings ?? 0;
+  const todayOrders = stats?.todayDeliveries ?? 0;
+  const todayDistance = stats?.todayDistanceKm ?? 0;
+
+  const resolvedActiveOrders = activeOrders
+    ? activeOrders
+    : activeOrder
+      ? [activeOrder]
+      : [];
+
+  // Batch trip: active stops share one batch_id → one grouped card with
+  // per-stop sections in stop order (batch_index). Null batch_id → independent
+  // cards, exactly as before.
+  const isBatchTrip =
+    resolvedActiveOrders.length >= 2 &&
+    resolvedActiveOrders[0].batch_id != null &&
+    resolvedActiveOrders.every((o) => o.batch_id === resolvedActiveOrders[0].batch_id);
+
+  const tripStops = isBatchTrip
+    ? [...resolvedActiveOrders].sort(
+        (a, b) => (a.batch_index ?? 99) - (b.batch_index ?? 99)
+      )
+    : resolvedActiveOrders;
+
+  const tripEarning = tripStops.reduce((sum, o) => sum + (o.rider_earning ?? 0), 0);
+
+  const lastStop = isBatchTrip ? tripStops[tripStops.length - 1] : null;
+  const earlierStops = isBatchTrip ? tripStops.slice(0, -1) : [];
+  const batchNavUrl = (lastStop && lastStop.lat != null && lastStop.lng != null)
+    ? buildGoogleMapsDirUrl(
+        { lat: lastStop.lat, lng: lastStop.lng },
+        earlierStops.map((s) => ({ lat: s.lat, lng: s.lng }))
+      )
+    : '#';
+  const hasOutForDelivery = isBatchTrip && tripStops.some((s) => s.order_status === 'out_for_delivery');
+
+  // Unbatched pair: rider holds exactly 2 orders and the owner has not merged
+  // them yet (both batch_id null). Display-only grouping — no DB writes.
+  const isUnbatchedPair =
+    !isBatchTrip &&
+    resolvedActiveOrders.length === 2 &&
+    resolvedActiveOrders.every((o) => o.batch_id == null);
+
+  const pairStops = isUnbatchedPair
+    ? [...resolvedActiveOrders].sort((a, b) =>
+        (a.rider_accepted_at ?? '').localeCompare(b.rider_accepted_at ?? '')
+      )
+    : [];
+
+  const pairNavUrl = isUnbatchedPair && pairStops[1]?.lat != null && pairStops[1]?.lng != null
+    ? buildGoogleMapsDirUrl(
+        { lat: pairStops[1].lat, lng: pairStops[1].lng },
+        pairStops.slice(0, 1).map((s) => ({ lat: s.lat, lng: s.lng }))
+      )
+    : '#';
+  const hasPairOutForDelivery = isUnbatchedPair && pairStops.some((s) => s.order_status === 'out_for_delivery');
+
+  // Display-only sort: nearest-to-rider stop renders first, while Stop labels
+  // and the combined nav URL stay bound to the true delivery sequence
+  // (batch_index / rider_accepted_at). No position yet → sequence order.
+  const hasRiderPos = riderPos != null
+    && typeof riderPos.lat === 'number' && Number.isFinite(riderPos.lat)
+    && typeof riderPos.lng === 'number' && Number.isFinite(riderPos.lng);
+
+  const byDistanceToRider = (a: ActiveOrder, b: ActiveOrder): number => {
+    if (!hasRiderPos) return 0;
+    if (a.lat == null || a.lng == null) return 1;
+    if (b.lat == null || b.lng == null) return -1;
+    return haversineKm(riderPos!, { lat: a.lat, lng: a.lng })
+      - haversineKm(riderPos!, { lat: b.lat, lng: b.lng });
+  };
+
+  const buildStopRanks = (stops: ActiveOrder[]): Map<string, number> =>
+    new Map(stops.map((o, idx) => [o.id, idx + 1]));
+
+  const batchStopRanks = buildStopRanks(tripStops);
+  const pairStopRanks = buildStopRanks(pairStops);
+
+  const displayStops = (stops: ActiveOrder[]): ActiveOrder[] =>
+    hasRiderPos ? [...stops].sort(byDistanceToRider) : stops;
+
+  const firstBatchStopUndelivered = isBatchTrip
+    ? tripStops.find(s => s.batch_index === 1)?.order_status !== 'delivered'
+    : false;
+
+  const batchDisplayStops = isBatchTrip ? displayStops(tripStops) : [];
+  const pairDisplayStops = isUnbatchedPair ? displayStops(pairStops) : [];
+
+  const renderPerStopNav = (order: ActiveOrder, stopRank: number, totalStops: number) => {
+    if (order.lat == null || order.lng == null) return null;
+    return (
+      <a
+        href={buildGoogleMapsDirUrl({ lat: order.lat, lng: order.lng })}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Navigate to Stop ${stopRank} of ${totalStops}`}
+        data-testid={`stop-nav-${order.id}`}
+        className="w-11 h-11 shrink-0 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-white rounded-xl flex items-center justify-center transition-colors"
+      >
+        <Navigation size={16} className="text-[#E23744]" />
+      </a>
+    );
+  };
+
+  const renderOrderDetails = (order: ActiveOrder) => {
+    const orderPayout = order.distance_km != null
+      ? calculateRiderPayout(order.distance_km, payoutConfig)
+      : null;
+    return (
+      <div className="space-y-3 mb-6">
+        <div className="flex justify-between text-xs font-semibold">
+          <span className="text-[#9C9C9C] font-medium tracking-wide">Customer</span>
+          <span className="text-white">{order.customer_name || 'Premium Guest'}</span>
+        </div>
+        <div className="flex justify-between text-xs font-semibold">
+          <span className="text-[#9C9C9C] font-medium tracking-wide">Address</span>
+          <span className="text-white text-right max-w-[200px]">{order.delivery_address || 'Loading...'}</span>
+        </div>
+        <div className="flex justify-between text-xs font-semibold">
+          <span className="text-[#9C9C9C] font-medium tracking-wide">Distance</span>
+          <span className="text-white">{order.distance_km ?? '?'} km</span>
+        </div>
+        <div className="flex justify-between text-xs font-semibold">
+          <span className="text-[#9C9C9C] font-medium tracking-wide">You earn</span>
+          <span className="text-[#3AB757] font-bold">₹{order.rider_earning ?? orderPayout ?? 0}</span>
+        </div>
+      </div>
+    );
+  };
+
+  const renderOrderActions = (order: ActiveOrder, isBatch = false) => (
+    <>
+      {/* Status-based actions */}
+      {order.order_status === 'preparing' && (
+        <div className="w-full py-4 bg-[#1C1C1C] text-[#696969] border border-[#363636] rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 cursor-not-allowed">
+          ⏳ Waiting for Restaurant Handover...
+        </div>
+      )}
+
+      {/* Part A: rider arrival hands over to the server-enforced OTP gate. */}
+      {order.order_status === 'ready' && (
+        <button
+          onClick={() => onArrived(order.id)}
+          disabled={actionLoading}
+          className="w-full py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+        >
+          {actionLoading ? (
+            <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+          ) : (
+            <><MapPin size={16} /> Arrived at restaurant</>
+          )}
+        </button>
+      )}
+
+      {order.order_status === 'awaiting_pickup_otp' && (
+        <PickupCodeDisplay orderId={order.id} sessionToken={sessionToken} riderId={riderId} />
+      )}
+
+      {order.order_status === 'out_for_delivery' && (
+        isBatch ? (
+          <button
+            onClick={() => setConfirmingOrderId(order.id)}
+            disabled={actionLoading || (isBatch && order.batch_index === 2 && !!firstBatchStopUndelivered)}
+            title={isBatch && order.batch_index === 2 && firstBatchStopUndelivered ? 'Finish stop 1 first' : undefined}
+            className="w-full py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+          >
+            <CheckCircle size={16} /> Delivered
+          </button>
+        ) : (
+          <div className="flex gap-3">
+            <a
+              href={order.lat != null && order.lng != null
+                ? buildGoogleMapsDirUrl({ lat: order.lat, lng: order.lng })
+                : '#'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 py-4 bg-[#252525] border border-[#363636] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2"
+            >
+              <Navigation size={16} /> Navigate
+            </a>
+            <button
+              onClick={() => setConfirmingOrderId(order.id)}
+              disabled={actionLoading}
+              className="flex-1 py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+            >
+              <CheckCircle size={16} /> Delivered
+            </button>
+          </div>
+        )
+      )}
+    </>
+  );
+
+  return (
+    <>
+      {/* Geolocation Error */}
+      {geoError && (
+        <div className="mb-6 p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl flex items-start gap-3">
+          <AlertCircle size={20} className="text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <p className="text-sm font-bold text-amber-400">{geoError}</p>
+            <p className="text-xs text-amber-400/60 mt-1">Location tracking is disabled. You can still accept orders.</p>
+          </div>
+        </div>
+      )}
+
+      {/* Online Toggle */}
+      <button
+        onClick={onToggleOnline}
+        className={`w-full py-4 rounded-2xl flex items-center justify-center gap-4 transition-all active:scale-95 shadow-xl mb-8 border ${
+          isOnline
+            ? 'bg-[#E23744] hover:bg-[#CB202D] text-white border-transparent'
+            : 'bg-[#252525] border-[#363636] text-white hover:bg-[#2C2C2C]'
+        }`}
+      >
+        <Power size={22} className={isOnline ? 'animate-pulse' : ''} />
+        <span className="text-sm font-semibold uppercase tracking-wider">
+          {isOnline ? 'Go Offline' : 'Go Online'}
+        </span>
+      </button>
+
+      {/* Stats Grid — 3 cards */}
+      <div className="grid grid-cols-3 gap-3 mb-4">
+        <div className="bg-[#252525] border border-[#363636] rounded-2xl p-4">
+          <div className="w-8 h-8 bg-[#3AB757]/10 rounded-lg flex items-center justify-center mb-3">
+            <TrendingUp size={16} className="text-[#3AB757]" />
+          </div>
+          <p className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">Earnings</p>
+          <p className="text-xl font-bold mt-0.5">₹{todayEarnings}</p>
+        </div>
+        <div className="bg-[#252525] border border-[#363636] rounded-2xl p-4">
+          <div className="w-8 h-8 bg-blue-500/10 rounded-lg flex items-center justify-center mb-3">
+            <ShoppingBag size={16} className="text-blue-500" />
+          </div>
+          <p className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">Orders</p>
+          <p className="text-xl font-bold mt-0.5">{todayOrders}</p>
+        </div>
+        <div className="bg-[#252525] border border-[#363636] rounded-2xl p-4">
+          <div className="w-8 h-8 bg-amber-500/10 rounded-lg flex items-center justify-center mb-3">
+            <Route size={16} className="text-amber-500" />
+          </div>
+          <p className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">Distance</p>
+          <p className="text-xl font-bold mt-0.5">{todayDistance} km</p>
+        </div>
+      </div>
+
+      {/* Active Order Cards */}
+      <AnimatePresence>
+        {isBatchTrip ? (
+          <motion.div
+            key={`batch-${tripStops[0].batch_id}`}
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            className="bg-[#2C2C2C] border border-[#363636] rounded-2xl p-6 mb-4"
+          >
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-12 h-12 bg-[#E23744] rounded-2xl flex items-center justify-center text-white shadow-lg shadow-[#E23744]/20">
+                <Route size={24} />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold tracking-wide text-white">Batch Trip · {tripStops.length} stops</h4>
+                <p className="text-xs font-medium text-[#9C9C9C] tracking-wide mt-0.5">
+                  Combined by restaurant · 1 trip total ₹{tripEarning}
+                </p>
+              </div>
+            </div>
+
+            {hasOutForDelivery && (
+              <a
+                href={batchNavUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full mb-6 py-4 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-colors"
+              >
+                <Navigation size={16} /> Navigate
+              </a>
+            )}
+
+            {batchDisplayStops.map((order) => {
+              const stopRank = batchStopRanks.get(order.id) ?? 1;
+              return (
+                <div key={order.id} className="mt-6 pt-6 border-t border-[#363636] first:mt-0 first:pt-0 first:border-t-0">
+                  <div className="flex items-center justify-between gap-3 mb-4">
+                    <p className="text-xs font-medium text-[#9C9C9C] tracking-wide">
+                      Stop {stopRank} of {tripStops.length} · Order {formatFriendlyId(order.friendly_id, order.id)}
+                    </p>
+                    {renderPerStopNav(order, stopRank, tripStops.length)}
+                  </div>
+                  {renderOrderDetails(order)}
+                  {renderOrderActions(order, true)}
+                </div>
+              );
+            })}
+          </motion.div>
+        ) : isUnbatchedPair ? (
+          <motion.div
+            key={`pair-${pairStops[0].id}-${pairStops[1].id}`}
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            data-testid="unbatched-pair-card"
+            className="bg-[#2C2C2C] border border-[#363636] rounded-2xl p-6 mb-4"
+          >
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-12 h-12 bg-[#E23744] rounded-2xl flex items-center justify-center text-white shadow-lg shadow-[#E23744]/20">
+                <Route size={24} />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold tracking-wide text-white">Double Delivery · 2 stops</h4>
+                <p className="text-xs font-medium text-[#9C9C9C] tracking-wide mt-0.5">
+                  You accepted both orders · 1 trip total ₹{tripEarning}
+                </p>
+              </div>
+            </div>
+
+            {hasPairOutForDelivery && (
+              <a
+                href={pairNavUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full mb-6 py-4 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-colors"
+              >
+                <Navigation size={16} /> Navigate
+              </a>
+            )}
+
+            {pairDisplayStops.map((order) => {
+              const stopRank = pairStopRanks.get(order.id) ?? 1;
+              return (
+                <div key={order.id} className="mt-6 pt-6 border-t border-[#363636] first:mt-0 first:pt-0 first:border-t-0">
+                  <div className="flex items-center justify-between gap-3 mb-4">
+                    <p className="text-xs font-medium text-[#9C9C9C] tracking-wide">
+                      Stop {stopRank} of 2 · Order {formatFriendlyId(order.friendly_id, order.id)}
+                    </p>
+                    {renderPerStopNav(order, stopRank, 2)}
+                  </div>
+                  {renderOrderDetails(order)}
+                  {renderOrderActions(order, true)}
+                </div>
+              );
+            })}
+          </motion.div>
+        ) : (
+          resolvedActiveOrders.map((order) => (
+            <motion.div
+              key={order.id}
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 20 }}
+              className="bg-[#2C2C2C] border border-[#363636] rounded-2xl p-6 mb-4"
+            >
+              <div className="flex items-center gap-4 mb-6">
+                <div className="w-12 h-12 bg-[#E23744] rounded-2xl flex items-center justify-center text-white shadow-lg shadow-[#E23744]/20">
+                  <ShoppingBag size={24} />
+                </div>
+                <div>
+                  <h4 className="text-sm font-semibold tracking-wide text-white">Active Delivery</h4>
+                  <p className="text-xs font-medium text-[#9C9C9C] tracking-wide mt-0.5">
+                    Order {formatFriendlyId(order.friendly_id, order.id)}
+                  </p>
+                </div>
+              </div>
+
+              {renderOrderDetails(order)}
+              {renderOrderActions(order)}
+            </motion.div>
+          ))
+        )}
+      </AnimatePresence>
+
+      {/* Part C: pending food-return handbacks */}
+      {pendingReturns && pendingReturns.length > 0 && (
+        <div className="mb-4 space-y-3">
+          {pendingReturns.map((r) => (
+            <ReturnToRestaurantCard
+              key={r.returnId}
+              orderId={r.orderId}
+              restoLat={restoLat ?? null}
+              restoLng={restoLng ?? null}
+              sessionToken={sessionToken}
+              onVerified={onReturnVerified}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Order Broadcast — server is authoritative for eligibility; hasActiveOrder is only an audio gate */}
+      <OrderBroadcast
+        riderId={riderId}
+        sessionToken={sessionToken}
+        hasActiveOrder={activeOrders ? activeOrders.length >= 2 : !!activeOrder}
+        isOnline={isOnline}
+        onAccept={onAcceptBroadcast}
+        payoutConfig={payoutConfig}
+      />
+
+      {(() => {
+        const confirmingOrder = confirmingOrderId ? resolvedActiveOrders.find(o => o.id === confirmingOrderId) : null;
+        if (!confirmingOrder) return null;
+        return (
+          <DeliveryConfirmationModal
+            order={confirmingOrder}
+            isOpen={true}
+            onClose={() => setConfirmingOrderId(null)}
+            onConfirm={() => onDelivered(confirmingOrder.id)}
+          />
+        );
+      })()}
+    </>
+  );
+}

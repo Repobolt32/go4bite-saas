@@ -1,0 +1,347 @@
+"use client";
+
+import { useEffect, useState, useRef, useCallback } from 'react';
+import { useParams } from 'next/navigation';
+import { getOrderTrackingData, getCancelPreview, type RiderLocationResult } from '@/app/actions/trackActions';
+import { cancelOrder, sendHelpMessage } from '@/app/actions/orderActions';
+import Header from '@/components/Header';
+import OrderTracker from '@/components/OrderTracker';
+import TrackerSheet from '@/components/TrackerSheet';
+import type { OrderRecord } from '@/types/orders';
+import type { CancelRefundPreview } from '@/lib/cancellation';
+import { ReceiptText, ChevronLeft } from 'lucide-react';
+import Link from 'next/link';
+import { logger } from '@/lib/logger';
+import DishRatingPrompt from '@/components/DishRatingPrompt';
+
+export default function SingleOrderPage() {
+  const params = useParams();
+  const [order, setOrder] = useState<OrderRecord | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [expandSignal, setExpandSignal] = useState(0);
+  const [collapseSignal, setCollapseSignal] = useState(0);
+  const [serverNow, setServerNow] = useState<string | null>(null);
+  const [riderLocation, setRiderLocation] = useState<RiderLocationResult | null>(null);
+  const [etaMinutes, setEtaMinutes] = useState<number | null>(null);
+  const [freeWindowSeconds, setFreeWindowSeconds] = useState<number>(30);
+  const [cancelPreview, setCancelPreview] = useState<CancelRefundPreview | null>(null);
+  const [bgPortalNode, setBgPortalNode] = useState<HTMLDivElement | null>(null);
+
+  // BUG-03 fix: Use ref to avoid stale closure in polling callback.
+  // This lets the interval always compare against the latest status without
+  // being listed as a useEffect dependency (which would tear down the subscription
+  // on every status change).
+  const orderStatusRef = useRef<string | null>(null);
+  useEffect(() => {
+    orderStatusRef.current = order?.order_status ?? null;
+  }, [order?.order_status]);
+
+  // BUG-07: payment_status changes (requires_refund / refunded) must reach the
+  // tracker even when order_status is unchanged.
+  const paymentStatusRef = useRef<string | null>(null);
+  useEffect(() => {
+    paymentStatusRef.current = order?.payment_status ?? null;
+  }, [order?.payment_status]);
+
+  const refreshPreview = useCallback(async () => {
+    if (!params.id) return;
+    try {
+      const res = await getCancelPreview(params.id as string);
+      setCancelPreview(res.success ? res.data : null);
+    } catch {
+      setCancelPreview(null);
+    }
+  }, [params.id]);
+
+  useEffect(() => {
+    refreshPreview();
+  }, [refreshPreview]);
+
+  const fetchOrder = useCallback(async (): Promise<'ok' | 'not_found' | 'server_error' | 'rate_limited'> => {
+    if (!params.id) return 'not_found';
+    try {
+      const result = await getOrderTrackingData(params.id as string);
+      if (result.success) {
+        setOrder(result.order);
+        setServerNow(result.serverNow);
+        setRiderLocation(result.riderLocation);
+        setEtaMinutes(result.order.eta_minutes ?? null);
+        setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
+        setLoadError(false);
+        setLoading(false);
+        return 'ok';
+      }
+      if (result.reason === 'server_error') setLoadError(true);
+      return result.reason;
+    } catch (err) {
+      logger.error('[Track] Fetch error:', err);
+      setLoadError(true);
+      return 'server_error';
+    }
+  }, [params.id]);
+
+  useEffect(() => {
+    if (!params.id) return;
+
+    let attempts = 0;
+    const maxAttempts = 5;
+    let pollForLoad: ReturnType<typeof setInterval> | null = null;
+
+    const init = async () => {
+      const success = await fetchOrder();
+      if (success === 'ok') return;
+
+      // Poll until order appears (handles newly placed orders)
+      pollForLoad = setInterval(async () => {
+        const found = await fetchOrder();
+        if (found === 'ok') {
+          if (pollForLoad) clearInterval(pollForLoad);
+          setLoading(false);
+          return;
+        }
+        // BUG-064: rate_limited is transient — keep retrying instead of
+        // finalizing to a misleading "Order Not Found".
+        if (found === 'rate_limited') return;
+
+        attempts++;
+        if (attempts >= maxAttempts) {
+          if (pollForLoad) clearInterval(pollForLoad);
+          setLoading(false);
+        }
+      }, 1000);
+    };
+
+    init();
+
+    // IB5: Single unified poll chain fetching order + serverNow + rider location together.
+    const pollInterval = setInterval(async () => {
+      const result = await getOrderTrackingData(params.id as string);
+      if (result.success) {
+        setServerNow(result.serverNow);
+        setRiderLocation(result.riderLocation);
+        setEtaMinutes(result.order.eta_minutes ?? null);
+        setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
+        if (
+          result.order.order_status !== orderStatusRef.current ||
+          result.order.payment_status !== paymentStatusRef.current
+        ) {
+          setOrder(result.order);
+        }
+        setLoading(false);
+      }
+    }, 10000);
+
+    return () => {
+      if (pollForLoad) clearInterval(pollForLoad);
+      clearInterval(pollInterval);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.id]); // Intentionally stable — no order.order_status dependency
+
+  if (loading) {
+    return (
+      <div className="customer-type min-h-screen bg-gray-50">
+        <Header />
+        <div className="flex items-center justify-center pt-20">
+          <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!order) {
+    return (
+      <div className="customer-type min-h-screen bg-gray-50">
+        <Header />
+        <div className="text-center pt-20">
+          <h2 className="font-heading text-2xl font-bold text-gray-900">
+            {loadError ? 'Something went wrong loading this order' : 'Order Not Found'}
+          </h2>
+        </div>
+      </div>
+    );
+  }
+
+  const handleCancel = async (reason?: string) => {
+    const res = await cancelOrder(order.id, reason);
+    if (res.success && 'data' in res && res.data) {
+      setCancelPreview(null);
+      setOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              order_status: 'cancelled',
+              cancelled_by: 'customer',
+              cancellation_stage:
+                res.data?.cancellation_stage ?? prev.cancellation_stage,
+              cancellation_refund_amount:
+                res.data?.cancellation_refund_amount ?? prev.cancellation_refund_amount,
+            }
+          : null
+      );
+    }
+    return res;
+  };
+
+  const handleSendHelp = async (message: string) => {
+    return await sendHelpMessage(order.id, message);
+  };
+
+  const itemsSubtotal = (order.items || []).reduce(
+    (sum, item) => sum + (item.price_at_order || item.price || 0) * item.quantity,
+    0
+  );
+  const deliveryFee = order.delivery_fee ?? 0;
+  const discountAmount = order.discount_amount ?? 0;
+  const taxAmount = Number(order.tax_amount ?? 0);
+  const taxRate = Number(order.tax_rate ?? 0);
+
+  return (
+    <div className="customer-type relative min-h-[100dvh] bg-gray-50 flex flex-col">
+      {/* Fixed full-screen delivery map background — the sheet slides above it */}
+      <div
+        id="tracker-map-bg"
+        data-testid="tracker-map-bg"
+        ref={setBgPortalNode}
+        className="fixed inset-0 z-0 bg-gray-50"
+      />
+
+      <Header
+        variant="light"
+        rightSlot={
+          <span
+            data-testid="order-status-heading"
+            className="whitespace-nowrap rounded-full border border-primary/10 bg-white/95 px-3 py-1 text-xs font-black text-primary uppercase tracking-widest shadow-md sm:text-sm"
+          >
+            {(order.order_status || 'created').replace(/_/g, ' ')}
+          </span>
+        }
+      />
+
+      {/* Floating order identity over the map (same content/classes as before) */}
+      <div className="pointer-events-none absolute inset-x-4 top-20 z-10 flex flex-col items-start gap-3 sm:inset-x-6 md:inset-x-12">
+        <Link
+          href={`/track/${order.customer_phone}`}
+          className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 shadow-md text-gray-400 font-bold hover:text-primary transition-colors"
+        >
+          <ChevronLeft size={18} />
+          Back to List
+        </Link>
+        <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-bento bg-white/95 px-5 py-4 shadow-lg">
+          <h2 className="font-heading text-3xl sm:text-4xl font-bold text-gray-900 tracking-tight">{order.friendly_id}</h2>
+        </div>
+      </div>
+
+      <TrackerSheet
+        expandOnKey={order.order_status || 'created'}
+        requestExpandSignal={expandSignal}
+        requestCollapseSignal={collapseSignal}
+      >
+        <div className="px-4 pb-10 sm:px-6">
+          <OrderTracker
+            orderId={order.id}
+            initialStatus={order.order_status || 'created'}
+            initialRiderPhone={order.rider_phone}
+            initialRapidoBookedAt={order.rapido_booked_at}
+            etaMinutesProp={etaMinutes}
+            riderIdProp={riderLocation && riderLocation.success ? riderLocation.riderId : null}
+            routePolyline={order.route_polyline}
+            orderLat={order.lat}
+            orderLng={order.lng}
+            initialCancelledBy={order.cancelled_by}
+            initialCancelReason={order.cancel_reason}
+            initialCustomerHelpMessage={order.customer_help_message}
+            initialPaymentStatus={order.payment_status}
+            initialPaymentMethod={order.payment_method}
+            refundedAmount={order.refunded_amount}
+            initialRefundAmount={order.cancellation_refund_amount}
+            cancelPreview={cancelPreview}
+            onRefreshPreview={refreshPreview}
+            freeWindowSeconds={freeWindowSeconds}
+            createdAt={order.created_at}
+            serverNow={serverNow}
+            riderLocationProp={riderLocation && riderLocation.success ? riderLocation.location : null}
+            locationTsProp={riderLocation && riderLocation.success ? riderLocation.locationTs : null}
+            disableInternalPolling={true}
+            mapPortalNode={bgPortalNode}
+            onRequestExpandSheet={() => setExpandSignal((n) => n + 1)}
+            onRequestCollapseSheet={() => setCollapseSignal((n) => n + 1)}
+            onCancel={handleCancel}
+            onSendHelp={handleSendHelp}
+          />
+
+          <div className="mt-6 bg-white p-5 sm:p-8 rounded-bento shadow-xl shadow-gray-200 border border-gray-100">
+            <h3 className="font-heading text-xl font-bold text-gray-900 mb-6 flex items-center gap-3">
+              <ReceiptText size={22} className="text-primary" />
+              Order Summary
+            </h3>
+
+            <div className="space-y-4 mb-8">
+              {order.items.map((item, idx) => (
+                <div key={idx} className="flex items-center justify-between py-2 border-b border-gray-50 last:border-0">
+                  <div className="flex items-center gap-4">
+                    <div className="w-10 h-10 bg-gray-50 rounded-xl flex items-center justify-center text-primary font-black">
+                      {item.quantity}
+                    </div>
+                    <span className="font-bold text-gray-900">{item.name}</span>
+                  </div>
+                  <span className="font-black text-gray-900 ml-4">Rs {(item.price_at_order || item.price || 0) * item.quantity}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-4 pt-4 border-t-2 border-dashed border-gray-100">
+              <div className="flex justify-between items-center text-gray-400 font-bold">
+                <span>Subtotal</span>
+                <span>Rs {itemsSubtotal}</span>
+              </div>
+              <div className="flex justify-between items-center text-gray-400 font-bold">
+                <span>Delivery Fee</span>
+                <span>{order.distance_km != null ? `Rs ${deliveryFee}` : 'Included'}</span>
+              </div>
+              {discountAmount > 0 && (
+                <div className="flex justify-between items-center text-emerald-500 font-bold">
+                  <span>Discount</span>
+                  <span>-Rs {discountAmount}</span>
+                </div>
+              )}
+              {taxAmount > 0 && (
+                <div className="flex justify-between items-center text-gray-400 font-bold" data-testid="tracking-gst-row">
+                  <span>GST ({taxRate}%)</span>
+                  <span>Rs {taxAmount.toFixed(2)}</span>
+                </div>
+              )}
+              <div className="flex justify-between items-center">
+                <span className="text-gray-900 font-black text-lg">Total Payable</span>
+                <span className="text-primary font-black text-2xl tracking-tight">Rs {order.total_amount}</span>
+              </div>
+            </div>
+
+            <div className="mt-8 pt-6 border-t border-gray-50">
+              <div className="flex items-center justify-between text-xs font-black text-gray-300 uppercase tracking-widest">
+                <span>Payment</span>
+                <span className="text-gray-900">{order.payment_method}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Delivery Note */}
+          <div className="mt-6 bg-primary/5 p-6 rounded-bento border border-primary/10">
+            <h4 className="text-sm font-black text-primary uppercase tracking-widest mb-2">Delivery To</h4>
+            <p className="text-gray-900 font-bold leading-relaxed">{order.delivery_address}</p>
+          </div>
+
+          {order.order_status === 'delivered' && (
+            <DishRatingPrompt
+              orderId={order.id}
+              items={order.items
+                .filter((i): i is typeof i & { id: string } => typeof i.id === 'string')
+                .map((i) => ({ id: i.id, name: i.name }))}
+            />
+          )}
+        </div>
+      </TrackerSheet>
+    </div>
+  );
+}

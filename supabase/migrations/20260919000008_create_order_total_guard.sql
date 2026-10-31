@@ -1,0 +1,95 @@
+-- HUNT-004: create_order_with_items trusted the client-supplied total_amount.
+-- 42 live orders fail total = line_sum + delivery_fee - discount_amount.
+-- Fix: recompute the total server-side from p_items (price_at_order x quantity)
+-- plus delivery_fee minus discount_amount, ignoring the client total, and
+-- reject negative results. Keeps the BUG-019 search_path pin in the CREATE
+-- header and re-applies the ALTER pin + grants posture (service_role only).
+
+CREATE OR REPLACE FUNCTION public.create_order_with_items(
+  p_order JSONB,
+  p_items JSONB
+) RETURNS UUID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order_id UUID;
+  v_line_sum NUMERIC;
+  v_delivery_fee NUMERIC;
+  v_discount NUMERIC;
+  v_expected NUMERIC;
+BEGIN
+  -- HUNT-004: server-side line total from the authoritative item payload.
+  SELECT COALESCE(
+    SUM((item->>'price_at_order')::numeric * COALESCE((item->>'quantity')::int, 1)),
+    0
+  )
+  INTO v_line_sum
+  FROM jsonb_array_elements(p_items) AS item;
+
+  v_delivery_fee := COALESCE((p_order->>'delivery_fee')::numeric, 0);
+  v_discount := COALESCE((p_order->>'discount_amount')::numeric, 0);
+  v_expected := v_line_sum + v_delivery_fee - v_discount;
+
+  IF v_expected < 0 THEN
+    RAISE EXCEPTION 'create_order_with_items: computed total_amount is negative (%)', v_expected;
+  END IF;
+
+  INSERT INTO public.orders (
+    customer_name, customer_phone, delivery_address, items,
+    total_amount, payment_method, payment_status, order_status, lat, lng,
+    distance_km, duration_seconds, discount_amount, delivery_fee, applied_offers
+  )
+  SELECT
+    p_order->>'customer_name', p_order->>'customer_phone',
+    p_order->>'delivery_address', (p_order->'items')::jsonb,
+    v_expected, p_order->>'payment_method',
+    p_order->>'payment_status', p_order->>'order_status',
+    (p_order->>'lat')::float, (p_order->>'lng')::float,
+    CASE
+      WHEN p_order->>'distance_km' IS NOT NULL THEN (p_order->>'distance_km')::numeric
+      ELSE NULL
+    END,
+    CASE
+      WHEN p_order->>'duration_seconds' IS NOT NULL THEN (p_order->>'duration_seconds')::integer
+      ELSE NULL
+    END,
+    CASE
+      WHEN p_order->>'discount_amount' IS NOT NULL THEN (p_order->>'discount_amount')::numeric
+      ELSE 0
+    END,
+    CASE
+      WHEN p_order->>'delivery_fee' IS NOT NULL THEN (p_order->>'delivery_fee')::numeric
+      ELSE 0
+    END,
+    CASE
+      WHEN p_order->'applied_offers' IS NOT NULL THEN (p_order->'applied_offers')::jsonb
+      ELSE NULL
+    END
+  RETURNING id INTO v_order_id;
+
+  INSERT INTO public.order_items (order_id, menu_item_id, price_at_order, quantity)
+  SELECT v_order_id,
+         CASE
+           WHEN (item->>'menu_item_id') IS NOT NULL AND (item->>'menu_item_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           THEN (item->>'menu_item_id')::uuid
+           ELSE NULL
+         END,
+         (item->>'price_at_order')::numeric,
+         (item->>'quantity')::int
+  FROM jsonb_array_elements(p_items) AS item;
+
+  RETURN v_order_id;
+END;
+$$;
+
+-- BUG-019 posture: keep the search_path pin even though it is in the header.
+ALTER FUNCTION public.create_order_with_items(jsonb, jsonb)
+  SET search_path = public;
+
+-- Grants posture: service_role only (matches 20260913000000 intent).
+REVOKE ALL ON FUNCTION public.create_order_with_items(jsonb, jsonb)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_order_with_items(jsonb, jsonb)
+  TO service_role;

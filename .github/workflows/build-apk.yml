@@ -1,0 +1,125 @@
+name: Build Android APK (Capacitor)
+
+on:
+  push:
+    branches:
+      - master
+      - new
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build and Sign APK
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Java JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm install
+
+      - name: Build Web App
+        run: npm run build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          JWT_SECRET: "ci-build-placeholder-jwt-secret-key-must-be-long-enough"
+
+      - name: Create empty web assets directory for Capacitor
+        run: mkdir -p out
+
+      - name: Sync Android Platform
+        # Baked into the WebView shell at sync time; falls back to
+        # http://localhost:3000 when the secret is missing (dev builds).
+        env:
+          CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
+        run: |
+          if [ -d "android" ]; then
+            npx cap sync android
+          else
+            npx cap add android
+            npx cap sync android
+          fi
+
+      - name: Build Android App (Assemble Debug)
+        run: |
+          cd android
+          ./gradlew assembleDebug
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+      # Optional/conditional release build if secrets are present
+      - name: Build Release APK (Assemble Release)
+        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          cd android
+          ./gradlew assembleRelease
+
+      - name: Sign Release APK
+        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
+        id: sign_app
+        uses: r0adkll/sign-android-release@v1
+        env:
+          # The action defaults to build-tools 29.0.3, which is not installed
+          # on ubuntu-24.04 runners (they ship 34.0.0+). Pick a preinstalled one.
+          BUILD_TOOLS_VERSION: "34.0.0"
+        with:
+          releaseDirectory: android/app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Upload Signed Release APK Artifact
+        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: ${{ steps.sign_app.outputs.signedReleaseFile }}
+          retention-days: 7
+
+      # Artifacts expire after 7 days; publish to a rolling release so APK
+      # download links stay valid forever (repo is private -> link works for
+      # authenticated clone owners, not anonymous visitors).
+      - name: Publish APKs to rolling GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_RELEASE_PATH: ${{ steps.sign_app.outputs.signedReleaseFile }}
+        run: |
+          set -euo pipefail
+          TAG="apk-latest"
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "Latest APK" \
+              --prerelease \
+              --notes "Rolling release: latest APK built from main (run ${GITHUB_RUN_NUMBER}, commit ${GITHUB_SHA::7}). Replaces artifacts that expire after 7 days. Debug APK is unsigned; release APK is present only when keystore secrets are configured."
+          fi
+          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            gh release upload "$TAG" "android/app/build/outputs/apk/debug/app-debug.apk" --clobber
+          fi
+          if [ -n "${SIGNED_RELEASE_PATH:-}" ] && [ -f "$SIGNED_RELEASE_PATH" ]; then
+            gh release upload "$TAG" "$SIGNED_RELEASE_PATH" --clobber
+          fi

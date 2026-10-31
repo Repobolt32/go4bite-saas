@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Resto Rider</string>
+    <string name="title_activity_main">Resto Rider</string>
+    <string name="package_name">com.resto.rider</string>
+    <string name="custom_url_scheme">com.resto.rider</string>
+
+    <string name="location_sync_channel_name">Location Tracking</string>
+    <string name="location_sync_channel_desc">Continuously shares the rider\'s location with Resto while riding.</string>
+    <string name="location_sync_title">Resto Rider</string>
+    <string name="location_sync_text">Tracking your delivery location.</string>
+</resources>

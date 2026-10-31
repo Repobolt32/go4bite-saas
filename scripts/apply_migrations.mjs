@@ -1,0 +1,135 @@
+import pg from 'pg';
+import * as dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+
+dotenv.config();
+
+const rawUrl = process.env.SUPABASE_DB_URL;
+if (!rawUrl) {
+  console.error('SUPABASE_DB_URL is missing in .env');
+  process.exit(1);
+}
+
+// 6543 pooler workaround per supabase/CONNECTION-ISSUE.md: 5432 TLS often hangs
+const dbUrl = rawUrl.includes(':5432') ? rawUrl.replace(':5432', ':6543') : rawUrl;
+if (dbUrl !== rawUrl) console.log('Note: rewrote SUPABASE_DB_URL port 5432 -> 6543 for pooler TLS workaround');
+
+const client = new pg.Client({
+  connectionString: dbUrl,
+  ssl: { rejectUnauthorized: false }
+});
+
+async function main() {
+  await client.connect();
+  console.log('Connected to PostgreSQL');
+
+  const files = [
+  'supabase/migrations/20260914000000_batch_rpc_guards.sql',
+  'supabase/migrations/20260915000000_rider_token_version.sql',
+  'supabase/migrations/20260916000000_rider_active_cap.sql',
+  'supabase/migrations/20260917000000_wave_g_search_path_pins.sql',
+  'supabase/migrations/20260917010000_wave_g_db_integrity.sql',
+  'supabase/migrations/20260917020000_wave_g_retention.sql',
+  'supabase/migrations/20260917030000_wave_g_payment_offer_unique.sql',
+  'supabase/migrations/20260917040000_wave_g_distance_check.sql',
+  'supabase/migrations/20260917050000_hunt_integrity_and_concurrency.sql',
+  'supabase/migrations/20260918000000_batches_rls.sql',
+  'supabase/migrations/20260918000000_license_table.sql',
+  'supabase/migrations/20260918000002_fix_role_grants.sql',
+  'supabase/migrations/20260918000003_fix_function_grants.sql',
+  'supabase/migrations/20260919000000_fix_app_settings_id_cast.sql',
+  'supabase/migrations/20260919000001_orders_tracking_security_invoker.sql',
+  'supabase/migrations/20260919000003_drop_placed_order_status.sql',
+  'supabase/migrations/20260919000004_revoke_anon_broad_grants.sql',
+  'supabase/migrations/20260919000005_auto_cancel_stale_orders.sql',
+  'supabase/migrations/20260919000006_clear_delivered_at_on_cancel.sql',
+  'supabase/migrations/20260919000007_revoke_purge_rpc.sql',
+  'supabase/migrations/20260919000008_create_order_total_guard.sql',
+  'supabase/migrations/20260919000009_settle_rider_week.sql',
+  'supabase/migrations/20260919000010_reject_offline_batch_assign.sql',
+  'supabase/migrations/20260920000000_fix_batch_fk_ordering.sql',
+  'supabase/migrations/20260920000000_simplified_batch_rule.sql',
+  'supabase/migrations/20260920000001_customer_upsert_trigger.sql',
+  'supabase/migrations/20260920000001_rider_offer_rejections.sql',
+  'supabase/migrations/20260920000002_idempotency_hours_min_order_settlement.sql',
+  'supabase/migrations/20260921000000_rapido_booking_flag.sql',
+  'supabase/migrations/20260921000001_complete_stuck_orders.sql',
+  'supabase/migrations/20260922000000_schedule_complete_stuck_orders.sql',
+  'supabase/migrations/20260922000001_rapido_hardening.sql',
+  'supabase/migrations/20260922000002_fix_batch_rpc_order.sql',
+  'supabase/migrations/20260923000000_batch_delay_gate.sql',
+  'supabase/migrations/20260923000001_drop_stale_join_batch_overloads.sql',
+  'supabase/migrations/20260926000000_lock_client_privileges.sql',
+  'supabase/migrations/20260929000000_rapido_sweep_scoping.sql',
+  'supabase/migrations/20260930000000_orders_restaurant_id.sql',
+  'supabase/migrations/20261002000000_unify_delivery_toggle.sql',
+  'supabase/migrations/20261002010000_restaurant_id_unique_arbiter.sql',
+  'supabase/migrations/20261004000000_owner_credentials.sql',
+  'supabase/migrations/20261004010000_restaurant_payment_settings.sql',
+  'supabase/migrations/20261004020000_restaurant_profile.sql',
+  'supabase/migrations/20261009000000_restaurant_profile_tax_enabled.sql',
+  'supabase/migrations/20261012000000_rider_locations_rider_created_index.sql',
+  'supabase/migrations/20261012010000_add_rider_location_updated_at.sql',
+  'supabase/migrations/20261012020000_rider_location_updated_at_db_clock.sql',
+  'supabase/migrations/20261014000000_push_subscriptions.sql',
+  'supabase/migrations/20261015000000_cod_revenue_on_deliver.sql',
+  'supabase/migrations/20261015120000_tracking_pipeline.sql',
+  'supabase/migrations/20261017000000_restaurant_profile_billing_settings.sql',
+  'supabase/migrations/20261018000000_lifecycle_pickup_otp.sql',
+  'supabase/migrations/20261018000100_lifecycle_cancellation.sql',
+  'supabase/migrations/20261018000200_lifecycle_order_returns.sql',
+  'supabase/migrations/20261018000300_create_dish_ratings.sql',
+  'supabase/migrations/20261018000400_add_rating_threshold.sql',
+  'supabase/migrations/20261019000000_harden_dish_ratings.sql',
+  'supabase/migrations/20261020000000_webhook_event_ledger.sql',
+  'supabase/migrations/20261021000000_delivery_proof.sql',
+  'supabase/migrations/20261022000000_pickup_otp_hashing.sql',
+  'supabase/migrations/20261023000000_lock_rider_locations_anon.sql',
+  'supabase/migrations/20261023000001_default_privileges_deny.sql',
+  'supabase/migrations/20261023000002_admin_session_epoch.sql',
+  'supabase/migrations/20261023000003_cron_heartbeats.sql',
+  'supabase/migrations/20261026000000_order_refunded_amount.sql',
+  'supabase/migrations/20261026100000_return_handback_otp.sql',
+  'supabase/migrations/20261027000000_orders_tax_amount.sql',
+  'supabase/migrations/20261028000000_delivery_proof_backfill.sql',
+  'supabase/migrations/20261030000000_rider_payout_slabs.sql',
+  'supabase/migrations/20261030000001_deliver_order_credits_earning.sql',
+  'supabase/migrations/20261031000000_delivery_fee_settings.sql',
+  'supabase/migrations/20261031000001_owner_delivery_override.sql',
+];
+
+  // Drop old settle_rider_week if return type differed
+  await client.query(`DROP FUNCTION IF EXISTS public.settle_rider_week(uuid,date,date,integer,numeric,numeric,numeric,text);`);
+
+  for (const relPath of files) {
+    const fullPath = path.resolve(process.cwd(), relPath);
+    console.log(`Executing ${relPath}...`);
+    const sql = fs.readFileSync(fullPath, 'utf8');
+    await client.query(sql);
+    console.log(`Successfully executed ${relPath}`);
+  }
+
+  // Gap 3 cleanup: drop old 11-arg batch overloads if they linger (pre-simplified rule)
+  await client.query(`DROP FUNCTION IF EXISTS public.join_batch(uuid,uuid,uuid,uuid,text,jsonb,numeric,numeric,numeric,numeric,text)`);
+  await client.query(`DROP FUNCTION IF EXISTS public.join_batch_held_pair(uuid,uuid,uuid,uuid,text,jsonb,numeric,numeric,numeric,numeric,text)`);
+  console.log('Old batch overloads dropped (if existed).');
+
+  // Ensure resto coordinates exist on app_settings
+  await client.query(`
+    INSERT INTO public.app_settings (id, resto_lat, resto_lng)
+    VALUES ('global', 24.797471691999753, 85.0100327655486)
+    ON CONFLICT (id) DO UPDATE
+      SET resto_lat = COALESCE(public.app_settings.resto_lat, EXCLUDED.resto_lat),
+          resto_lng = COALESCE(public.app_settings.resto_lng, EXCLUDED.resto_lng);
+  `);
+  console.log('app_settings coordinate row confirmed.');
+
+  await client.end();
+  console.log('Done!');
+}
+
+main().catch(err => {
+  console.error('Migration error:', err);
+  process.exit(1);
+});

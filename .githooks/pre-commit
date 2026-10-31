@@ -1,0 +1,12 @@
+#!/bin/sh
+# Guard: if AWS tooling re-adds the "AWS Agent Toolkit rules" block to AGENTS.md,
+# strip it before it can be committed.
+# Installed via: git config core.hooksPath .githooks
+f=AGENTS.md
+[ -f "$f" ] || exit 0
+if grep -q "BEGIN AWS Agent Toolkit rules" "$f" 2>/dev/null; then
+  echo "pre-commit: stripping 'AWS Agent Toolkit rules' block from $f"
+  sed -i '/<!-- BEGIN AWS Agent Toolkit rules -->/,/<!-- END AWS Agent Toolkit rules -->/d' "$f"
+  git add "$f"
+fi
+exit 0
