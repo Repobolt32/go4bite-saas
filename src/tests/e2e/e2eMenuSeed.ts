@@ -1,6 +1,7 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+﻿import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import path from 'path';
+import { normalizeTenantSlug } from '../../lib/tenantSlug';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 dotenv.config({ path: path.resolve(__dirname, '../../../.env.e2e') });
@@ -18,7 +19,7 @@ export const SEED_MENU_ITEMS = [
     price: 180,
     category_id: SEED_CATEGORIES[0].id,
     description: 'E2E seed item',
-    tags: [],
+    tags: ['Most Ordered'],
     is_veg: true,
     is_available: true,
   },
@@ -28,7 +29,7 @@ export const SEED_MENU_ITEMS = [
     price: 220,
     category_id: SEED_CATEGORIES[0].id,
     description: 'E2E seed item',
-    tags: [],
+    tags: ['Most Ordered'],
     is_veg: false,
     is_available: true,
   },
@@ -38,7 +39,7 @@ export const SEED_MENU_ITEMS = [
     price: 260,
     category_id: SEED_CATEGORIES[1].id,
     description: 'E2E seed item',
-    tags: [],
+    tags: ['Most Ordered'],
     is_veg: true,
     is_available: true,
   },
@@ -48,7 +49,7 @@ export const SEED_MENU_ITEMS = [
     price: 320,
     category_id: SEED_CATEGORIES[1].id,
     description: 'E2E seed item',
-    tags: [],
+    tags: ['Most Ordered'],
     is_veg: false,
     is_available: true,
   },
@@ -58,7 +59,7 @@ export const SEED_MENU_ITEMS = [
     price: 90,
     category_id: SEED_CATEGORIES[2].id,
     description: 'E2E seed item',
-    tags: [],
+    tags: ['Most Ordered'],
     is_veg: true,
     is_available: true,
   },
@@ -68,7 +69,7 @@ export const SEED_MENU_ITEMS = [
     price: 120,
     category_id: SEED_CATEGORIES[2].id,
     description: 'E2E seed item',
-    tags: [],
+    tags: ['Most Ordered'],
     is_veg: true,
     is_available: true,
   },
@@ -76,49 +77,170 @@ export const SEED_MENU_ITEMS = [
 
 export function createE2EClient(): SupabaseClient {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey =
+    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) {
-    throw new Error('[e2e-seed] NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing');
+    throw new Error(
+      '[e2e-seed] NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY/SUPABASE_SECRET_KEY is missing'
+    );
   }
   return createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 }
 
+export interface E2ETenant {
+  id: string;
+  slug: string;
+}
+
 /**
- * Makes the target database hermetic for menu-dependent specs: when fewer than
- * three available menu items exist, upserts a small fixed E2E menu.
- * Idempotent — no-op once the menu has at least three available items.
- * Three is the minimum asserted by tests/capacitor-cart.spec.ts.
+ * Ensures the deployment tenant row the apex bridge resolves via
+ * restaurants.restaurant_id = NEXT_PUBLIC_RESTO_ID. The bridge requires a
+ * non-null slug, so derive one (or take E2E_TENANT_SLUG) and repair a missing
+ * slug on an existing row.
+ */
+export async function ensureE2ETenant(supabase: SupabaseClient): Promise<E2ETenant> {
+  const legacyId = process.env.NEXT_PUBLIC_RESTO_ID?.trim();
+  if (!legacyId) {
+    throw new Error(
+      '[e2e-seed] NEXT_PUBLIC_RESTO_ID is required: the apex bridge and payment tenant resolver key on it. ' +
+        'Set it in .env (e.g. NEXT_PUBLIC_RESTO_ID=test-resto) or in the CI smoke env.'
+    );
+  }
+
+  const slug =
+    normalizeTenantSlug(process.env.E2E_TENANT_SLUG) ?? normalizeTenantSlug(legacyId);
+  if (!slug) {
+    throw new Error(
+      `[e2e-seed] NEXT_PUBLIC_RESTO_ID="${legacyId}" does not normalize to a valid tenant slug. ` +
+        'Set E2E_TENANT_SLUG to a lowercase slug (a-z, 0-9, hyphens).'
+    );
+  }
+
+  const { data: existing, error: lookupError } = await supabase
+    .from('restaurants')
+    .select('id, slug')
+    .eq('restaurant_id', legacyId)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new Error(`[e2e-seed] tenant lookup failed: ${lookupError.message}`);
+  }
+
+  if (existing) {
+    if (existing.slug) return { id: existing.id, slug: existing.slug };
+    const { error: slugError } = await supabase
+      .from('restaurants')
+      .update({ slug })
+      .eq('id', existing.id);
+    if (slugError) {
+      throw new Error(
+        `[e2e-seed] could not set slug "${slug}" on tenant ${legacyId}: ${slugError.message}. ` +
+          'Set E2E_TENANT_SLUG to a slug that is not used by another restaurant.'
+      );
+    }
+    return { id: existing.id, slug };
+  }
+
+  const { data: inserted, error: insertError } = await supabase
+    .from('restaurants')
+    .insert({
+      restaurant_id: legacyId,
+      name: process.env.NEXT_PUBLIC_RESTO_NAME?.trim() || 'E2E Restaurant',
+      slug,
+      status: 'active',
+    })
+    .select('id, slug')
+    .single();
+
+  if (insertError || !inserted) {
+    const hint =
+      insertError?.code === '23505'
+        ? ` Slug "${slug}" is already used by another restaurant; set E2E_TENANT_SLUG.`
+        : '';
+    throw new Error(`[e2e-seed] tenant seed failed: ${insertError?.message ?? 'no row returned'}.${hint}`);
+  }
+
+  return { id: inserted.id, slug: inserted.slug };
+}
+
+/**
+ * Makes the target database hermetic for menu-dependent specs: when the
+ * deployment tenant has fewer than three available menu items, upserts a small
+ * fixed E2E menu tagged with that tenant's UUID. Idempotent â€” no-op once the
+ * tenant has at least three available items. Three is the minimum asserted by
+ * tests/capacitor-cart.spec.ts.
  */
 export async function ensureE2EMenu(supabase: SupabaseClient): Promise<boolean> {
+  const tenant = await ensureE2ETenant(supabase);
+
   const { data: existing, error: existingError } = await supabase
     .from('menu_items')
-    .select('id')
-    .eq('is_available', true)
-    .limit(3);
+    .select('id, tags')
+    .eq('restaurant_id', tenant.id)
+    .eq('is_available', true);
 
   if (existingError) {
     throw new Error(`[e2e-seed] menu lookup failed: ${existingError.message}`);
   }
 
-  if (existing && existing.length >= 3) {
+  const featured = (existing ?? []).filter(
+    (row) => Array.isArray(row.tags) && row.tags.includes('Most Ordered')
+  );
+  if (featured.length >= 3) {
     return false;
+  }
+
+  const categories = SEED_CATEGORIES.map((category) => ({
+    ...category,
+    restaurant_id: tenant.id,
+  }));
+  const menuItems = SEED_MENU_ITEMS.map((item) => ({
+    ...item,
+    restaurant_id: tenant.id,
+  }));
+
+  // Fixed fixture IDs may already belong to a different tenant (stale test
+  // data). The composite (category_id, restaurant_id) FK blocks re-homing while
+  // items still point at the old pair, so detach links first and restore them
+  // through the menu-item upsert below.
+  const { error: detachError } = await supabase
+    .from('menu_items')
+    .update({ category_id: null })
+    .in(
+      'id',
+      SEED_MENU_ITEMS.map((item) => item.id)
+    );
+  if (detachError) {
+    throw new Error(`[e2e-seed] fixture detach failed: ${detachError.message}`);
+  }
+
+  const { error: rehomeError } = await supabase
+    .from('categories')
+    .update({ restaurant_id: tenant.id })
+    .in(
+      'id',
+      SEED_CATEGORIES.map((category) => category.id)
+    );
+  if (rehomeError) {
+    throw new Error(`[e2e-seed] fixture re-home failed: ${rehomeError.message}`);
   }
 
   const { error: categoryError } = await supabase
     .from('categories')
-    .upsert(SEED_CATEGORIES, { onConflict: 'id' });
+    .upsert(categories, { onConflict: 'id' });
   if (categoryError) {
     throw new Error(`[e2e-seed] category seed failed: ${categoryError.message}`);
   }
 
   const { error: menuError } = await supabase
     .from('menu_items')
-    .upsert(SEED_MENU_ITEMS, { onConflict: 'id' });
+    .upsert(menuItems, { onConflict: 'id' });
   if (menuError) {
     throw new Error(`[e2e-seed] menu seed failed: ${menuError.message}`);
   }
 
   return true;
 }
+

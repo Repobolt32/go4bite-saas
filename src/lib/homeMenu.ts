@@ -65,6 +65,12 @@ export async function loadHomeMenuForTenant(tenantId: string): Promise<HomeMenuD
 const cachedByTenant = new Map<string, () => Promise<HomeMenuData | null>>();
 
 export function getHomeMenuData(tenantId: string): Promise<HomeMenuData | null> {
+  // E2E seeds run after the dev server starts; unstable_cache would otherwise
+  // serve a pre-seed empty menu for 60s and make the first run flaky.
+  if (process.env.E2E_MODE === 'true') {
+    return loadHomeMenuForTenant(tenantId);
+  }
+
   let cached = cachedByTenant.get(tenantId);
   if (!cached) {
     cached = unstable_cache(() => loadHomeMenuForTenant(tenantId), ['home-menu', tenantId], {
