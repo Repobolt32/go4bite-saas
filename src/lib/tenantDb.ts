@@ -1,0 +1,97 @@
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import type { Database } from '@/types/database.types';
+
+type Tables = Database['public']['Tables'];
+
+export type TenantTable =
+  | 'addon_groups'
+  | 'addon_items'
+  | 'attributes'
+  | 'categories'
+  | 'items'
+  | 'menu_items'
+  | 'offers'
+  | 'restaurant_settings_v2'
+  | 'taxes'
+  | 'variations';
+
+export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
+  'addon_groups',
+  'addon_items',
+  'attributes',
+  'categories',
+  'items',
+  'menu_items',
+  'offers',
+  'restaurant_settings_v2',
+  'taxes',
+  'variations',
+]);
+
+export type TenantInsert<T extends TenantTable> = Tables[T]['Insert'];
+export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
+
+// Grows in M7 (create_order_with_items et al.). Empty in P1 by design.
+const TENANT_RPCS: ReadonlySet<string> = new Set<string>();
+
+function assertTenantTable(table: string): asserts table is TenantTable {
+  if (!TENANT_TABLES.has(table as TenantTable)) {
+    throw new Error(`tenantDb: table "${table}" is not tenant-scoped`);
+  }
+}
+
+export function tenantDb(tenantId: string) {
+  if (typeof tenantId !== 'string' || tenantId.trim() === '') {
+    throw new Error('tenantDb: tenantId is required');
+  }
+
+  return {
+    select<T extends TenantTable>(table: T, columns: string = '*') {
+      assertTenantTable(table);
+      return supabaseAdmin.from(table).select(columns).eq('restaurant_id', tenantId);
+    },
+
+    async selectById<T extends TenantTable>(table: T, id: string, columns: string = '*') {
+      assertTenantTable(table);
+      return supabaseAdmin
+        .from(table)
+        .select(columns)
+        .eq('restaurant_id', tenantId)
+        .eq('id', id)
+        .maybeSingle();
+    },
+
+    insert<T extends TenantTable>(table: T, rows: TenantInsert<T> | TenantInsert<T>[]) {
+      assertTenantTable(table);
+      const list = (Array.isArray(rows) ? rows : [rows]).map((row) => {
+        const record = row as Record<string, unknown>;
+        const owner = record.restaurant_id;
+        if (typeof owner === 'string' && owner !== tenantId) {
+          throw new Error(`tenantDb: refusing to insert a row owned by ${owner}`);
+        }
+        return { ...record, restaurant_id: tenantId };
+      });
+      return supabaseAdmin.from(table).insert(list as unknown as TenantInsert<T>[]);
+    },
+
+    update<T extends TenantTable>(table: T, patch: TenantUpdate<T>) {
+      assertTenantTable(table);
+      if (typeof (patch as Record<string, unknown>).restaurant_id === 'string') {
+        throw new Error('tenantDb: refusing to move a row between tenants');
+      }
+      return supabaseAdmin.from(table).update(patch).eq('restaurant_id', tenantId);
+    },
+
+    delete<T extends TenantTable>(table: T) {
+      assertTenantTable(table);
+      return supabaseAdmin.from(table).delete().eq('restaurant_id', tenantId);
+    },
+
+    rpc(name: string, args: Record<string, unknown> = {}) {
+      if (!TENANT_RPCS.has(name)) {
+        throw new Error(`tenantDb: RPC "${name}" is not tenant-scoped`);
+      }
+      return supabaseAdmin.rpc(name as never, { ...args, p_restaurant_id: tenantId } as never);
+    },
+  };
+}

@@ -1,0 +1,97 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  mockFrom: vi.fn(),
+  mockSelect: vi.fn(),
+  mockInsert: vi.fn(),
+  mockUpdate: vi.fn(),
+  mockDelete: vi.fn(),
+  mockEq: vi.fn(),
+  mockMaybeSingle: vi.fn(),
+  mockRpc: vi.fn(),
+}));
+
+vi.mock('@/lib/supabaseAdmin', () => ({
+  supabaseAdmin: {
+    from: mocks.mockFrom,
+    rpc: mocks.mockRpc,
+  },
+}));
+
+import { tenantDb, TENANT_TABLES } from '@/lib/tenantDb';
+import type { TenantTable } from '@/lib/tenantDb';
+
+const TENANT = '11111111-1111-4111-8111-111111111111';
+
+describe('tenantDb', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const chain = {
+      select: mocks.mockSelect,
+      insert: mocks.mockInsert,
+      update: mocks.mockUpdate,
+      delete: mocks.mockDelete,
+      eq: mocks.mockEq,
+      maybeSingle: mocks.mockMaybeSingle,
+    };
+    mocks.mockFrom.mockReturnValue(chain);
+    mocks.mockSelect.mockReturnValue(chain);
+    mocks.mockInsert.mockReturnValue(chain);
+    mocks.mockUpdate.mockReturnValue(chain);
+    mocks.mockDelete.mockReturnValue(chain);
+    mocks.mockEq.mockReturnValue(chain);
+    mocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
+  });
+
+  it('scopes selects to the tenant', () => {
+    tenantDb(TENANT).select('categories', 'id, name');
+    expect(mocks.mockFrom).toHaveBeenCalledWith('categories');
+    expect(mocks.mockSelect).toHaveBeenCalledWith('id, name');
+    expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT);
+  });
+
+  it('scopes deletes to the tenant', () => {
+    tenantDb(TENANT).delete('menu_items');
+    expect(mocks.mockFrom).toHaveBeenCalledWith('menu_items');
+    expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT);
+  });
+
+  it('injects restaurant_id on insert', () => {
+    tenantDb(TENANT).insert('categories', { name: 'Starters' });
+    expect(mocks.mockInsert).toHaveBeenCalledWith([{ name: 'Starters', restaurant_id: TENANT }]);
+  });
+
+  it('rejects inserting a row owned by another tenant', () => {
+    expect(() =>
+      tenantDb(TENANT).insert('categories', { name: 'Starters', restaurant_id: 'other' })
+    ).toThrow('refusing to insert');
+  });
+
+  it('scopes updates and rejects moving rows between tenants', () => {
+    const db = tenantDb(TENANT);
+    db.update('categories', { is_active: false });
+    expect(mocks.mockUpdate).toHaveBeenCalledWith({ is_active: false });
+    expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT);
+
+    expect(() => db.update('categories', { restaurant_id: 'other' })).toThrow('refusing to move');
+  });
+
+  it('rejects tables outside the tenant set', () => {
+    const db = tenantDb(TENANT);
+    expect(() => db.select('orders' as unknown as TenantTable)).toThrow('not tenant-scoped');
+  });
+
+  it('rejects rpc calls until an RPC is allowlisted', () => {
+    expect(() => tenantDb(TENANT).rpc('create_order_with_items')).toThrow('not tenant-scoped');
+  });
+
+  it('rejects an empty tenant id', () => {
+    expect(() => tenantDb('')).toThrow('tenantId is required');
+  });
+
+  it('exposes the P1 tenant table set', () => {
+    expect(TENANT_TABLES.has('menu_items')).toBe(true);
+    expect(TENANT_TABLES.has('restaurant_settings_v2')).toBe(true);
+    expect(TENANT_TABLES.has('orders' as unknown as TenantTable)).toBe(false);
+  });
+});
