@@ -97,6 +97,7 @@ async function main() {
   'supabase/migrations/20261030000001_deliver_order_credits_earning.sql',
   'supabase/migrations/20261031000000_delivery_fee_settings.sql',
   'supabase/migrations/20261031000001_owner_delivery_override.sql',
+  'supabase/migrations/20261111000000_tenant_registry.sql',
 ];
 
   // Drop old settle_rider_week if return type differed
