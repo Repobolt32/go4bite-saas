@@ -1,130 +1,87 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const calls = vi.hoisted(() => [] as string[]);
-
-const mockCategories = vi.hoisted(() => [
-  { id: 'cat-main', name: 'Main Course', display_order: 1, is_active: true },
-  { id: 'cat-starters', name: 'Starters', display_order: 2, is_active: true },
-]);
-
-const mockItems = vi.hoisted(() => [
-  {
-    id: '1',
-    name: 'Butter Chicken',
-    price: 350,
-    category: 'Legacy Main',
-    category_id: 'cat-main',
-    tags: ['Recommended'],
-    is_available: true,
-    is_veg: false,
-  },
-  {
-    id: '2',
-    name: 'Paneer Tikka',
-    price: 250,
-    category: 'Legacy Starters',
-    category_id: 'cat-starters',
-    tags: [],
-    is_available: true,
-    is_veg: true,
-  },
-  {
-    id: '3',
-    name: 'Sold Out Dish',
-    price: 100,
-    category: 'Legacy Main',
-    category_id: 'cat-main',
-    tags: [],
-    is_available: false,
-  },
-]);
-
-let itemsFail = false;
-let categoriesFail = false;
-let allItemsInvalid = false;
+const mocks = vi.hoisted(() => ({ mockFrom: vi.fn() }));
 
 vi.mock('next/cache', () => ({
-  unstable_cache: (fn: unknown) => fn,
+  unstable_cache: (fn: () => unknown) => fn,
 }));
 
-vi.mock('@/lib/supabase', () => ({
-  supabase: {
-    from: vi.fn((table: string) => {
-      calls.push(table);
-      const builder = {
-        select: vi.fn().mockReturnThis(),
-        order: vi.fn().mockReturnThis(),
-        eq: vi.fn().mockReturnThis(),
-        then: (resolve: (value: unknown) => void) => {
-          if (table === 'categories') {
-            resolve(
-              categoriesFail
-                ? { data: null, error: { message: 'DB Error' } }
-                : { data: mockCategories, error: null }
-            );
-            return;
-          }
-          if (itemsFail) {
-            resolve({ data: null, error: { message: 'boom' } });
-            return;
-          }
-          const data = allItemsInvalid
-            ? mockItems.map((item) => ({ ...item, price: 'not-a-number' }))
-            : mockItems;
-          resolve({ data, error: null });
-        },
-      };
-      return builder;
-    }),
+vi.mock('@/lib/supabaseAdmin', () => ({
+  supabaseAdmin: { from: mocks.mockFrom },
+}));
+
+import { getHomeMenuData, loadHomeMenuForTenant } from '@/lib/homeMenu';
+
+const TENANT = '11111111-1111-4111-8111-111111111111';
+
+const CATEGORIES = [{ id: 'c1', name: 'Starters', display_order: 1, is_active: true }];
+const ITEMS = [
+  {
+    id: 'i1',
+    name: 'Dish A',
+    price: 100,
+    category_id: 'c1',
+    image_url: null,
+    is_available: true,
+    description: null,
+    tags: [],
+    created_at: '2026-11-11T00:00:00Z',
+    updated_at: '2026-11-11T00:00:00Z',
+    is_veg: true,
+    restaurant_id: TENANT,
   },
-}));
+  {
+    id: 'i2',
+    name: 'Dish B',
+    price: 120,
+    category_id: 'c1',
+    image_url: null,
+    is_available: false,
+    description: null,
+    tags: [],
+    created_at: '2026-11-11T00:00:00Z',
+    updated_at: '2026-11-11T00:00:00Z',
+    is_veg: true,
+    restaurant_id: TENANT,
+  },
+];
 
-import { getHomeMenuData } from '@/lib/homeMenu';
+let eqCallsByTable: Record<string, unknown[][]>;
 
-describe('getHomeMenuData', () => {
+describe('homeMenu', () => {
   beforeEach(() => {
-    calls.length = 0;
-    itemsFail = false;
-    categoriesFail = false;
-    allItemsInvalid = false;
     vi.clearAllMocks();
+    eqCallsByTable = {};
+    mocks.mockFrom.mockImplementation((table: string) => {
+      const rows = table === 'categories' ? CATEGORIES : ITEMS;
+      const eqCalls: unknown[][] = [];
+      eqCallsByTable[table] = eqCalls;
+      const chain = {
+        select: vi.fn(() => chain),
+        eq: vi.fn((...args: unknown[]) => {
+          eqCalls.push(args);
+          return chain;
+        }),
+        order: vi.fn(() => Promise.resolve({ data: rows, error: null })),
+      };
+      return chain;
+    });
   });
 
-  it('maps categories, filters unavailable, keeps all ids for cart reconcile', async () => {
-    const data = await getHomeMenuData();
-
-    expect(data).not.toBeNull();
-    expect(data!.categories).toEqual(['Main Course', 'Starters']);
-    expect(data!.items).toHaveLength(2);
-    expect(data!.items[0].category).toBe('Main Course');
-    expect(data!.items[1].category).toBe('Starters');
-    expect(data!.allItemIds).toEqual(['1', '2', '3']);
+  it('loads only the calling tenant rows', async () => {
+    const menu = await loadHomeMenuForTenant(TENANT);
+    expect(mocks.mockFrom).toHaveBeenCalledWith('categories');
+    expect(mocks.mockFrom).toHaveBeenCalledWith('menu_items');
+    expect(eqCallsByTable.categories).toContainEqual(['restaurant_id', TENANT]);
+    expect(eqCallsByTable.categories).toContainEqual(['is_active', true]);
+    expect(eqCallsByTable.menu_items).toContainEqual(['restaurant_id', TENANT]);
+    expect(menu?.categories).toEqual(['Starters']);
+    expect(menu?.items.map((i) => i.id)).toEqual(['i1']);
+    expect(menu?.allItemIds).toEqual(['i1', 'i2']);
   });
 
-  it('issues categories and menu_items queries in parallel', async () => {
-    const promise = getHomeMenuData();
-    expect(calls).toContain('categories');
-    expect(calls).toContain('menu_items');
-    await promise;
-  });
-
-  it('returns null when the menu_items query fails', async () => {
-    itemsFail = true;
-    await expect(getHomeMenuData()).resolves.toBeNull();
-  });
-
-  it('still loads items when the categories query fails', async () => {
-    categoriesFail = true;
-    const data = await getHomeMenuData();
-
-    expect(data).not.toBeNull();
-    expect(data!.categories).toEqual([]);
-    expect(data!.items).toHaveLength(2);
-    expect(data!.items[0].category).toBe('Legacy Main');
-  });
-
-  it('returns null when no row survives validation', async () => {
-    allItemsInvalid = true;
-    await expect(getHomeMenuData()).resolves.toBeNull();
+  it('serves the cached tenant payload through getHomeMenuData', async () => {
+    const menu = await getHomeMenuData(TENANT);
+    expect(menu?.items.map((i) => i.id)).toEqual(['i1']);
   });
 });

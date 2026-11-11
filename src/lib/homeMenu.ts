@@ -1,18 +1,19 @@
 import { unstable_cache } from 'next/cache';
-import { supabase } from '@/lib/supabase';
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { validateCategories, validateMenuItems } from '@/lib/menuValidation';
 import { logger } from '@/lib/logger';
 import type { HomeMenuData } from '@/types/menu';
 
-async function loadHomeMenu(): Promise<HomeMenuData | null> {
+export async function loadHomeMenuForTenant(tenantId: string): Promise<HomeMenuData | null> {
   try {
     const [catResult, itemResult] = await Promise.all([
-      supabase
+      supabaseAdmin
         .from('categories')
         .select('id, name, display_order, is_active')
-        .order('display_order')
-        .eq('is_active', true),
-      supabase.from('menu_items').select('*').order('name'),
+        .eq('restaurant_id', tenantId)
+        .eq('is_active', true)
+        .order('display_order'),
+      supabaseAdmin.from('menu_items').select('*').eq('restaurant_id', tenantId).order('name'),
     ]);
 
     if (itemResult.error) {
@@ -33,15 +34,13 @@ async function loadHomeMenu(): Promise<HomeMenuData | null> {
     }
 
     const rows = itemResult.data ?? [];
-    // Same mapping as useMenu: availability filtered in memory so one fetch
-    // feeds both the visible menu and the cart-reconcile id list.
+    // Availability is filtered in memory so one fetch feeds both the visible
+    // menu and the cart-reconcile id list (which includes unavailable rows).
     const mapped = rows
       .filter((item) => item.is_available === true)
       .map((item) => ({
         ...item,
-        category: item.category_id
-          ? (categoryMap.get(item.category_id) || item.category || 'Other')
-          : (item.category || 'Other'),
+        category: item.category_id ? categoryMap.get(item.category_id) ?? 'Other' : 'Other',
       }));
 
     const validated = validateMenuItems(mapped);
@@ -61,11 +60,18 @@ async function loadHomeMenu(): Promise<HomeMenuData | null> {
   }
 }
 
-export const getHomeMenuData = unstable_cache(
-  loadHomeMenu,
-  ['home-menu', process.env.NEXT_PUBLIC_RESTO_ID ?? 'default'],
-  {
-    revalidate: 60,
-    tags: ['menu'],
+// Per-tenant unstable_cache instances: key parts and tags must never share a
+// tenant's cache slot. Bounded by restaurant count, not request count.
+const cachedByTenant = new Map<string, () => Promise<HomeMenuData | null>>();
+
+export function getHomeMenuData(tenantId: string): Promise<HomeMenuData | null> {
+  let cached = cachedByTenant.get(tenantId);
+  if (!cached) {
+    cached = unstable_cache(() => loadHomeMenuForTenant(tenantId), ['home-menu', tenantId], {
+      revalidate: 60,
+      tags: [`menu:${tenantId}`],
+    });
+    cachedByTenant.set(tenantId, cached);
   }
-);
+  return cached();
+}
