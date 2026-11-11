@@ -30,3 +30,42 @@ export async function provisionTenant(
   if (error) throw new Error(`provision_tenant failed: ${error.message}`);
   return data as string;
 }
+
+export interface SeededCatalog {
+  categoryId: string;
+  itemId: string;
+}
+
+export async function seedCatalog(
+  admin: SupabaseClient,
+  tenantId: string,
+  label: string
+): Promise<SeededCatalog> {
+  const { data: category, error: categoryError } = await admin
+    .from('categories')
+    .insert({ name: `${label} Category`, restaurant_id: tenantId, display_order: 1, is_active: true })
+    .select('id')
+    .single();
+  if (categoryError || !category) {
+    throw new Error(`seedCatalog category failed: ${categoryError?.message}`);
+  }
+
+  const { data: item, error: itemError } = await admin
+    .from('menu_items')
+    .insert({
+      name: `${label} Dish`,
+      price: 111,
+      restaurant_id: tenantId,
+      category_id: category.id,
+      is_available: true,
+      is_veg: true,
+      tags: [],
+    })
+    .select('id')
+    .single();
+  if (itemError || !item) {
+    throw new Error(`seedCatalog item failed: ${itemError?.message}`);
+  }
+
+  return { categoryId: category.id as string, itemId: item.id as string };
+}

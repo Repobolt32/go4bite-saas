@@ -107,6 +107,7 @@ export type Database = {
           name: string
           petpooja_id: string | null
           price: number
+          restaurant_id: string | null
           updated_at: string
         }
         Insert: {
@@ -117,6 +118,7 @@ export type Database = {
           name: string
           petpooja_id?: string | null
           price?: number
+          restaurant_id?: string | null
           updated_at?: string
         }
         Update: {
@@ -127,6 +129,7 @@ export type Database = {
           name?: string
           petpooja_id?: string | null
           price?: number
+          restaurant_id?: string | null
           updated_at?: string
         }
         Relationships: [
@@ -199,18 +202,21 @@ export type Database = {
           created_at: string
           id: string
           name: string
+          restaurant_id: string | null
         }
         Insert: {
           color: string
           created_at?: string
           id?: string
           name: string
+          restaurant_id?: string | null
         }
         Update: {
           color?: string
           created_at?: string
           id?: string
           name?: string
+          restaurant_id?: string | null
         }
         Relationships: []
       }
@@ -269,6 +275,7 @@ export type Database = {
           id: string
           is_active: boolean | null
           name: string
+          restaurant_id: string | null
         }
         Insert: {
           created_at?: string | null
@@ -276,6 +283,7 @@ export type Database = {
           id?: string
           is_active?: boolean | null
           name: string
+          restaurant_id?: string | null
         }
         Update: {
           created_at?: string | null
@@ -283,6 +291,7 @@ export type Database = {
           id?: string
           is_active?: boolean | null
           name?: string
+          restaurant_id?: string | null
         }
         Relationships: []
       }
@@ -423,6 +432,7 @@ export type Database = {
           name: string
           petpooja_id: string | null
           price: number
+          restaurant_id: string | null
           sort_order: number
           updated_at: string
         }
@@ -436,6 +446,7 @@ export type Database = {
           name: string
           petpooja_id?: string | null
           price: number
+          restaurant_id?: string | null
           sort_order?: number
           updated_at?: string
         }
@@ -449,6 +460,7 @@ export type Database = {
           name?: string
           petpooja_id?: string | null
           price?: number
+          restaurant_id?: string | null
           sort_order?: number
           updated_at?: string
         }
@@ -466,6 +478,7 @@ export type Database = {
           is_veg: boolean | null
           name: string
           price: number
+          restaurant_id: string | null
           tags: Json | null
           updated_at: string | null
         }
@@ -480,6 +493,7 @@ export type Database = {
           is_veg?: boolean | null
           name: string
           price: number
+          restaurant_id?: string | null
           tags?: Json | null
           updated_at?: string | null
         }
@@ -494,6 +508,7 @@ export type Database = {
           is_veg?: boolean | null
           name?: string
           price?: number
+          restaurant_id?: string | null
           tags?: Json | null
           updated_at?: string | null
         }
@@ -557,6 +572,7 @@ export type Database = {
           end_time: string | null
           id: string
           label: string | null
+          restaurant_id: string | null
           start_time: string | null
           type: string
           updated_at: string | null
@@ -568,6 +584,7 @@ export type Database = {
           end_time?: string | null
           id?: string
           label?: string | null
+          restaurant_id?: string | null
           start_time?: string | null
           type: string
           updated_at?: string | null
@@ -579,6 +596,7 @@ export type Database = {
           end_time?: string | null
           id?: string
           label?: string | null
+          restaurant_id?: string | null
           start_time?: string | null
           type?: string
           updated_at?: string | null
@@ -1104,11 +1122,66 @@ export type Database = {
         }
         Relationships: []
       }
+      restaurant_settings_v2: {
+        Row: {
+          auto_reject_minutes: number
+          close_time: string | null
+          created_at: string
+          delivery_enabled: boolean
+          max_delivery_radius: number
+          min_order_amount: number
+          open_time: string | null
+          prep_time_minutes: number
+          rating_display_threshold: number
+          restaurant_id: string
+          updated_at: string
+        }
+        Insert: {
+          auto_reject_minutes?: number
+          close_time?: string | null
+          created_at?: string
+          delivery_enabled?: boolean
+          max_delivery_radius?: number
+          min_order_amount?: number
+          open_time?: string | null
+          prep_time_minutes?: number
+          rating_display_threshold?: number
+          restaurant_id: string
+          updated_at?: string
+        }
+        Update: {
+          auto_reject_minutes?: number
+          close_time?: string | null
+          created_at?: string
+          delivery_enabled?: boolean
+          max_delivery_radius?: number
+          min_order_amount?: number
+          open_time?: string | null
+          prep_time_minutes?: number
+          rating_display_threshold?: number
+          restaurant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "restaurant_settings_v2_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: true
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       restaurants: {
         Row: {
           active: boolean | null
           address: string | null
           created_at: string
+          currency: string
+          custom_domain: string | null
+          slug: string | null
+          status: string
+          timezone: string
           id: string
           included_orders: number | null
           is_open: boolean
@@ -1126,6 +1199,11 @@ export type Database = {
           active?: boolean | null
           address?: string | null
           created_at?: string
+          currency?: string
+          custom_domain?: string | null
+          slug?: string | null
+          status?: string
+          timezone?: string
           id?: string
           included_orders?: number | null
           is_open?: boolean
@@ -1143,6 +1221,11 @@ export type Database = {
           active?: boolean | null
           address?: string | null
           created_at?: string
+          currency?: string
+          custom_domain?: string | null
+          slug?: string | null
+          status?: string
+          timezone?: string
           id?: string
           included_orders?: number | null
           is_open?: boolean
@@ -1401,6 +1484,7 @@ export type Database = {
           name: string
           petpooja_id: string | null
           price: number
+          restaurant_id: string | null
           updated_at: string
         }
         Insert: {
@@ -1411,6 +1495,7 @@ export type Database = {
           name: string
           petpooja_id?: string | null
           price?: number
+          restaurant_id?: string | null
           updated_at?: string
         }
         Update: {
@@ -1421,6 +1506,7 @@ export type Database = {
           name?: string
           petpooja_id?: string | null
           price?: number
+          restaurant_id?: string | null
           updated_at?: string
         }
         Relationships: [

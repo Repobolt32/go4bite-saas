@@ -22,6 +22,7 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
   afterAll(async () => {
     if (!isDBConfigured || createdTenants.length === 0) return;
     await admin.from('restaurant_settings_v2').delete().in('restaurant_id', createdTenants);
+    await admin.from('offers').delete().in('restaurant_id', createdTenants);
     await admin.from('restaurants').delete().in('id', createdTenants);
     const { count } = await admin
       .from('restaurants')
@@ -65,5 +66,25 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
     const byTenant = new Map((data ?? []).map((row) => [row.restaurant_id, row.prep_time_minutes]));
     expect(byTenant.get(tenantA)).toBe(11);
     expect(byTenant.get(tenantB)).toBe(22);
+  });
+
+  it('allows both tenants an active offer of the same type', async () => {
+    const { error } = await admin.from('offers').insert([
+      {
+        restaurant_id: tenantA,
+        type: 'discount_percent',
+        label: `${tag} A offer`,
+        active: true,
+        config: { percent: 10 },
+      },
+      {
+        restaurant_id: tenantB,
+        type: 'discount_percent',
+        label: `${tag} B offer`,
+        active: true,
+        config: { percent: 20 },
+      },
+    ]);
+    expect(error).toBeNull();
   });
 });
