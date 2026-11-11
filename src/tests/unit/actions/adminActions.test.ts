@@ -895,7 +895,7 @@ describe('adminActions', () => {
       expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
       expect(tenantMocks.mockTenantUpdate).toHaveBeenCalledWith('categories', { is_active: false });
       expect(tenantMocks.mockTenantEq).toHaveBeenCalledWith('id', VALID_CAT);
-      expect(revalidateTag).toHaveBeenCalledWith('menu:tenant-a');
+      expect(revalidateTag).toHaveBeenCalledWith('menu:tenant-a', { expire: 0 });
     });
 
     it('returns an error when the tenant cannot be resolved', async () => {

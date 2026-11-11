@@ -1,7 +1,13 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import type { Database } from '@/types/database.types';
 
 type Tables = Database['public']['Tables'];
+
+// Public signatures below stay table-typed. The query builder itself is
+// untyped because supabase-js cannot resolve column keys for a generic table
+// union (`Tables[T]['Row']`), which fails the production type check.
+const db = supabaseAdmin as unknown as SupabaseClient;
 
 export type TenantTable =
   | 'addon_groups'
@@ -48,12 +54,12 @@ export function tenantDb(tenantId: string) {
   return {
     select<T extends TenantTable>(table: T, columns: string = '*') {
       assertTenantTable(table);
-      return supabaseAdmin.from(table).select(columns).eq('restaurant_id', tenantId);
+      return db.from(table).select(columns).eq('restaurant_id', tenantId);
     },
 
     async selectById<T extends TenantTable>(table: T, id: string, columns: string = '*') {
       assertTenantTable(table);
-      return supabaseAdmin
+      return db
         .from(table)
         .select(columns)
         .eq('restaurant_id', tenantId)
@@ -71,7 +77,7 @@ export function tenantDb(tenantId: string) {
         }
         return { ...record, restaurant_id: tenantId };
       });
-      return supabaseAdmin.from(table).insert(list as unknown as TenantInsert<T>[]);
+      return db.from(table).insert(list as unknown as TenantInsert<T>[]);
     },
 
     update<T extends TenantTable>(table: T, patch: TenantUpdate<T>) {
@@ -79,19 +85,19 @@ export function tenantDb(tenantId: string) {
       if (typeof (patch as Record<string, unknown>).restaurant_id === 'string') {
         throw new Error('tenantDb: refusing to move a row between tenants');
       }
-      return supabaseAdmin.from(table).update(patch).eq('restaurant_id', tenantId);
+      return db.from(table).update(patch).eq('restaurant_id', tenantId);
     },
 
     delete<T extends TenantTable>(table: T) {
       assertTenantTable(table);
-      return supabaseAdmin.from(table).delete().eq('restaurant_id', tenantId);
+      return db.from(table).delete().eq('restaurant_id', tenantId);
     },
 
     rpc(name: string, args: Record<string, unknown> = {}) {
       if (!TENANT_RPCS.has(name)) {
         throw new Error(`tenantDb: RPC "${name}" is not tenant-scoped`);
       }
-      return supabaseAdmin.rpc(name as never, { ...args, p_restaurant_id: tenantId } as never);
+      return db.rpc(name, { ...args, p_restaurant_id: tenantId });
     },
   };
 }

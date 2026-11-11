@@ -825,7 +825,7 @@ export async function toggleCategoryActive(id: string, isActive: boolean) {
 
   revalidatePath('/admin/menu');
   revalidatePath('/');
-  revalidateTag(`menu:${tenant.id}`);
+  revalidateTag(`menu:${tenant.id}`, { expire: 0 });
   return { success: true };
 }
 
