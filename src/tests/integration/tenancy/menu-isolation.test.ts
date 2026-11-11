@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { makeAdmin, isDBConfigured, tenantTag, provisionTenant } from './tenant-helpers';
+import { makeAdmin, isDBConfigured, tenantTag, provisionTenant, seedCatalog } from './tenant-helpers';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { loadHomeMenuForTenant } from '@/lib/homeMenu';
+import { tenantDb } from '@/lib/tenantDb';
 
 const tag = tenantTag();
 const slugA = `zz-a-${tag}`;
@@ -10,6 +12,8 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
   let admin: SupabaseClient;
   let tenantA: string;
   let tenantB: string;
+  let seededA: { categoryId: string; itemId: string };
+  let seededB: { categoryId: string; itemId: string };
   const createdTenants: string[] = [];
 
   beforeAll(async () => {
@@ -17,6 +21,8 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
     tenantA = await provisionTenant(admin, slugA, `${tag} A`);
     tenantB = await provisionTenant(admin, slugB, `${tag} B`);
     createdTenants.push(tenantA, tenantB);
+    seededA = await seedCatalog(admin, tenantA, `${tag} A`);
+    seededB = await seedCatalog(admin, tenantB, `${tag} B`);
   });
 
   afterAll(async () => {
@@ -86,5 +92,48 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
       },
     ]);
     expect(error).toBeNull();
+  });
+
+  it('serves each tenant only its own menu (A-vs-B read)', async () => {
+    const menuA = await loadHomeMenuForTenant(tenantA);
+    const menuB = await loadHomeMenuForTenant(tenantB);
+
+    expect(menuA).not.toBeNull();
+    expect(menuB).not.toBeNull();
+
+    expect(menuA?.items.map((item) => item.name)).toContain(`${tag} A Dish`);
+    expect(menuA?.items.map((item) => item.name)).not.toContain(`${tag} B Dish`);
+    expect(menuB?.items.map((item) => item.name)).toContain(`${tag} B Dish`);
+    expect(menuB?.items.map((item) => item.name)).not.toContain(`${tag} A Dish`);
+
+    expect(menuA?.categories).toContain(`${tag} A Category`);
+    expect(menuA?.categories).not.toContain(`${tag} B Category`);
+  });
+
+  it('tenantDb cannot write another tenant rows (A-vs-B write)', async () => {
+    const cross = await tenantDb(tenantA)
+      .update('categories', { is_active: false })
+      .eq('id', seededB.categoryId);
+    expect(cross.error).toBeNull();
+
+    const { data: untouched, error: readError } = await admin
+      .from('categories')
+      .select('is_active')
+      .eq('id', seededB.categoryId)
+      .single();
+    expect(readError).toBeNull();
+    expect(untouched?.is_active).toBe(true);
+
+    const own = await tenantDb(tenantA)
+      .update('categories', { is_active: false })
+      .eq('id', seededA.categoryId);
+    expect(own.error).toBeNull();
+
+    const { data: changed } = await admin
+      .from('categories')
+      .select('is_active')
+      .eq('id', seededA.categoryId)
+      .single();
+    expect(changed?.is_active).toBe(false);
   });
 });
