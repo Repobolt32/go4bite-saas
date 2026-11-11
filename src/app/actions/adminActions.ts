@@ -2,8 +2,11 @@
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
-import { revalidatePath } from 'next/cache';
+import { revalidatePath, revalidateTag } from 'next/cache';
 import { isValidUUID, isValidMenuItemId } from '@/lib/validation';
+import { requireTenant, TenantResolutionError } from '@/lib/tenant';
+import type { Tenant } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -801,9 +804,18 @@ export async function toggleCategoryActive(id: string, isActive: boolean) {
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(id)) return { success: false, error: 'Invalid category ID' };
 
-  const { error } = await supabaseAdmin
-    .from('categories')
-    .update({ is_active: isActive })
+  let tenant: Tenant;
+  try {
+    tenant = await requireTenant();
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: 'Unknown restaurant' };
+    }
+    throw err;
+  }
+
+  const { error } = await tenantDb(tenant.id)
+    .update('categories', { is_active: isActive })
     .eq('id', id);
 
   if (error) {
@@ -813,6 +825,7 @@ export async function toggleCategoryActive(id: string, isActive: boolean) {
 
   revalidatePath('/admin/menu');
   revalidatePath('/');
+  revalidateTag(`menu:${tenant.id}`);
   return { success: true };
 }
 

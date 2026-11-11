@@ -17,6 +17,22 @@ const ownerMocks = vi.hoisted(() => ({
   mockInitiateRefund: vi.fn().mockResolvedValue({ success: true }),
 }));
 
+const tenantMocks = vi.hoisted(() => {
+  class TenantResolutionError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'TenantResolutionError';
+    }
+  }
+  return {
+    mockRequireTenant: vi.fn(),
+    mockTenantDb: vi.fn(),
+    mockTenantUpdate: vi.fn(),
+    mockTenantEq: vi.fn(),
+    TenantResolutionError,
+  };
+});
+
 vi.mock('@/app/actions/ownerActions', () => ({
   initiateRefund: ownerMocks.mockInitiateRefund,
 }));
@@ -33,6 +49,15 @@ vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.mockVerifyAdminSession,
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenant: tenantMocks.mockRequireTenant,
+  TenantResolutionError: tenantMocks.TenantResolutionError,
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: tenantMocks.mockTenantDb,
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
@@ -47,7 +72,10 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  revalidateTag: vi.fn(),
 }));
+
+import { revalidatePath, revalidateTag } from 'next/cache';
 
 import {
   updateOrderStatus,
@@ -92,6 +120,18 @@ describe('adminActions', () => {
     mocks.mockEq.mockReturnValue(chain);
     mocks.mockUpsert.mockReturnValue(chain);
     mocks.mockDelete.mockReturnValue(chain);
+
+    tenantMocks.mockRequireTenant.mockResolvedValue({
+      id: 'tenant-a',
+      slug: 'resto-a',
+      name: 'A',
+      status: 'active',
+      timezone: 'Asia/Kolkata',
+      currency: 'INR',
+    });
+    tenantMocks.mockTenantEq.mockResolvedValue({ error: null });
+    tenantMocks.mockTenantUpdate.mockReturnValue({ eq: tenantMocks.mockTenantEq });
+    tenantMocks.mockTenantDb.mockReturnValue({ update: tenantMocks.mockTenantUpdate });
   });
 
   describe('auth guards', () => {
@@ -848,11 +888,30 @@ describe('adminActions', () => {
   });
 
   describe('toggleCategoryActive', () => {
-    it('updates is_active', async () => {
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: null }));
+    it('writes through tenantDb scoped to the request tenant', async () => {
       const result = await toggleCategoryActive(VALID_CAT, false);
       expect(result.success).toBe(true);
-      expect(mocks.mockUpdate).toHaveBeenCalledWith({ is_active: false });
+      expect(tenantMocks.mockRequireTenant).toHaveBeenCalled();
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
+      expect(tenantMocks.mockTenantUpdate).toHaveBeenCalledWith('categories', { is_active: false });
+      expect(tenantMocks.mockTenantEq).toHaveBeenCalledWith('id', VALID_CAT);
+      expect(revalidateTag).toHaveBeenCalledWith('menu:tenant-a');
+    });
+
+    it('returns an error when the tenant cannot be resolved', async () => {
+      tenantMocks.mockRequireTenant.mockRejectedValueOnce(
+        new tenantMocks.TenantResolutionError('No tenant in request path')
+      );
+      const result = await toggleCategoryActive(VALID_CAT, false);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Unknown restaurant');
+    });
+
+    it('propagates DB failures from the scoped write', async () => {
+      tenantMocks.mockTenantEq.mockResolvedValueOnce({ error: { message: 'DB error' } });
+      const result = await toggleCategoryActive(VALID_CAT, false);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('DB error');
     });
   });
 
@@ -1020,7 +1079,7 @@ describe('adminActions', () => {
     });
 
     it('toggleCategoryActive surfaces DB errors', async () => {
-      mocks.mockEq.mockReturnValue(Promise.resolve({ error: { message: 'nope' } }));
+      tenantMocks.mockTenantEq.mockResolvedValueOnce({ error: { message: 'nope' } });
       const result = await toggleCategoryActive(VALID_CAT, true);
       expect(result.success).toBe(false);
       expect(result.error).toBe('nope');
