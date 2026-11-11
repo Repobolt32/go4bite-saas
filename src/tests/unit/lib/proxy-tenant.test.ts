@@ -1,0 +1,97 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('jose', () => ({ jwtVerify: vi.fn() }));
+
+import { NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { proxy } from '@/proxy';
+import { TENANT_HEADER } from '@/lib/tenantSlug';
+
+function createRequest(
+  pathname: string,
+  options: { cookie?: string; headers?: Record<string, string> } = {}
+) {
+  const url = new URL(`http://localhost:3000${pathname}`);
+  return {
+    nextUrl: url,
+    url: url.toString(),
+    headers: new Headers(options.headers),
+    cookies: {
+      get: (name: string) =>
+        name === '__Host-admin_session' && options.cookie ? { value: options.cookie } : undefined,
+    },
+  } as unknown as NextRequest;
+}
+
+type RewriteCall = [URL, { request: { headers: Headers } }];
+
+describe('proxy tenant resolution', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete process.env.E2E_MODE;
+    delete process.env.E2E_ALLOWED;
+  });
+
+  it('rewrites /<slug> to / and stamps the tenant header', async () => {
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    await proxy(createRequest('/resto-a'));
+    const call = rewriteSpy.mock.calls[0] as RewriteCall;
+    expect(call[0].pathname).toBe('/');
+    expect(call[1].request.headers.get(TENANT_HEADER)).toBe('resto-a');
+  });
+
+  it('rewrites /<slug>/checkout and preserves the query string', async () => {
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    await proxy(createRequest('/resto-a/checkout?x=1'));
+    const call = rewriteSpy.mock.calls[0] as RewriteCall;
+    expect(call[0].pathname).toBe('/checkout');
+    expect(call[0].search).toBe('?x=1');
+    expect(call[1].request.headers.get(TENANT_HEADER)).toBe('resto-a');
+  });
+
+  it('drops forged tenant headers', async () => {
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    await proxy(
+      createRequest('/resto-a', {
+        headers: { 'x-go4bite-tenant': 'evil', 'x-restaurant-id': 'evil' },
+      })
+    );
+    const call = rewriteSpy.mock.calls[0] as RewriteCall;
+    expect(call[1].request.headers.get(TENANT_HEADER)).toBe('resto-a');
+    expect(call[1].request.headers.get('x-restaurant-id')).toBeNull();
+  });
+
+  it('treats reserved first segments as app routes', async () => {
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    const nextSpy = vi.spyOn(NextResponse, 'next');
+    await proxy(createRequest('/checkout'));
+    expect(rewriteSpy).not.toHaveBeenCalled();
+    expect(nextSpy).toHaveBeenCalled();
+  });
+
+  it('redirects /<slug>/admin/* to the slug login page', async () => {
+    const redirectSpy = vi.spyOn(NextResponse, 'redirect');
+    await proxy(createRequest('/resto-a/admin/orders'));
+    const target = redirectSpy.mock.calls[0][0] as URL;
+    expect(target.pathname).toBe('/resto-a/admin/login');
+  });
+
+  it('rewrites /<slug>/admin/login without auth', async () => {
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    await proxy(createRequest('/resto-a/admin/login'));
+    const call = rewriteSpy.mock.calls[0] as RewriteCall;
+    expect(call[0].pathname).toBe('/admin/login');
+  });
+
+  it('keeps the tenant header on the E2E bypass', async () => {
+    process.env.E2E_MODE = 'true';
+    process.env.E2E_ALLOWED = 'true';
+    const nextSpy = vi.spyOn(NextResponse, 'next');
+    await proxy(createRequest('/resto-a/admin/orders'));
+    expect(nextSpy).toHaveBeenCalled();
+    const init = nextSpy.mock.calls[0]?.[0] as
+      | { request?: { headers?: Headers } }
+      | undefined;
+    expect(init?.request?.headers?.get(TENANT_HEADER)).toBe('resto-a');
+  });
+});

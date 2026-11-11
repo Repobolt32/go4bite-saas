@@ -12,6 +12,7 @@ import type { NextRequest } from 'next/server';
 describe('proxy (formerly middleware)', () => {
   const createRequest = (pathname: string, cookie?: string) => ({
     nextUrl: { pathname, search: '' },
+    headers: new Headers(),
     cookies: {
       get: () => (cookie ? { value: cookie } : undefined),
     },

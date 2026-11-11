@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { jwtVerify } from 'jose';
 import { JWT_ISSUER, ROLE_AUDIENCE, getJwtSecret, getRoleSecret } from '@/lib/jwtSecrets';
+import { FORGED_TENANT_HEADERS, TENANT_HEADER, normalizeTenantSlug } from '@/lib/tenantSlug';
 
 function assertSecretConfigured(): void {
   if (!process.env.JWT_ADMIN_SECRET && !process.env.JWT_SECRET) {
@@ -37,11 +38,34 @@ async function isAdminToken(token: string): Promise<boolean> {
   }
 }
 
+function resolveTenantFromPath(pathname: string): { slug: string | null; effectivePath: string } {
+  const segments = pathname.split('/').filter(Boolean);
+  const slug = normalizeTenantSlug(segments[0]);
+  if (!slug) {
+    return { slug: null, effectivePath: pathname };
+  }
+  const rest = segments.slice(1).join('/');
+  return { slug, effectivePath: rest ? `/${rest}` : '/' };
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // 1. Only protect /admin routes
-  if (pathname.startsWith('/admin')) {
+  // 0. Never trust inbound tenant headers: only this proxy may set them.
+  const requestHeaders = new Headers(request.headers);
+  for (const name of FORGED_TENANT_HEADERS) {
+    requestHeaders.delete(name);
+  }
+
+  const { slug, effectivePath } = resolveTenantFromPath(pathname);
+  if (slug) {
+    requestHeaders.set(TENANT_HEADER, slug);
+  }
+
+  const passThrough = () => NextResponse.next({ request: { headers: requestHeaders } });
+
+  // 1. Only protect the (rewritten) /admin surface
+  if (effectivePath.startsWith('/admin')) {
     // Fast-path for E2E: skip auth entirely to remove flakiness in Playwright
     // runs. BUG-009: requires a DEDICATED allow env (E2E_ALLOWED) so one
     // misconfigured NODE_ENV can never expose the admin surface, and logs a
@@ -57,43 +81,49 @@ export async function proxy(request: NextRequest) {
       process.env.E2E_ALLOWED === 'true'
     ) {
       console.warn('[E2E] admin auth bypass ACTIVE — dev/E2E environments only');
-      return NextResponse.next();
+      return passThrough();
     }
 
-    // 2. Allow access to /admin/login
-    if (pathname === '/admin/login') {
-      return NextResponse.next();
+    // 2. Login page skips auth but still needs the slug rewrite below.
+    if (effectivePath !== '/admin/login') {
+      const loginPath = slug ? `/${slug}/admin/login` : '/admin/login';
+
+      // 3. Check for session cookie
+      const session =
+        request.cookies.get('__Host-admin_session')?.value ||
+        request.cookies.get('admin_session')?.value;
+
+      if (!session) {
+        return NextResponse.redirect(new URL(loginPath, request.url));
+      }
+
+      // 4. Fail loud on a missing secret instead of masking it as a bad session.
+      assertSecretConfigured();
+
+      // 5. Verify the role-scoped signature AND the admin role claim.
+      if (!(await isAdminToken(session))) {
+        return NextResponse.redirect(new URL(loginPath, request.url));
+      }
     }
-
-    // 3. Check for session cookie
-    const session = request.cookies.get('__Host-admin_session')?.value || request.cookies.get('admin_session')?.value;
-
-    if (!session) {
-      return NextResponse.redirect(new URL('/admin/login', request.url));
-    }
-
-    // 4. Fail loud on a missing secret instead of masking it as a bad session.
-    assertSecretConfigured();
-
-    // 5. Verify the role-scoped signature AND the admin role claim.
-    if (!(await isAdminToken(session))) {
-      return NextResponse.redirect(new URL('/admin/login', request.url));
-    }
-    return NextResponse.next();
   }
 
-  return NextResponse.next();
+  // 6. Strip the tenant segment via rewrite; apex paths pass through untouched.
+  if (slug) {
+    const url = new URL(request.url);
+    url.pathname = effectivePath;
+    return NextResponse.rewrite(url, { request: { headers: requestHeaders } });
+  }
+
+  return passThrough();
 }
 
 export const config = {
   matcher: [
     /*
-     * Match all request paths except for the ones starting with:
-     * - api (API routes)
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
+     * Match every route except Next assets and the static favicon. Reserved
+     * first segments (admin, checkout, api, rider, ...) fall through in the
+     * handler, so this is backward compatible with apex URLs until P6.
      */
-    '/admin/:path*',
+    '/((?!_next/static|_next/image|favicon.ico|assets/).*)',
   ],
 };
