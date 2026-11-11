@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+
+const root = process.cwd();
+
+const TENANT_TABLES = [
+  'addon_groups',
+  'addon_items',
+  'attributes',
+  'categories',
+  'items',
+  'menu_items',
+  'offers',
+  'restaurant_settings_v2',
+  'taxes',
+  'variations',
+];
+
+// Tenant RPCs must accept p_restaurant_id. Empty until M7 rewrites the RPC surface.
+const TENANT_RPCS = [];
+
+// Pre-approved debt, each with its conversion phase. Converted in P2+; remove
+// an entry in the same change that converts the file. Never add one without a
+// phase label pointing at the REPORT §9 build order.
+const DEBT_ALLOWLIST = new Map([
+  ['src/app/actions/adminActions.ts', 'P2 (partial conversion)'],
+  ['src/app/actions/menuActions.ts', 'P6 (delete unused action)'],
+  ['src/app/actions/onboardingActions.ts', 'P4 (accounts/provisioning)'],
+  ['src/app/actions/offerActions.ts', 'P2 (offers surface)'],
+  ['src/app/actions/orderActions.ts', 'P2 (order graph)'],
+  ['src/app/actions/ratingActions.ts', 'P2 (order graph)'],
+  ['src/lib/tenantDb.ts', 'gatekeeper itself'],
+]);
+
+function walk(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) out.push(...walk(full));
+    else out.push(full);
+  }
+  return out;
+}
+
+function stripComments(line) {
+  return line
+    .replace(/\r$/, '')
+    .replace(/\{\/\*.*?\*\/\s*$/, '')
+    .replace(/\/\*.*?\*\//g, '')
+    .replace(/\/\/.*/, '');
+}
+
+const failures = [];
+function check(name, fn) {
+  try {
+    fn();
+    console.log(`PASS ${name}`);
+  } catch (error) {
+    failures.push({ name, error });
+    console.error(`FAIL ${name}: ${error.message}`);
+  }
+}
+
+const sourceFiles = walk(join(root, 'src')).filter(
+  (file) =>
+    /\.(ts|tsx)$/.test(file) &&
+    !file.includes(`${join('src', 'tests')}`) &&
+    !file.includes('.test.')
+);
+
+const tablePattern = /supabaseAdmin\s*\.\s*from\(\s*['"]([a-z_0-9]+)['"]\s*\)/;
+const scopedPattern =
+  /\.eq\(\s*['"]restaurant_id['"]|\.in\(\s*['"]restaurant_id['"]|\.match\(\s*\{\s*restaurant_id/;
+
+check('R1: tenant-table reads/writes are filtered by restaurant_id', () => {
+  const offenders = [];
+  for (const file of sourceFiles) {
+    const rel = relative(root, file).split('\\').join('/');
+    if (DEBT_ALLOWLIST.has(rel)) continue;
+    const lines = readFileSync(file, 'utf8').split('\n').map(stripComments);
+    lines.forEach((line, index) => {
+      const match = tablePattern.exec(line);
+      if (!match || !TENANT_TABLES.includes(match[1])) return;
+      const window = lines.slice(index, index + 10).join('\n');
+      if (!scopedPattern.test(window)) {
+        offenders.push(`${rel}:${index + 1} (${match[1]})`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, []);
+});
+
+check('R2: tenant-table inserts inject restaurant_id', () => {
+  const offenders = [];
+  for (const file of sourceFiles) {
+    const rel = relative(root, file).split('\\').join('/');
+    if (DEBT_ALLOWLIST.has(rel)) continue;
+    const lines = readFileSync(file, 'utf8').split('\n').map(stripComments);
+    lines.forEach((line, index) => {
+      const match = tablePattern.exec(line);
+      if (!match || !TENANT_TABLES.includes(match[1])) return;
+      const window = lines.slice(index, index + 10).join('\n');
+      const isWrite = /\.(insert|upsert)\s*\(/.test(window);
+      if (isWrite && !/restaurant_id/.test(window)) {
+        offenders.push(`${rel}:${index + 1} (${match[1]})`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, []);
+});
+
+check('R3: tenant RPC calls pass p_restaurant_id', () => {
+  if (TENANT_RPCS.length === 0) return;
+  const offenders = [];
+  const rpcPattern = /\.rpc\(\s*['"]([a-z_0-9]+)['"]/;
+  for (const file of sourceFiles) {
+    const rel = relative(root, file).split('\\').join('/');
+    if (DEBT_ALLOWLIST.has(rel)) continue;
+    const lines = readFileSync(file, 'utf8').split('\n').map(stripComments);
+    lines.forEach((line, index) => {
+      const match = rpcPattern.exec(line);
+      if (!match || !TENANT_RPCS.includes(match[1])) return;
+      const window = lines.slice(index, index + 10).join('\n');
+      if (!/p_restaurant_id/.test(window)) {
+        offenders.push(`${rel}:${index + 1} (${match[1]})`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, []);
+});
+
+check('R9: the tenant header name is defined exactly once', () => {
+  const offenders = sourceFiles
+    .map((file) => relative(root, file).split('\\').join('/'))
+    .filter(
+      (rel) =>
+        rel !== 'src/lib/tenantSlug.ts' &&
+        /x-go4bite-tenant/.test(readFileSync(join(root, rel), 'utf8'))
+    );
+  assert.deepEqual(offenders, []);
+});
+
+if (failures.length > 0) {
+  console.error(`\n${failures.length} tenant-scoping gate(s) failed`);
+  process.exit(1);
+}
+console.log('\nAll tenant-scoping gates passed');
