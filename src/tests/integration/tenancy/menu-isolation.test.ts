@@ -21,6 +21,7 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
 
   afterAll(async () => {
     if (!isDBConfigured || createdTenants.length === 0) return;
+    await admin.from('restaurant_settings_v2').delete().in('restaurant_id', createdTenants);
     await admin.from('restaurants').delete().in('id', createdTenants);
     const { count } = await admin
       .from('restaurants')
@@ -47,5 +48,22 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
   it('rejects an invalid slug', async () => {
     const { error } = await admin.rpc('provision_tenant', { p_slug: 'Bad_Slug!', p_name: 'x' });
     expect(error).not.toBeNull();
+  });
+
+  it('keeps settings independent per tenant', async () => {
+    const { error: insertError } = await admin.from('restaurant_settings_v2').insert([
+      { restaurant_id: tenantA, prep_time_minutes: 11 },
+      { restaurant_id: tenantB, prep_time_minutes: 22 },
+    ]);
+    expect(insertError).toBeNull();
+
+    const { data, error } = await admin
+      .from('restaurant_settings_v2')
+      .select('restaurant_id, prep_time_minutes')
+      .in('restaurant_id', [tenantA, tenantB]);
+    expect(error).toBeNull();
+    const byTenant = new Map((data ?? []).map((row) => [row.restaurant_id, row.prep_time_minutes]));
+    expect(byTenant.get(tenantA)).toBe(11);
+    expect(byTenant.get(tenantB)).toBe(22);
   });
 });
