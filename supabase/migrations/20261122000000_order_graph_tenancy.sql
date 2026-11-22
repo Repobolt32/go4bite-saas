@@ -29,6 +29,10 @@ ALTER TABLE public.dish_ratings
   ADD COLUMN IF NOT EXISTS restaurant_id UUID REFERENCES public.restaurants(id);
 ALTER TABLE public.rider_offer_rejections
   ADD COLUMN IF NOT EXISTS restaurant_id UUID REFERENCES public.restaurants(id) ON DELETE CASCADE;
+-- customers.restaurant_id exists out-of-band on the live project but was never
+-- in a repo migration; a from-zero replay needs it before the backfill below.
+ALTER TABLE public.customers
+  ADD COLUMN IF NOT EXISTS restaurant_id UUID REFERENCES public.restaurants(id) ON DELETE CASCADE;
 
 -- Delete policy: new columns above get ON DELETE CASCADE, while pre-existing
 -- tenant FKs keep their original action. A tenant with any order cannot be
