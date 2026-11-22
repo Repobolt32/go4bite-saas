@@ -15,7 +15,9 @@ P5 (lockdown, M8-M9), and P6 (finish).
 targeted P1 tests 122/122; `npm run verify:static` passes.
 
 **P2 evidence (M4, order graph):** commits `b087a3f` (migration + converted code
-+ gates) and `5b2dd36` (tenant-aware tests, A-vs-B suites, runner split).
++ gates), `5b2dd36` (tenant-aware tests, A-vs-B suites, runner split), and
+`79b24b6` (create the missing `customers.restaurant_id` so a from-zero replay
+passes).
 Migration `20261122000000_order_graph_tenancy.sql` (`restaurant_id NOT NULL` on
 11 order-graph tables, composite FKs, per-tenant `(restaurant_id, idempotency_key)`
 and customer-phone uniques, tenant-keyed customer-upsert trigger,
@@ -29,10 +31,10 @@ apply runner. A-vs-B (live DB): `tenancy/order-isolation` 11/11,
 
 **Tier-3 (2026-11-22):** `lint` 0 errors (9 pre-existing warnings), `typecheck`
 exit 0, `verify:static` all gates PASS (R1/R2/R3/R9 + HUNT), `npm run build`
-exit 0, full `npx vitest run --maxWorkers=2` = **2817/2818 tests passed** in
-324/325 files. The single red is the known environment defect
-`migrations/bootstrapReplay.test.ts` (embedded-postgres cannot load
-`libpq.so.5` / `libicuuc.so.60` on this box) — not a product failure.
+exit 0, full `npx vitest run --maxWorkers=2` = **2818/2818 tests in 325/325
+files**, including `bootstrapReplay`'s from-zero replay of every migration.
+Embedded-postgres needs `LD_LIBRARY_PATH` for libpq5/libicu60/libssl1.1 on this
+box; without it `bootstrapReplay` is the only red (environment, not product).
 Integration sweep classified: zero P2-caused failures; remaining reds are Google
 Routes `403 Permission denied on the service` (verified by direct API call),
 `deliver_order` 3-arg vs live 4-arg (P3 membership drift), and anon REST grants

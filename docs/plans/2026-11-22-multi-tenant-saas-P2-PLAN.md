@@ -10,7 +10,7 @@
 
 **Source spec:** `docs/plans/2026-10-30-multi-tenant-saas-REPORT.md` — §9 Build order **P2 Order graph** row, §B2 **M4** row, §E2 A-vs-B matrix rows #2, #3, #4, #9, #11. Read §9 and §B2 M4 first; this plan implements **P2 only**.
 
-**Status (2026-11-22):** implementation complete and committed (`b087a3f` code/migration/gates, `5b2dd36` tests). Tier-3 was run: lint/typecheck/static/build green, unit 2817/2818 with the single red being the documented embedded-postgres environment defect. See "Session 3" at the end for the integration classification.
+**Status (2026-11-22):** implementation complete and committed (`b087a3f` code/migration/gates, `5b2dd36` tests, `79b24b6` from-zero replay fix). Tier-3 is green: lint/typecheck/static/build pass and the full unit suite is 2818/2818 including the from-zero migration replay. See "Session 3" at the end for the integration classification.
 
 ## Goal session contract
 
@@ -55,7 +55,7 @@ maxDurationMs: 14400000
 | VC-6 | Refund + OTP helpers are tenant-first: no call site can execute them without a resolved tenant | `refundExecution` / `otpIssuer` call sites typed as `(tenantId, …)`; unit suites green | PASS (targeted) |
 | VC-7 | Tracking, ratings and offers read/write only the request tenant's rows | `trackActions*`, `submitDishRatings*`, `offerActions.test.ts` | PASS (targeted) |
 | VC-8 | The static gate fails on an unscoped order-graph access and passes on the converted code; no P2 file remains in `DEBT_ALLOWLIST` | `npm run verify:static` (R1/R2/R3/R9) | PASS |
-| VC-9 | No regressions: full unit suite, full integration suite, lint, typecheck and production build green | `npm run lint && npm run typecheck && npm run verify:static && npm run test && npm run build` | PASS (unit 2817/2818; sole red is the `bootstrapReplay` env defect) |
+| VC-9 | No regressions: full unit suite, full integration suite, lint, typecheck and production build green | `npm run lint && npm run typecheck && npm run verify:static && npm run test && npm run build` | PASS (unit 2818/2818; integration residuals classified as environmental/P3) |
 | VC-10 | Tenant-scoped keys stay scoped: payment verification rate limit is `verify_payment:t:<tenant-id>:…`; IP-abuse throttle stays global by design | `orderActions.test.ts` rate-limit assertions + code review | PASS |
 
 Scope note on §E2 row #4 (refund/payment A-vs-B): covered by Task 12 (`refund-isolation.test.ts`).
@@ -320,7 +320,7 @@ npm run test
 
 Expected: whole suite green, no unhandled errors, no suite-level skips added. Record the head count (`tests passed`). **This is the only acceptable proof for VC-9's unit half — a targeted subset is not enough.**
 
-Result (2026-11-22, `npx vitest run --maxWorkers=2`): **2817 passed / 1 failed, 324/325 files**. The failure is `migrations/bootstrapReplay.test.ts` — embedded-postgres cannot load `libpq.so.5` (and, after linking that, `libicuuc.so.60`) on this box. No product test fails.
+Result (2026-11-22, `npx vitest run --maxWorkers=2`): **2818 passed / 2818, 325/325 files**, including `bootstrapReplay`'s from-zero replay of every migration. Embedded-postgres needs `LD_LIBRARY_PATH` for libpq5/libicu60/libssl1.1 on this box; without it that one file is the only red.
 
 ---
 
@@ -417,7 +417,7 @@ npm run lint && npm run typecheck && npm run verify:static && npm run test && np
 
 Expected: all five green. A green targeted subset is **not** tier 3.
 
-Result (2026-11-22): lint 0 errors (9 pre-existing warnings), typecheck exit 0, `verify:static` all gates PASS, build exit 0, unit 2817/2818 (sole red is the documented embedded-postgres env defect).
+Result (2026-11-22): lint 0 errors (9 pre-existing warnings), typecheck exit 0, `verify:static` all gates PASS, build exit 0, unit 2818/2818 (325/325 files), including the from-zero migration replay.
 
 - [x] **Step 2: Note known non-P2 reds explicitly**
 
@@ -497,7 +497,7 @@ One commit for the migration + code + gates, one for the test remediation if tha
 
 ## Session 3 — integration classification, tier-3, commit (2026-11-22)
 
-**Commits:** `b087a3f` = migration + converted code + gates + apply runner; `5b2dd36` = tenant-aware tests + A-vs-B suites + unit-runner split; docs follow in a third commit.
+**Commits:** `b087a3f` = migration + converted code + gates + apply runner; `5b2dd36` = tenant-aware tests + A-vs-B suites + unit-runner split; `79b24b6` = `customers.restaurant_id` added to M4 so a from-zero replay passes; docs follow.
 
 **Integration sweep review:** all 17 sweep-touched files were diffed. The edits are additive only (deployment-tenant lookup, `restaurant_id` fixtures, `p_restaurant_id` RPC args, `restaurant_settings_v2` chains, tenant mocks). **Nothing was reverted: no assertion was weakened.** The two RLS suites keep their original canary and read-denial assertions from HEAD.
 
@@ -522,9 +522,12 @@ One commit for the migration + code + gates, one for the test remediation if tha
 
 **Fixes made this session:**
 - `scripts/apply_migrations.mjs` was missing `20261122000000_order_graph_tenancy.sql` (`runnerCoverage` red) — added.
+- `bootstrapReplay` turned out to be fixable, and fixing it exposed a real migration bug: M4 assumed `customers.restaurant_id` existed (live project carries it out-of-band), so a from-zero replay failed with `column c.restaurant_id does not exist`. Added the column idempotently in M4 (`79b24b6`); replay then applies every migration (`3/3`).
 - VC-10 had implementation but no assertion — `orderActions.test.ts` now asserts the `verify_payment:t:<tenant>:…` key.
 - `cod/create-order` and `cod/offline-restaurant` now include the action result in the assertion message, which is how their Routes cause was proven.
 
-**Tier-3 evidence:** lint 0 errors (9 pre-existing warnings), typecheck exit 0, `verify:static` PASS (R1/R2/R3/R9 + HUNT), `npm run build` exit 0, unit **2817/2818** (324/325 files). Sole red: `bootstrapReplay` — `initdb: error while loading shared libraries: libpq.so.5` (then `libicuuc.so.60` after linking the bundled libpq). Live-DB `tenancy/` 22/22.
+**Embedded-postgres on this box:** the binary needs `libpq.so.5`, `libicuuc.so.60` and `libssl.so.1.1`. The suite is green with `LD_LIBRARY_PATH` pointing at a symlink to the bundled `libpq.so.5.18` plus extracted `libicu60`/`libssl1.1` debs; without it `bootstrapReplay` is the only red. No repo change is needed for that.
+
+**Tier-3 evidence (final tree):** lint 0 errors (9 pre-existing warnings), typecheck exit 0, `verify:static` PASS (R1/R2/R3/R9 + HUNT), `npm run build` exit 0, unit **2818/2818 (325/325 files)**, from-zero migration replay included. Live-DB `tenancy/` 22/22.
 
 **Accurate implementation note:** the only tenant trigger in M4 is `upsert_customer_from_order` (rewritten to `(restaurant_id, phone)` with tenant-keyed upsert). Child order-graph rows are tenant-stamped by `tenantDb` inserts and constrained by `restaurant_id NOT NULL` + composite FKs; there is no separate child-stamping trigger.
