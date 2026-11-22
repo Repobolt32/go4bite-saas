@@ -33,7 +33,7 @@ if (!/authorization/i.test(authSource) || !/Bearer/.test(authSource)) {
   failures.push('cronAuth does not accept the Vercel Authorization: Bearer header');
 }
 
-const docs = readFileSync(join(root, 'docs/DEPLOY-CHECKLIST.md'), 'utf8');
+const docs = readFileSync(join(root, 'docs/archive/DEPLOY-CHECKLIST.md'), 'utf8');
 if (!docs.includes('cron_heartbeats')) {
   failures.push('DEPLOY-CHECKLIST does not document checking cron_heartbeats');
 }

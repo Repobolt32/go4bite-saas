@@ -1,7 +1,11 @@
-# Task Tracker — Owner-Side Batching Fix (B1–B5)
+# Task Tracker — Owner-Side Batching Fix (B1–B5) — HISTORICAL
+
+> **Closed.** This tracker covers the owner-side batching fix. Its source prompt
+> `BATCH-NIGHTLY-PROMPT.md` was removed in the SaaS fork. Current work is
+> `docs/plans/2026-10-30-multi-tenant-saas-REPORT.md`.
 
 Branch: `batch/post-hoc-merge` (create before Phase 1).
-Source of truth for WHAT/WHY: `BATCH-NIGHTLY-PROMPT.md`. This file tracks status only.
+Source of truth for WHAT/WHY: `BATCH-NIGHTLY-PROMPT.md` (historical). This file tracks status only.
 
 ## Phase 1 — B3 display fix
 - [x] 1.1 Audit all `#`-prefix render sites (TerminalView :267/:290, OrderCard :71, HistoryView, DeliveryConfirmationModal, admin)

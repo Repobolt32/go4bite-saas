@@ -1,3 +1,10 @@
+-- LEGACY (clone-per-restaurant) — DO NOT USE for the multi-tenant SaaS fork.
+-- The SaaS fork provisions tenants through public.provision_tenant(...) and the
+-- restaurants row (slug/status/timezone/currency); per-tenant data is not
+-- per-clone env. This file is retained only for historical clone deployments.
+-- Known stale for SaaS: it does not set restaurants.slug and still writes the
+-- singleton app_settings/restaurant_settings rows that the tenant gates replace.
+--
 -- Resto per-clone config â€” RUN MANUALLY for each new restaurant clone.
 -- This is NOT a migration (migrations must stay restaurant-neutral).
 -- Replace every <PLACEHOLDER> then run as postgres / service_role in the

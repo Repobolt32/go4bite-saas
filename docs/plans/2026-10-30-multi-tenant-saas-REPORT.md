@@ -5,7 +5,9 @@
 **Repo snapshot analyzed:** `E:\desktop\go4bite\go4bite-code` (Next 16.3.8, React 19.2.4, supabase-js 2.101.1, ~120 migrations). Line numbers reflect the working tree at analysis time.  
 **This is a NEW fork.** Existing clone deployments stay frozen on the current codebase. No compatibility mode, no data migration.
 
-**How to use:** §1–§3 = decisions and verified facts (read first). §4–§10 = the plan (A file map, B schema/migrations, C tenant resolution, D auth, E tests, F risks). Implementation starts at §9 build order. Do not reopen decisions in §1 without a strong reason.
+**Last updated:** 2026-11-11 — added §0.2 locked decisions (DB reset, Petpooja compatibility) and §G (Petpooja POS integration), M12, P4.5, plus §0.1 pre-flight corrections from the imported fork + live DB audit.
+
+**How to use:** §0.1–§0.2 = pre-flight corrections and locked decisions (read first). §1–§3 = decisions and verified facts. §A–§F = the plan (file map, schema/migrations, tenant resolution, auth, tests, risks). §G = Petpooja POS integration addendum. Implementation starts at §9 build order. Do not reopen decisions in §1 without a strong reason.
 
 ---
 
@@ -14,6 +16,21 @@
 - Current product: clone-per-restaurant. One Next deployment + one Supabase project per restaurant; tenant identity = `NEXT_PUBLIC_RESTO_ID` env var.
 - Goal: one single fork becomes a multi-tenant SaaS — one codebase, one deployment, one shared database. Each restaurant lives at `https://<domain>/<slug>`. Customer storefront, owner dashboard, and a universal rider app are all served from the same domain.
 - The existing code is single-tenant by assumption, not just by configuration. Only 3 modules are tenant-correct; ~200 server-action queries and 14 tables are unscoped.
+
+### 0.1 Pre-flight corrections (2026-11-10)
+
+Implementation-reality corrections — they do not reopen the locked decisions:
+
+1. **Repo snapshot drift.** The imported fork (`master` ddd6d9c) has 110 migrations. The analysis snapshot (`go4bite-code`) had 3 later single-tenant migrations (`20261101000001`, `20261101000002`, `20261106000000`). Line numbers may drift; verify while editing.
+2. **The live DB is already SaaS-shaped, but its migrations are missing from the repo.** Project `bgwzvaprkorvfzxdigpj` has M1-M9/M11 broadly applied (30 `restaurant_id` columns, `restaurant_settings_v2`, tenant RPC signatures, anon zero grants) plus 44 test restaurants and 958 `@example.test` accounts. No tenant migration exists in `supabase/migrations/`. **Decision (2026-11-11): reset and rebuild.** Take a schema-only dump for reference, drop the test data, replay the repo migrations, then apply M1-M12. Do not use the live DB as the baseline; otherwise M1-M11 will collide with objects that already exist.
+3. **Slug-aware navigation is missing from the plan.** §A1 says in-app links are relative; verified they are root-relative (`/checkout`, `/track`, `/admin/...`) and 13 `redirect()`/`router.push()` calls drop the slug under the rewrite model. Add a `tenantPath()` helper / tenant-aware `<Link>` before P1; E5 must cover client-side navigation, not just page loads.
+4. **Live DB deviations to reconcile before starting M1-M12:** missing one-active `rider_memberships` partial index; `rider_join_codes` lacks `revoked_at`; no `orders.razorpay_payment_id` index; legacy 0-arg cron wrappers, global `increment_rider_settlement`, and a global rider active cap remain; `audit_events` uses simplified columns; `provision_tenant` signature differs from §D6. Fix the DB to the plan or amend the plan to the DB.
+
+### 0.2 Decisions locked (2026-11-11)
+
+1. **DB:** reset Supabase project `bgwzvaprkorvfzxdigpj` and rebuild from migrations; the live rows are disposable test data. Take a schema-only dump before the reset for design reference.
+2. **Petpooja compatibility is required:** a custom website must work with Petpooja through the Online Ordering API V2.1.0. Each outlet supplies the four issued values (App Key, App Secret, Access Token, `restID`); the site implements menu mirroring, `save_order`, status/stock/store handling, mapping, and tenant isolation. This is a required integration path, not optional.
+3. **Still open (not decided):** dual-mode vs Petpooja-only (Q6); payment owner (Q7); delivery owner (Q8); menu write-back (Q9); callback availability/enum (Q10); M10 timing.
 
 ## 1. Locked decisions
 
@@ -33,6 +50,7 @@
 14. **Audit log.** `audit_events` records every money/state-changing admin action (actor, tenant, entity, before/after). Safe admin workflows are a standard multi-tenant pillar.
 15. **Cache keys are tenant-namespaced.** Every cache/rate-limit/localStorage/storage key carries the tenant id (`<key>:t:<slug>`, storage paths `<tenant-id>/…`). Enforced by a static gate, not just convention.
 16. **Fresh fork.** No legacy mode, no `TENANCY_MODE` switch, no backported fixes to existing clones.
+17. **POS integration is an adapter, not a schema (added 2026-11-10).** Petpooja (and any future POS) connects per tenant: for POS-backed tenants Petpooja is the menu/stock master, the website mirrors its menu with external IDs, orders push to the POS, and status returns by callback. Core tables stay vendor-neutral; credentials are per tenant and encrypted; all payload translation lives in `src/lib/pos/**`. See §G.
 
 ## 2. Industry verification summary
 
@@ -211,6 +229,8 @@ RLS today: anon-readable `USING(true)` on categories, menu_items, addon_groups, 
 
 **Audit (M11):** `audit_events` — `id UUID PK DEFAULT gen_random_uuid()`; `restaurant_id UUID NULL REFERENCES restaurants(id)` (NULL = platform-level); `actor_account_id UUID REFERENCES accounts(id)` NULL for system; `actor_role TEXT`; `action TEXT NOT NULL`; `entity TEXT NOT NULL`; `entity_id UUID`; `before_state JSONB`; `after_state JSONB`; `at TIMESTAMPTZ NOT NULL DEFAULT now()`; indexes `(restaurant_id, at DESC)`, `(actor_account_id, at DESC)`; purge > 180 d optional. RLS deny-all + service_role only.
 
+**POS integration (M12, added 2026-11-10):** new tables `pos_integrations`, `pos_menu_map`, `pos_order_map`, `pos_events` — full shapes in §G3. No core tenant table gains vendor columns. Credentials are encrypted with `APP_ENCRYPTION_KEY`; all four tables are tenant-scoped (RLS deny-all + service_role only).
+
 ### B2. Migration sequence (small, reversible)
 
 | # | Migration | Content | Reversible? | Acceptance |
@@ -226,8 +246,9 @@ RLS today: anon-readable `USING(true)` on categories, menu_items, addon_groups, 
 | M9 | `*_enforce_tenant_not_null.sql` | Guarded SET NOT NULL on all tenant columns; drop old global uniques; add composite FKs; `orders.razorpay_payment_id` index; `addon_groups`/`taxes` NOT NULL. | Hard — backup first | Constraint violations = 0 on fresh DB; A-vs-B suite green. |
 | M10 | `*_drop_legacy_singletons.sql` | Drop `app_settings.id='1'`, `restaurant_settings.id` singleton, `owner_credentials`, `admin_session_state` — APPROVAL-GATED. | No | Code no longer references them; SaaS running clean. |
 | M11 | `*_audit_events.sql` | `audit_events` per B1. | Yes | Money/state-changing admin actions write rows. |
+| M12 | `*_pos_integration.sql` | `pos_integrations`, `pos_menu_map`, `pos_order_map`, `pos_events` per §G3; RLS deny-all + service_role only; per-tenant encrypted credentials. | Yes (drop tables) | Two tenants connect distinct restIDs; menu sync/mapping works; order push is idempotent; callback replay is safe. |
 
-Sequencing rule: M1–M6 are additive and safe. M7–M9 are the cutover. **Do not onboard tenant #2 until M9 + the static gate + the A-vs-B suite are green.**
+Sequencing rule: M1–M6 are additive and safe. M7–M9 are the cutover. **Do not onboard tenant #2 until M9 + the static gate + the A-vs-B suite are green.** A POS-backed tenant additionally needs its pilot (§G) callback/reconciliation green before onboarding more POS restaurants.
 
 ---
 
@@ -244,6 +265,7 @@ Sequencing rule: M1–M6 are additive and safe. M7–M9 are the cutover. **Do no
 | `/<slug>/rider`, `/<slug>/rider/login`, `/<slug>/rider/dashboard` | Rider (web/PWA) |
 | `/<slug>/manifest.webmanifest` | Per-tenant PWA manifest |
 | `/api/webhook/razorpay` (reached via `/<slug>/api/…`) | Per-tenant Razorpay webhook |
+| `/<slug>/api/pos/petpooja/{menu,order-status,stock,store}` | Petpooja partner callbacks (tenant = path slug; `restID` asserted) |
 | `/api/rider/location` (apex) | Native rider background location (tenant from JWT) |
 | `/api/cron/*`, `/api/health`, `/api/version` (apex) | Global |
 | `/` | Platform landing (placeholder in v1) |
@@ -258,6 +280,7 @@ Sequencing rule: M1–M6 are additive and safe. M7–M9 are the cutover. **Do no
 | Admin pages | `requireTenantAdmin()` | Redirect `/<slug>/admin/login` |
 | `/api/rider/location` | Rider JWT `restaurant_id` + active `rider_memberships` | 401 |
 | Razorpay webhook | Path slug (via proxy) + per-tenant secret + `order.restaurant_id` assert | 400/503 |
+| Petpooja callbacks | Path slug → tenant + `pos_integrations` lookup + `restID`/order-mapping assert; every event ledgered | 400/404, no state change |
 | Cron | Loop over `restaurants WHERE status='active'` | Per-tenant heartbeat |
 | Health/version | None | — |
 
@@ -326,6 +349,7 @@ Cross-tenant reads use plain `supabaseAdmin` ONLY from the static-gate allowlist
 - **Caches & storage (decision 15):** every key carries the tenant — `rateLimit('<action>:t:' + slug + …)`, `snapshotCache('t:' + slug)`, `tripCache/legCache('t:' + slug)`, `homeMenu` unstable_cache key, `customerCache`/`riderDashCache` key prefixes, storage paths `dish-images/<tenant-id>/...` + storage RLS policies.
 - **Payments:** `resolveRazorpayCredentials` drops the env fallback and the deployment-tenant gate; loads + DECRYPTS the tenant's `restaurant_payment_settings` row (decision 13); `getPublicPaymentConfig` publishes only the tenant's own key id.
 - **Razorpay webhook:** Razorpay posts to `https://<domain>/<slug>/api/webhook/razorpay` → proxy strips slug → existing route handler reads `x-go4bite-tenant`, loads that tenant's webhook secret (decrypt), verifies HMAC, then asserts `order.restaurant_id === tenant.id` before any state change. Ledger replay claim uses the composite key. Onboarding writes the webhook URL to the tenant's Razorpay dashboard as a provisioning step.
+- **POS integration (Petpooja, §G):** POS-backed tenants mirror the Petpooja menu (external IDs mapped), push orders via `save_order`, and receive status through `/<slug>/api/pos/petpooja/*` callbacks. Menu edits are disabled for those tenants; checkout is blocked when a cart line has no POS mapping; a reconciliation poll covers missed callbacks. All vendor payloads stay inside `src/lib/pos/**`.
 - **Cron:** keep 3 endpoint URLs; each iterates active tenants (bounded page size, concurrency cap). `reconcile-payments` per-row tenant client already exists — keep; wrap the loop; per-tenant heartbeat rows. Schedule `complete-stuck-orders` in `vercel.json` while touching it.
 - **Native rider app:** `capacitor.config.ts` `server.url = https://<domain>`; electron window title from the logged-in rider's tenant; `/api/rider/location` unchanged as apex + JWT tenant + membership check + velocity caps.
 - **PWA:** SW scope `/<slug>/`; manifest per slug (see C5 server components); install prompt scoped per tenant.
@@ -392,6 +416,10 @@ Replace `provisionRestaurant` with a platform-operator-only server action callin
 - writes the tenant's Razorpay webhook URL (`https://<domain>/<slug>/api/webhook/razorpay`) into the provisioning checklist — the merchant pastes it into their Razorpay dashboard;
 - NO `supabaseUrl`/`supabaseSecretKey` parameters of any kind.
 
+### D7. POS callbacks and status reconciliation (Petpooja)
+
+Callbacks are machine-to-machine, not user sessions. Resolve the tenant from the path (proxy), load `pos_integrations`, and assert the payload's `restID` plus the order mapping belong to that tenant before any write. Ledger every event in `pos_events` before processing (replay-safe), then translate the POS status into the local order state. The public V2.1.0 docs do not specify a callback signature — if Petpooja provides a shared token/header, store it per tenant and verify it; otherwise rely on path tenant + `restID` + order-mapping checks and rate-limit the endpoints. **Callback availability is unconfirmed** (Menuthere reports no status sync; Zopping uses crons): when callbacks are disabled, the order-status route is unused and §G5's poll/manual-status path is the source of truth. Credentials are decrypted only inside the adapter; never logged.
+
 ---
 
 ## §E — Test plan
@@ -430,6 +458,15 @@ Creates: `restaurants` row (+ settings row), owner `account` + `restaurant_membe
 | 18 | Cron fan-out | only active tenants processed; per-tenant heartbeats |
 | 19 | Cache replay (decision 15) | same cache/storage key replayed under A and B identities → no cross-tenant hit |
 | 20 | Audit | money/state-changing admin actions write `audit_events` rows with correct tenant |
+| 21 | POS credentials | Tenant A's `pos_integrations` row can never be used for B; restID/path mismatch rejected |
+| 22 | POS menu mirror | Push Menu upserts only the tenant's mirror + mappings; unmapped items are hidden |
+| 23 | POS order push | `save_order` uses A's credentials/restID only; idempotency by local order id; retry does not duplicate |
+| 24 | POS callback | Status callback for B on A's path rejected; cross-tenant order update impossible |
+| 25 | POS replay | Duplicate menu/status/stock events are ledgered once and do not double-apply |
+| 26 | POS reconciliation | A missed callback is recovered by the poller and tracking catches up |
+| 27 | POS checkout gate | A cart containing an unmapped item/add-on is blocked before order creation |
+| 28 | POS stock/store | Stock toggle and store offline propagate to the storefront; other tenant unaffected |
+| 29 | POS no-callback mode | Restaurant admin can set accepted/ready/delivered; customer tracking reflects it; tenant isolation holds |
 
 ### E3. Existing fixtures that must change
 
@@ -452,6 +489,7 @@ Creates: `restaurants` row (+ settings row), owner `account` + `restaurant_membe
 | R7 | `x-go4bite-tenant` may only be WRITTEN in `src/proxy.ts` and READ in `src/lib/tenant.ts` |
 | R8 | storage paths must include the tenant id |
 | R9 | `RESERVED_SLUGS` has exactly one definition (`src/lib/tenant.ts`); no second hardcoded list |
+| R10 | POS payload field names/endpoints only inside `src/lib/pos/**`; core tables/actions use neutral names; `pos_*` access only via the adapter/tenant gatekeeper |
 
 Allowlist: `src/lib/tenant.ts`, `src/lib/tenantDb.ts`, `src/lib/razorpayCredentials.ts`, `platform admin surface`, `src/app/api/cron/**`, webhook order lookup, license/plan reads. Keep the gate as the primary mechanism (fast, deterministic); an AST lint rule is an optional later upgrade.
 
@@ -498,6 +536,10 @@ Allowlist: `src/lib/tenant.ts`, `src/lib/tenantDb.ts`, `src/lib/razorpayCredenti
 9. **Schema drift** — `database.types.ts` declares plan columns no migration creates (§3); regenerate after M1.
 10. **Test volume** — ~2,650 unit tests, 70 action files, 26 integration files, 29 E2E specs; fixture updates alone are multi-day work. Budget it; never let isolation coverage become E2E-only.
 11. **Razorpay webhook misconfiguration** — a wrong webhook URL in a tenant's dashboard silently stalls payment confirmation; provisioning checklist + per-tenant `payment.status` monitoring in cron covers it.
+12. **POS status sync** — callbacks may be unavailable or missed (Menuthere reports no status sync; Zopping uses crons), so tracking can stall; reconciliation plus a manual status path is mandatory.
+13. **POS feature parity** — add-on/tax/combo/discount coverage varies by Petpooja version and integration guide; confirm on staging and gate the website UI rather than silently dropping data.
+14. **Menu master asymmetry** — Petpooja is the menu source; the website cannot offer its usual menu editor for POS tenants. Make that explicit in the admin UX or support tickets will follow.
+15. **Vendor drift and access** — Petpooja API access is partner-issued and commercially gated (pricing/onboarding via Petpooja), and the API changes (V2.1.0 changelog is active). The adapter isolates the blast radius, but credentials/onboarding remain a business dependency.
 
 ### F3. Open questions (not blockers)
 
@@ -506,8 +548,101 @@ Allowlist: `src/lib/tenant.ts`, `src/lib/tenantDb.ts`, `src/lib/razorpayCredenti
 - **Q3 Plan/billing model** — manual for v1 (usage counts per tenant, `plan_expiry` local); aggregator-style metering is v2.
 - **Q4 City segment`/<city>/<slug>`** like Zomato/Swiggy? Not now; slug-only fits one-city v1. `restaurants.timezone/city` fields keep the door open.
 - **Q5 Optional RLS hardening (NOBYPASSRLS app role + `current_setting('app.tenant_id')`) + SQL-level RLS test suite** — v2.
+- **Q6 POS mode:** dual-mode (native-menu tenants + Petpooja-backed tenants) or Petpooja-only? Dual-mode is recommended for the SaaS product; it changes only the admin menu UX.
+- **Q7 Payment owner per POS tenant:** website collects (Razorpay) and marks the POS order paid, or the POS collects? Pick one per tenant; never both.
+- **Q8 Delivery owner per POS tenant:** website riders (send rider data in `save_order`) or the POS/delivery partner owns delivery? Disable local assignment when the POS owns it.
+- **Q9 Menu write-back:** the public V2.1.0 material documents Petpooja→integrator menu push/fetch, not website→POS menu upload. Confirm with Petpooja before promising menu editing for POS tenants.
+- **Q10 POS order-status sync:** does the merchant's Petpooja plan/API expose the order-status callback? If not, who updates local status (restaurant admin vs website team), and what does the customer see while waiting?
 
 ---
+
+## §G — POS integration (Petpooja) — added 2026-11-10
+
+**Why this section:** the target market mostly runs Petpooja POS. The customer website must work with the restaurant's existing POS, not replace it. This is an **integration layer**, not a change to the multi-tenant core schema. Executable spec and verification criteria: `docs/specs/2026-11-11-petpooja-pos-integration-SPEC.md`.
+
+### G1. Research basis (verified 2026-11-10)
+
+- **Official API docs — Petpooja Online Ordering APIs V2.1.0:** every call is `POST`; staging/production developer account is at `developerapi.petpooja.com`; credentials are issued by the Petpooja team. Surfaces: menu push/fetch, order push (`save_order`), order-status callback, item stock toggles, store status. Access to the API is gated (merchant account with API access enabled; treat pricing/onboarding as a commercial step). https://onlineorderingapisv210.docs.apiary.io/
+- **Auth placement (from the API review; verify on staging):** menu/status calls send `app_key`/`app_secret`/`access_token` as headers; `save_order` sends them in the request body. No WebSocket surface — async updates are ordinary HTTP callbacks.
+- **Official product page:** Petpooja also sells a hosted restaurant website + online-ordering widget; the menu is managed in the POS and orders land in the POS. https://www.petpooja.com/poss/restaurant-website
+- **Third-party integration guides (practical flow):** the website platform asks for four values issued by Petpooja — App Key, App Secret, Access Token, Restaurant ID (`restID`) — then syncs menu, pushes orders, and receives status. Endpoint lists include menu sync, store status, and stock update; Deonde's guide additionally describes an authorization header/token generated on the website side and copied into Petpooja (confirm whether that is platform-specific). Sources: Deonde (`help.deonde.co/articles/how-to-connect-petpooja-pos-in-deonde`), Yelo (`help.jungleworks.com/yelo/faqs-yelo/petpooja-integration-2/`), Zopping (`zopping.com/developers/guides/integration-petpooja`), Menuthere (`menuthere.com/en/solutions/petpooja`).
+- **Menu direction:** Petpooja pushes menu changes to an integrator-hosted endpoint, and integrators can fetch the mapped menu. The public V2.1.0 material does **not** document uploading a website menu into the POS. Treat Petpooja as the menu master for connected tenants.
+- **Status-direction discrepancy (verified on vendor pages, 2026-11-10):** the Save Order schema includes `callback_url` and the API review describes status callbacks, but Menuthere's current FAQ says order status does **not** sync back from Petpooja, Zopping says status updates return via crons, and Yelo's 2022 FAQ says Petpooja updates do reflect back. Treat POS→website kitchen status as plan/integrator-dependent; make reconciliation + manual status the baseline and confirm callback availability on staging.
+- **Not settled by public docs — confirm on staging with Petpooja:** whether order-status callbacks are enabled at all, exact callback status enum, callback auth/signature (if any), retry policy, rate limits, and current add-on/tax/combo/discount coverage. Older guides report add-on/tax gaps; current public descriptions list them as part of the menu payload. The changelog is active, so verify rather than assume.
+
+### G2. Locked behavior
+
+1. **POS-backed tenants are additive.** Petpooja tenants are POS-backed; whether native-menu tenants remain in the same product is Q6 (recommended: yes, dual-mode). Core tables are shared; only the menu source and order sink change.
+2. **Menu master = Petpooja** for POS-backed tenants. The website mirrors the menu with external IDs. Admin menu editing is disabled (show sync status + mapping health instead).
+3. **Orders:** the website creates the local order, then pushes to Petpooja. `save_order` carries `restID` and a `callback_url`. Petpooja holds the order Pending until the restaurant accepts/rejects; the website only sees that state if callbacks are enabled. The local order stores the Petpooja order id via `pos_order_map`.
+4. **Status = reconciliation first, callback if available.** Do not assume Petpooja pushes kitchen status back: Menuthere reports no status sync, Zopping reconciles via crons, and the official Save Order schema only gives a `callback_url`. If callbacks are enabled, use them; otherwise poll for acceptance/order existence and let the restaurant set accepted/ready/delivered in the website admin. Tracking must never depend on a callback alone.
+5. **Payments:** one owner per tenant. Either the website collects (Razorpay) and marks the POS order paid, or the POS collects. Never both. Confirm the accepted `collect_cash`/payment-mode semantics with Petpooja.
+6. **Delivery:** the website may keep its own riders and send `rider_data` in `save_order`; if the POS/delivery partner owns delivery, disable local rider assignment for that tenant.
+7. **Credentials:** per tenant, encrypted with `APP_ENCRYPTION_KEY`; no global env fallback; never logged.
+8. **Adapter isolation:** all Petpooja field names and payloads live in `src/lib/pos/**`; core tables/actions use neutral names.
+
+### G3. Schema (M12)
+
+| Table | Purpose / key columns |
+|---|---|
+| `pos_integrations` | one row per tenant+provider: `restaurant_id`, `provider` (`petpooja`), `external_restaurant_id` (restID), encrypted `app_key`/`app_secret`/`access_token`, `status` (`connected/error/disabled`), `last_menu_sync_at`, `last_error`, timestamps. PK `(restaurant_id, provider)`; unique `(provider, external_restaurant_id)`. |
+| `pos_menu_map` | external↔local IDs: `restaurant_id`, `provider`, `entity_type` (`category/item/variation/addon_group/addon_item`), `local_id` (nullable for POS-only rows), `external_id`, `raw JSONB`, `synced_at`. Unique `(restaurant_id, provider, entity_type, external_id)` and `(restaurant_id, provider, entity_type, local_id)` when `local_id` is not null. |
+| `pos_order_map` | `restaurant_id`, `order_id`, `provider`, `external_order_id`, `client_order_id`, `push_status` (`pending/pushed/failed/cancelled`), `attempts`, `last_error`, timestamps. PK/unique `(restaurant_id, order_id)`. |
+| `pos_events` | callback + Push Menu ledger: `restaurant_id`, `provider`, `event_type` (`push_menu/order_status/stock/store_status`), `external_event_id`, `payload JSONB`, `status`, `received_at`, `processed_at`. Unique `(restaurant_id, provider, event_type, external_event_id)` where the external id is not null; replay-safe. |
+
+All four: `restaurant_id` NOT NULL FK, RLS deny-all + service_role only, tenant-gatekeeper access, cleanup by `restaurant_id` in fixtures. No changes to existing tenant tables.
+
+### G4. Surfaces
+
+| Path | Purpose |
+|---|---|
+| `/<slug>/api/pos/petpooja/menu` | Push Menu endpoint Petpooja calls on menu changes; tenant from path; assert `restID` matches; upsert mirror + mappings. |
+| `/<slug>/api/pos/petpooja/order-status` | Optional: only if Petpooja enables status callbacks (verify on staging); assert tenant + client order id; update local status; ledger dedupe. |
+| `/<slug>/api/pos/petpooja/stock` | Item/add-on in-stock toggles. |
+| `/<slug>/api/pos/petpooja/store` | Store online/offline status and turn-on time where supplied. |
+
+The proxy resolves the slug first. Each route rejects when `pos_integrations` is missing/disabled or `restID` does not match the tenant. If Petpooja supports a shared callback token/header, store it per tenant and verify it; otherwise rely on path tenant + `restID` + order-mapping checks and a replay ledger.
+
+### G5. Flows
+
+1. **Connect:** admin saves the 4 credentials → verify with a menu fetch → store encrypted → trigger a full menu sync → show mapping health. Never accept credentials whose `restID` is already bound to another tenant.
+2. **Menu sync:** fetch / Push Menu payload → upsert POS entities into mirror tables → build `pos_menu_map` → expose only mapped + available items on the storefront. For POS tenants, unmapped local items are hidden.
+3. **Checkout:** resolve every cart line to Petpooja IDs → create local order + items → push `save_order` (COD immediately; online-paid after payment confirmation — confirm policy) → store `pos_order_map` → show "sent to restaurant".
+4. **Status:** if a callback exists, translate POS state → local state; otherwise poll for acceptance/order existence and let the restaurant set accepted/ready/delivered in the admin. Never regress a terminal state.
+5. **Cancel/refund:** website cancellation calls the documented status endpoint (V2.1.0 supports sending cancel `-1`); refunds stay in the website's payment flow. If the POS rejects after payment, refund + notify.
+6. **Reconcile:** cron loops POS-backed tenants, polls recent pending/unmapped orders and stale accepted orders, retries failed pushes with backoff, and alerts on repeated failures.
+
+### G6. Website compatibility constraints (what actually changes)
+
+1. Menu rows need external IDs — items, variations, add-on groups and add-ons, categories.
+2. Cart validation must block checkout for any line without a POS mapping; revalidate price/availability before push.
+3. Hide website features the POS payload cannot represent (confirm add-ons/taxes/combos/offers on staging first).
+4. Order payload must express order type, customer, address, payment mode, charges/taxes, prep time, OTP, rider data, `callback_url`, `restID` (per the Save Order schema).
+5. Keep one status-translation table (POS state → local state); do not scatter string comparisons through actions.
+6. Admin UI for POS tenants: connection form, sync health, mapping errors, "menu managed in Petpooja" notice, no menu editing.
+7. Totals: decide whether the website computes and asserts totals or accepts the POS result; store both if they can differ.
+
+### G7. Tests
+
+Add to E2: POS credential isolation; restID/path mismatch rejected; menu push idempotency; mapping completeness; `save_order` uses only tenant A credentials; callback replay; missed-callback reconciliation; no-callback mode (manual accepted/ready/delivered); unmapped item blocks checkout; cancel status; stock/store toggles; cross-tenant callback update impossible. Mock Petpooja with a local test server/fixtures — never call production from tests.
+
+### G8. Open questions (confirm before build)
+
+- Dual-mode vs Petpooja-only (affects the admin menu UI, not the core schema).
+- Payment owner per POS tenant (website vs POS).
+- Delivery/rider owner per POS tenant.
+- Whether status callbacks are available at all; exact status enum, auth header/signature, retries, rate limits.
+- Whether Petpooja supports website→POS menu/stock writes (public docs only show POS→integrator).
+
+### G9. Sources
+
+- Petpooja Online Ordering API V2.1.0 — https://onlineorderingapisv210.docs.apiary.io/
+- Petpooja restaurant website product — https://www.petpooja.com/poss/restaurant-website
+- Deonde Petpooja connection guide — https://help.deonde.co/articles/how-to-connect-petpooja-pos-in-deonde
+- Yelo Petpooja integration guide — https://help.jungleworks.com/yelo/faqs-yelo/petpooja-integration-2/
+- Zopping Petpooja connector — https://zopping.com/developers/guides/integration-petpooja
+- Menuthere Petpooja online ordering — https://menuthere.com/en/solutions/petpooja
+- Petpooja API review (auth placement, callbacks, no WebSocket) — https://github.com/api-evangelist/petpooja/blob/main/review.yml
 
 ## §9. Build order
 
@@ -517,10 +652,11 @@ Allowlist: `src/lib/tenant.ts`, `src/lib/tenantDb.ts`, `src/lib/razorpayCredenti
 | **P2 Order graph** | M4 + tenant-scoped order actions (checkout, tracking, idempotency index swap, RPC rewrites for order creation); order A-vs-B tests. |
 | **P3 Riders** | M5; rider flows scoped by membership (`acceptOrder`, `deliver_order`, locations, settlements join-code flow); settlement A-vs-B. |
 | **P4 Accounts & auth** | M6–M7; owner/staff/platform auth rewrite (D2–D4, epochs, switcher), onboarding RPC (D6), webhook path cutover (C6), per-tenant payment credentials + encryption. |
+| **P4.5 POS integration** | M12 + §G; Petpooja connection UI, menu mirror/mapping, `save_order`, callbacks + reconciliation, POS A-vs-B tests, pilot restaurant. |
 | **P5 Lockdown** | M8–M9; RLS revokes; NOT NULL enforcement; env fallback removal; `usageActions`/reports/print/scoped. |
-| **P6 Finish** | M11 audit events; per-tenant manifest/SW/branding; gates R4–R9 complete; E2E slug cutover; approval-gated M10 cleanup. |
+| **P6 Finish** | M11 audit events; per-tenant manifest/SW/branding; gates R4–R10 complete; E2E slug cutover; approval-gated M10 cleanup. |
 
-First three actions (do these, in order):
+First actions (do these, in order; §0.1 pre-flight comes first):
 1. Build `src/lib/tenant.ts` + `src/lib/tenantDb.ts` and route ONE vertical slice (customer menu read + one admin menu mutation) through the gatekeeper. Prove the shape before touching 200 queries.
 2. Write M1–M3 and the menu/offer portion of the A-vs-B suite — smallest slice that proves "two hosts, two menus, no leak".
 3. Then M4–M7 (orders/riders/RPCs), then M8–M9, then onboarding/branding/rider app polish — strictly downstream.
@@ -542,6 +678,7 @@ Naming: new migrations follow `YYYYMMDDHHMMSS_<name>.sql` with the repo's existi
 | (new) `APP_ENCRYPTION_KEY` | AES-256-GCM master key for payment secrets |
 | `SETUP_TOKEN` + `/setup` page | removed; platform operator surface instead (Q2) |
 | `NEXT_PUBLIC_LICENSE_URL/ANON_KEY` | removed from SaaS fork; local plan fields (Q1) |
+| Petpooja credentials (`app_key`, `app_secret`, `access_token`, `restID`) | NOT env: per-tenant `pos_integrations` rows, encrypted with `APP_ENCRYPTION_KEY`; no global fallback |
 
 Storage unchanged: `dish-images` shared bucket + tenant-prefixed paths. Crons unchanged in URL shape; per-tenant loops inside.
 
@@ -554,5 +691,7 @@ razorpay.com/route — Route = platform-held funds, settlement splitting (reject
 dev.to issuecapture — RLS in Supabase multi-tenant SaaS (service_role bypasses RLS; app-layer scoping; SQL-level verification pattern).
 qapractices.com — multi-tenant architecture testing checklist (cross-tenant access testing, cache/storage/export/job scope, retention).
 frugaltesting.com — default-deny ORM layer + RLS + audit logging.
+
+POS research (2026-11-10): Petpooja Online Ordering API V2.1.0 official docs; petpooja.com restaurant-website product page; Deonde, Yelo, Zopping, and Menuthere integration guides. Full source list in §G9. Public docs are V2.1.0; production credentials/feature coverage must be confirmed with Petpooja staging.
 
 Local prior art: `docs/plans/2026-10-23-multi-tenant-saas-ANALYSIS.md` (convergent 5-phase plan), `docs/superpowers/specs/2026-09-30-tenant-scoped-razorpay-design.md`, `docs/superpowers/plans/2026-09-12-multi-restaurant-template.md`.

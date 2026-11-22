@@ -1,4 +1,7 @@
-# Handoff — trial-launch code items (2026-10-29)
+# Handoff — trial-launch code items (2026-10-29) — HISTORICAL
+
+> **Pre-SaaS snapshot.** References to `NEXT_PUBLIC_RESTO_ID` and clone
+> deployment describe the old model. See `AGENTS.md` for current tenant rules.
 
 ## What to do next
 

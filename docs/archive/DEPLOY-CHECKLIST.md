@@ -1,4 +1,10 @@
-# Per-Restaurant Deploy Checklist
+# Per-Restaurant Deploy Checklist — HISTORICAL
+
+> **LEGACY (clone-per-restaurant).** This checklist describes the old
+> one-Supabase-project-per-restaurant flow. The multi-tenant SaaS target is one
+> shared database with path slugs (`/<slug>`) and `provision_tenant`; see
+> `AGENTS.md` and `docs/plans/2026-10-30-multi-tenant-saas-REPORT.md`.
+> Do not use this checklist for new SaaS deployments.
 
 ## Onboarding pipeline (fast path — spec: docs/superpowers/specs/2026-10-02-five-minute-onboarding.md)
 

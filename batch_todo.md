@@ -221,7 +221,7 @@ They are intentionally retained — do not remove them as "low impact."
   - **Harness:** `riderActions.server` unit with mocked `supabaseAdmin`.
 
 ### P20 — No scheduler configured for two money-critical crons
-- **Evidence:** `vercel.json` contains only `{ "regions": ["bom1"] }`. pg_cron covers auto-reject (30s), purge (daily) and complete-stuck-orders (2h), but `/api/cron/reconcile-payments` and `/api/cron/recover-refunds` need an external scheduler; `docs/DEPLOY-CHECKLIST.md:38` only sets `CRON_SECRET`.
+- **Evidence:** `vercel.json` contains only `{ "regions": ["bom1"] }`. pg_cron covers auto-reject (30s), purge (daily) and complete-stuck-orders (2h), but `/api/cron/reconcile-payments` and `/api/cron/recover-refunds` need an external scheduler; `docs/archive/DEPLOY-CHECKLIST.md:38` only sets `CRON_SECRET`.
 - **Impact:** Orphan payments/refunds never reconcile if the scheduler was never wired. **Fix:** verify and document the actual scheduler.
 - **VC-P20 — no money cron is left unscheduled.**
   - **Drive:** enumerate every `/api/cron/*` route and compare with `vercel.json` crons + pg_cron jobs; on a migrated DB query `cron.job`; check each money cron has a successful run within 2× its interval.

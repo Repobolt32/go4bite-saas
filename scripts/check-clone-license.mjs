@@ -54,7 +54,7 @@ async function main() {
 
   const rows = await res.json();
   if (!Array.isArray(rows) || rows.length === 0) {
-    fail(`No central license row for restaurant_id="${restoId}" (B3: silent locked blackout). Run docs/clone-config.sql for this clone.`);
+    fail(`No central license row for restaurant_id="${restoId}" (B3: silent locked blackout). Run docs/archive/clone-config.sql for this clone.`);
     return report();
   }
 

@@ -15,8 +15,10 @@ or adding a client flag is not a fix.
   Today: `302` redirect to `https://<slug>.go4bite.com/<rest>` with
   `Cache-Control: no-store`. v2 serves the path natively. Printed QR must never
   change → **slug is immutable after printing**.
-- **Supabase:** one project per clone; separate Supabase accounts (free plan =
-  2 active projects per org). No shared DB.
+- **Supabase (historical):** the old clone-per-restaurant plan used one project
+  per clone. The SaaS target is one shared project/database with
+  `restaurant_id` on every tenant-owned row (REPORT decision 1). Do not use the
+  old "No shared DB" rule for new work.
 - **Vercel:** Pro required — Hobby is non-commercial only.
 - **Domain:** `go4bite.com` at Hostinger; DNS access available. Wildcard
   `*.go4bite.com` needs Vercel nameservers or `_acme-challenge` delegation.
@@ -91,7 +93,7 @@ or adding a client flag is not a fix.
 - [ ] **P-5 No customer WhatsApp/SMS confirmation.** Success page only
   (`checkout/success/page.tsx:30-45`).
 - [x] **P-6 Rider APK optional.** Browser `/rider/login` documented as the
-  default in `docs/DEPLOY-CHECKLIST.md`; APK needs `google-services.json` + FCM.
+  default in `docs/archive/DEPLOY-CHECKLIST.md`; APK needs `google-services.json` + FCM.
 - [x] **P-7 Rider payout slabs (owner-editable).** Decided 2026-10-30:
   rider-only, ≤2 km ₹30, >2–3.5 km ₹40, >3.5 km per-km × total distance,
   no dead miles, no nightly bonus, batch = sum of both stops. Implemented by

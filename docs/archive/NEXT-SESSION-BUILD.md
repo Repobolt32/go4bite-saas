@@ -1,4 +1,8 @@
-# Next Session — Build & Test: Rider APK + POS Electron
+# Next Session — Build & Test: Rider APK + POS Electron — HISTORICAL
+
+> **Pre-SaaS snapshot (2026-10-10).** This session plan predates the multi-tenant
+> conversion. See `AGENTS.md` and `docs/plans/2026-10-30-multi-tenant-saas-REPORT.md`
+> for current work.
 
 Status as of 2026-10-10 (inspection only; Electron build was interrupted mid-run, Android SDK absent).
 

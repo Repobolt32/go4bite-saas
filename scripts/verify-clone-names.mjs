@@ -65,7 +65,7 @@ if (process.env.STRICT_CLONE_CHECK === 'true' && (isTemplateDefault || failed)) 
 
 console.log('\n✅ Clone target names inspected successfully.');
 if (isTemplateDefault) {
-  console.log('ℹ️  Current state: Template defaults active. Customize before publishing production clone (see docs/DEPLOY-CHECKLIST.md).');
+  console.log('ℹ️  Current state: Template defaults active. Customize before publishing production clone (see docs/archive/DEPLOY-CHECKLIST.md).');
 } else {
   console.log('ℹ️  Current state: Custom clone names configured.');
 }

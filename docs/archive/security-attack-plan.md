@@ -1,4 +1,8 @@
-# OPERATION: BREAK-GO4BITE — Level-wise Attack Plan (plan only)
+# OPERATION: BREAK-GO4BITE — Level-wise Attack Plan (plan only) — HISTORICAL
+
+> **Pre-SaaS threat model.** Multi-tenant P1 has since landed: tenant-table access
+> goes through `src/lib/tenantDb.ts`, and the static gate enforces R1-R3/R9. Treat
+> the "single-tenant" notes below as historical; see `AGENTS.md` for current rules.
 
 Read-only threat model produced from a full recon of the repo (all 23 server actions, RLS migrations, Razorpay webhook, OTP, settlements). Companion to the findings checklist in `todo.md` — the attack steps below explain *how* to exploit each finding; `todo.md` tracks the fixes.
 
@@ -64,7 +68,7 @@ Read-only threat model produced from a full recon of the repo (all 23 server act
 | 4.3 | **Rider PII over-collection** | `getOffersForRider` does `select('*')` on all unassigned orders (`riderActions.server.ts:1115-1145`) → rogue rider harvests every pending customer's phone/address | Project only offer-card fields; fetch PII post-accept |
 | 4.4 | **Push token hijack/DoS** | `deletePushSubscription` lacks `eq('rider_id', session.id)` (`pushSubscriptionActions.ts:58-61`); upsert `onConflict:'token'` lets a rider overwrite another's token | Scope both ops to `session.rider.id` |
 | 4.5 | **RLS regression probe** | With anon key: `GET /rest/v1/rider_locations?select=*`, `orders`, `orders_broadcast`, `riders_tracking`, `order_pickup_otps` → all must 401/0-rows; run live `rpc execute` probes for `deliver_order`, `increment_rider_settlement`, `join_batch` as anon | Automated CI probe against staging DB (post-migration smoke) |
-| 4.6 | **Multi-tenant latent IDOR** | Admin actions never scope `restaurant_id` (`adminActions.ts` everywhere) — safe single-tenant, but the moment multi-tenant lands: resto A admin edits resto B orders | Add `eq('restaurant_id', tenantId)` to every admin query now |
+| 4.6 | **Multi-tenant latent IDOR** | Admin actions never scope `restaurant_id` (`adminActions.ts` everywhere) — this was safe single-tenant, but P1 landed `tenantDb` for the converted slice; remaining unscoped admin actions are P2+ conversion debt | Convert each admin query to `tenantDb(tenantId)`; add each file to `DEBT_ALLOWLIST` only with a REPORT §9 phase label |
 
 ---
 

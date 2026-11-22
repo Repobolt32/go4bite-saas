@@ -1,4 +1,8 @@
-# Spec-vs-Code Gap Report — 2026-09-27
+# Spec-vs-Code Gap Report — 2026-09-27 — HISTORICAL
+
+> **Pre-SaaS snapshot.** Findings below refer to the clone-per-restaurant
+> codebase. The repo now targets multi-tenant SaaS (one shared DB, path slugs);
+> see `AGENTS.md` and `docs/plans/2026-10-30-multi-tenant-saas-REPORT.md`.
 
 Branch: `fix/known-bugs-round-2` @ `08566eb`
 Method: parallel spec-vs-code audits (read-only) against `todo.md`, `credit-system.md`, `delivery-todp.md`, `README.md`, `docs/DEPLOY-CHECKLIST.md`, `docs/clone-config.sql`.

@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockSelect: vi.fn(),
   mockInsert: vi.fn(),
+  mockUpsert: vi.fn(),
   mockUpdate: vi.fn(),
   mockDelete: vi.fn(),
   mockEq: vi.fn(),
@@ -29,6 +30,7 @@ describe('tenantDb', () => {
     const chain = {
       select: mocks.mockSelect,
       insert: mocks.mockInsert,
+      upsert: mocks.mockUpsert,
       update: mocks.mockUpdate,
       delete: mocks.mockDelete,
       eq: mocks.mockEq,
@@ -37,6 +39,7 @@ describe('tenantDb', () => {
     mocks.mockFrom.mockReturnValue(chain);
     mocks.mockSelect.mockReturnValue(chain);
     mocks.mockInsert.mockReturnValue(chain);
+    mocks.mockUpsert.mockReturnValue(chain);
     mocks.mockUpdate.mockReturnValue(chain);
     mocks.mockDelete.mockReturnValue(chain);
     mocks.mockEq.mockReturnValue(chain);
@@ -65,6 +68,20 @@ describe('tenantDb', () => {
     expect(() =>
       tenantDb(TENANT).insert('categories', { name: 'Starters', restaurant_id: 'other' })
     ).toThrow('refusing to insert');
+  });
+
+  it('injects restaurant_id on upsert and passes the conflict target', () => {
+    tenantDb(TENANT).upsert('categories', { name: 'Starters' }, 'id');
+    expect(mocks.mockUpsert).toHaveBeenCalledWith(
+      [{ name: 'Starters', restaurant_id: TENANT }],
+      { onConflict: 'id' }
+    );
+  });
+
+  it('rejects upserting a row owned by another tenant', () => {
+    expect(() =>
+      tenantDb(TENANT).upsert('categories', { name: 'Starters', restaurant_id: 'other' }, 'id')
+    ).toThrow('refusing to upsert');
   });
 
   it('scopes updates and rejects moving rows between tenants', () => {

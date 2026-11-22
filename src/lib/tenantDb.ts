@@ -80,6 +80,23 @@ export function tenantDb(tenantId: string) {
       return db.from(table).insert(list as unknown as TenantInsert<T>[]);
     },
 
+    upsert<T extends TenantTable>(
+      table: T,
+      rows: TenantInsert<T> | TenantInsert<T>[],
+      onConflict: string
+    ) {
+      assertTenantTable(table);
+      const list = (Array.isArray(rows) ? rows : [rows]).map((row) => {
+        const record = row as Record<string, unknown>;
+        const owner = record.restaurant_id;
+        if (typeof owner === 'string' && owner !== tenantId) {
+          throw new Error(`tenantDb: refusing to upsert a row owned by ${owner}`);
+        }
+        return { ...record, restaurant_id: tenantId };
+      });
+      return db.from(table).upsert(list as unknown as TenantInsert<T>[], { onConflict });
+    },
+
     update<T extends TenantTable>(table: T, patch: TenantUpdate<T>) {
       assertTenantTable(table);
       if (typeof (patch as Record<string, unknown>).restaurant_id === 'string') {
