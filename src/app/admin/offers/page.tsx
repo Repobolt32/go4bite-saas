@@ -1,6 +1,10 @@
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireTenantId } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { verifyAdminSession } from '@/lib/auth';
+import { Database } from '@/types/database.types';
 import OfferManager from '@/components/admin/OfferManager';
+
+type OfferRow = Database['public']['Tables']['offers']['Row'];
 
 export const dynamic = 'force-dynamic';
 
@@ -15,10 +19,11 @@ export default async function AdminOffersPage() {
     );
   }
 
-  const { data: offers, error } = await supabaseAdmin
-    .from('offers')
-    .select('*')
-    .order('created_at', { ascending: false });
+  const tenantId = await requireTenantId();
+  const { data: offers, error } = await tenantDb(tenantId)
+    .select('offers')
+    .order('created_at', { ascending: false })
+    .overrideTypes<OfferRow[], { merge: false }>();
 
   if (error) {
     return (

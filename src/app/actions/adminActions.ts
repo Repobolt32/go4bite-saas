@@ -4,8 +4,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { isValidUUID, isValidMenuItemId } from '@/lib/validation';
-import { requireTenant, TenantResolutionError } from '@/lib/tenant';
-import type { Tenant } from '@/lib/tenant';
+import { requireTenantId, TenantResolutionError } from '@/lib/tenant';
 import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { calculateRiderPayout } from '@/lib/riderPayout';
@@ -55,17 +54,28 @@ const VALID_PAYMENT_TRANSITIONS: Record<string, string[]> = {
   failed: ['pending'],
 };
 
+// Tenant identity comes only from the header the proxy stamped from the URL
+// slug. A missing/unknown restaurant is a client error, so callers return their
+// normal failure shape instead of throwing.
+async function requestTenantId(): Promise<string | null> {
+  try {
+    return await requireTenantId();
+  } catch (error) {
+    if (error instanceof TenantResolutionError) return null;
+    throw error;
+  }
+}
+
 // Phase 0 batch hygiene (batch_todo.md §9.5.2): when an admin cancel / soft-delete
 // hits a batched order pre-dispatch, the survivor keeps trip pricing for a trip
 // that no longer exists unless we restore it. Clears batch_id and batch_index
 // and restores the full solo earning (dead miles included). Voids the batches
 // audit row; a harmless no-op while Phase 0 never writes one.
-async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): Promise<{ success: boolean; error?: string }> {
+async function cleanupBatchSurvivors(tenantId: string, batchId: string, excludedOrderId: string): Promise<{ success: boolean; error?: string }> {
   try {
     const payoutConfig = await getRiderPayoutConfig();
-    const { data: survivors, error: selectError } = await supabaseAdmin
-      .from('orders')
-      .select('id, distance_km, order_status')
+    const { data: survivors, error: selectError } = await tenantDb(tenantId)
+      .select('orders', 'id, distance_km, order_status')
       .eq('batch_id', batchId)
       .neq('id', excludedOrderId);
 
@@ -80,18 +90,16 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
       if (typeof survivor.distance_km === 'number') {
         updateData.rider_earning = calculateRiderPayout(survivor.distance_km, payoutConfig);
       }
-      const { error: updateError } = await supabaseAdmin
-        .from('orders')
-        .update(updateData, { count: 'exact' })
+      const { error: updateError } = await tenantDb(tenantId)
+        .update('orders', updateData)
         .eq('id', survivor.id);
       if (updateError) {
         return { success: false, error: `survivor ${survivor.id} cleanup failed: ${updateError.message}` };
       }
     }
 
-    const { error: deleteError } = await supabaseAdmin
-      .from('batches')
-      .delete()
+    const { error: deleteError } = await tenantDb(tenantId)
+      .delete('batches')
       .eq('id', batchId);
     if (deleteError) {
       return { success: false, error: `batch audit delete failed: ${deleteError.message}` };
@@ -114,9 +122,11 @@ export async function updateOrderStatus(
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   if (!ALLOWED_ORDER_STATUSES.includes(status)) return { success: false, error: `Invalid status: ${status}` };
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate')
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data: order, error: fetchError } = await tenantDb(tenantId)
+    .select('orders', 'order_status, payment_status, payment_method, batch_id, rider_id, created_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate')
     .eq('id', orderId)
     .single();
 
@@ -215,9 +225,8 @@ export async function updateOrderStatus(
 
   // BUG-014 race: guard the write with the status we validated against so a
   // concurrent rider/admin transition cannot slip through check-then-act.
-  const { data: updated, error } = await supabaseAdmin
-    .from('orders')
-    .update(updateData)
+  const { data: updated, error } = await tenantDb(tenantId)
+    .update('orders', updateData)
     .eq('id', orderId)
     .eq('order_status', currentStatus)
     .select('id, payment_status')
@@ -233,7 +242,7 @@ export async function updateOrderStatus(
   }
 
   if (status === 'cancelled' && (order as { batch_id?: string | null }).batch_id) {
-    const cleanup = await cleanupBatchSurvivors((order as { batch_id: string }).batch_id, orderId);
+    const cleanup = await cleanupBatchSurvivors(tenantId, (order as { batch_id: string }).batch_id, orderId);
     if (!cleanup.success) {
       logger.error('[cancelOrder] batch cleanup failed:', cleanup.error);
       return { success: false, error: `Order cancelled, but batch cleanup failed: ${cleanup.error}` };
@@ -250,9 +259,8 @@ export async function updateOrderStatus(
       // If the fetch/refund call fails, the order is never left cancelled+paid
       // and the recovery sweep can retry it safely (exactly-once claim).
       if (updated.payment_status === 'paid') {
-        const { error: flagError } = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'requires_refund' })
+        const { error: flagError } = await tenantDb(tenantId)
+          .update('orders', { payment_status: 'requires_refund' })
           .eq('id', orderId)
           .eq('payment_status', 'paid');
         if (flagError) {
@@ -287,21 +295,23 @@ export async function updateOrderStatus(
       } catch {
         returnLegEarning = 0;
       }
-      const { error: returnError } = await supabaseAdmin.from('order_returns').insert({
+      const { error: returnError } = await tenantDb(tenantId).insert('order_returns', {
         order_id: orderId,
         rider_id: (order as { rider_id: string }).rider_id,
         batch_id: (order as { batch_id?: string | null }).batch_id ?? null,
         status: 'pending',
         return_leg_earning: returnLegEarning,
-        restaurant_id: (order as { restaurant_id?: string | null }).restaurant_id ?? null,
       });
       if (returnError && returnError.code !== '23505') {
         logger.error('Return record creation failed during stage-3 cancellation:', returnError);
         revalidatePath('/admin/orders');
         return { success: true, warning: `Order cancelled, but return record failed: ${returnError.message}` };
       }
-      const otpRes = await ensureReturnOtp(orderId);
-      if (!otpRes.success) logger.warn('[stage3] return OTP not issued:', otpRes.error);
+      const orderTenantId = (order as { restaurant_id?: string | null }).restaurant_id;
+      if (orderTenantId) {
+        const otpRes = await ensureReturnOtp(orderTenantId, orderId);
+        if (!otpRes.success) logger.warn('[stage3] return OTP not issued:', otpRes.error);
+      }
     }
   }
 
@@ -320,9 +330,11 @@ export async function updatePaymentStatus(orderId: string, status: string) {
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   if (!ALLOWED_PAYMENT_STATUSES.includes(status)) return { success: false, error: `Invalid payment status: ${status}` };
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('payment_status, payment_method')
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data: order, error: fetchError } = await tenantDb(tenantId)
+    .select('orders', 'payment_status, payment_method')
     .eq('id', orderId)
     .single();
 
@@ -348,9 +360,8 @@ export async function updatePaymentStatus(orderId: string, status: string) {
     }
   }
 
-  const { data: updated, error } = await supabaseAdmin
-    .from('orders')
-    .update({ payment_status: status })
+  const { data: updated, error } = await tenantDb(tenantId)
+    .update('orders', { payment_status: status })
     .eq('id', orderId)
     .eq('payment_status', currentStatus)
     .select('id')
@@ -376,10 +387,12 @@ export async function deleteOrder(orderId: string) {
 
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
 
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
   // Only allow soft deletion of delivered or cancelled orders
-  const { data: order } = await supabaseAdmin
-    .from('orders')
-    .select('order_status, batch_id')
+  const { data: order } = await tenantDb(tenantId)
+    .select('orders', 'order_status, batch_id')
     .eq('id', orderId)
     .single();
 
@@ -387,9 +400,8 @@ export async function deleteOrder(orderId: string) {
     return { success: false, error: 'Only delivered or cancelled orders can be deleted.' };
   }
 
-  const { error } = await supabaseAdmin
-    .from('orders')
-    .update({ deleted_at: new Date().toISOString() })
+  const { error } = await tenantDb(tenantId)
+    .update('orders', { deleted_at: new Date().toISOString() })
     .eq('id', orderId)
     .is('deleted_at', null);
 
@@ -399,7 +411,7 @@ export async function deleteOrder(orderId: string) {
   }
 
   if ((order as { batch_id?: string | null }).batch_id) {
-    const cleanup = await cleanupBatchSurvivors((order as { batch_id: string }).batch_id, orderId);
+    const cleanup = await cleanupBatchSurvivors(tenantId, (order as { batch_id: string }).batch_id, orderId);
     if (!cleanup.success) {
       logger.error('[deleteOrder] batch cleanup failed:', cleanup.error);
       return { success: false, error: `Order deleted, but batch cleanup failed: ${cleanup.error}` };
@@ -417,9 +429,11 @@ export async function toggleItemAvailability(id: string, isAvailable: boolean) {
 
   if (!isValidMenuItemId(id)) return { success: false, error: 'Invalid menu item ID' };
 
-  const { error } = await supabaseAdmin
-    .from('menu_items')
-    .update({ is_available: isAvailable })
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { error } = await tenantDb(tenantId)
+    .update('menu_items', { is_available: isAvailable })
     .eq('id', id);
 
   if (error) {
@@ -442,9 +456,11 @@ export async function updateItemPrice(id: string, price: number) {
     return { success: false, error: 'Price must be a valid number greater than zero.' };
   }
 
-  const { error } = await supabaseAdmin
-    .from('menu_items')
-    .update({ price })
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { error } = await tenantDb(tenantId)
+    .update('menu_items', { price })
     .eq('id', id);
 
   if (error) {
@@ -487,9 +503,11 @@ export async function addMenuItem(item: {
   }
 
   // Explicit column allow-list — never spread caller input into the insert.
-  const { data, error } = await supabaseAdmin
-    .from('menu_items')
-    .insert({
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data, error } = await tenantDb(tenantId)
+    .insert('menu_items', {
       name,
       price: item.price,
       category_id: item.category_id || null,
@@ -584,9 +602,11 @@ export async function updateMenuItem(id: string, updates: {
     return { success: false, error: 'No valid fields to update.' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('menu_items')
-    .update(updateData)
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data, error } = await tenantDb(tenantId)
+    .update('menu_items', updateData)
     .eq('id', id)
     .select()
     .single();
@@ -605,9 +625,11 @@ export async function getCategories() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  const { data, error } = await supabaseAdmin
-    .from('categories')
-    .select('*')
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data, error } = await tenantDb(tenantId)
+    .select('categories')
     .order('display_order', { ascending: true });
 
   if (error) {
@@ -624,9 +646,11 @@ export async function toggleMenuItemFeatured(id: string, featured: boolean) {
 
   if (!isValidMenuItemId(id)) return { success: false, error: 'Invalid menu item ID' };
 
-  const { data: current, error: readError } = await supabaseAdmin
-    .from('menu_items')
-    .select('tags')
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data: current, error: readError } = await tenantDb(tenantId)
+    .select('menu_items', 'tags')
     .eq('id', id)
     .single();
 
@@ -641,9 +665,8 @@ export async function toggleMenuItemFeatured(id: string, featured: boolean) {
     ? Array.from(new Set([...existing, FEATURED_TAG]))
     : existing.filter((t) => t !== FEATURED_TAG);
 
-  const { data, error } = await supabaseAdmin
-    .from('menu_items')
-    .update({ tags: nextTags })
+  const { data, error } = await tenantDb(tenantId)
+    .update('menu_items', { tags: nextTags })
     .eq('id', id)
     .select()
     .single();
@@ -682,9 +705,11 @@ export async function createCategory(name: string) {
   const check = validateCategoryName(name);
   if (!check.ok) return { success: false, error: check.error };
 
-  const { data: existing, error: readError } = await supabaseAdmin
-    .from('categories')
-    .select('id, name, display_order');
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data: existing, error: readError } = await tenantDb(tenantId)
+    .select('categories', 'id, name, display_order');
 
   if (readError) {
     logger.error('Failed to read categories:', readError);
@@ -698,9 +723,8 @@ export async function createCategory(name: string) {
 
   const maxOrder = rows.reduce((max, c) => Math.max(max, c.display_order ?? 0), 0);
 
-  const { data, error } = await supabaseAdmin
-    .from('categories')
-    .insert([{ name: check.value, display_order: maxOrder + 1, is_active: true }])
+  const { data, error } = await tenantDb(tenantId)
+    .insert('categories', [{ name: check.value, display_order: maxOrder + 1, is_active: true }])
     .select()
     .single();
 
@@ -722,9 +746,11 @@ export async function updateCategory(id: string, name: string) {
   const check = validateCategoryName(name);
   if (!check.ok) return { success: false, error: check.error };
 
-  const { data: existing, error: readError } = await supabaseAdmin
-    .from('categories')
-    .select('id, name, display_order');
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data: existing, error: readError } = await tenantDb(tenantId)
+    .select('categories', 'id, name, display_order');
 
   if (readError) {
     logger.error('Failed to read categories:', readError);
@@ -736,9 +762,8 @@ export async function updateCategory(id: string, name: string) {
     return { success: false, error: 'Category already exists.' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('categories')
-    .update({ name: check.value })
+  const { data, error } = await tenantDb(tenantId)
+    .update('categories', { name: check.value })
     .eq('id', id)
     .select()
     .single();
@@ -759,9 +784,11 @@ export async function reorderCategory(id: string, direction: 'up' | 'down') {
   if (!isValidUUID(id)) return { success: false, error: 'Invalid category ID' };
   if (direction !== 'up' && direction !== 'down') return { success: false, error: 'Invalid direction' };
 
-  const { data, error: readError } = await supabaseAdmin
-    .from('categories')
-    .select('id, name, display_order')
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { data, error: readError } = await tenantDb(tenantId)
+    .select('categories', 'id, name, display_order')
     .order('display_order', { ascending: true });
 
   if (readError) {
@@ -784,9 +811,8 @@ export async function reorderCategory(id: string, direction: 'up' | 'down') {
   // leaves both rows untouched (no half-applied swap / duplicate orders).
   // Also repairs pre-existing duplicate or tied display_order values.
   const payload = swapped.map((row, i) => ({ id: row.id, name: row.name, display_order: i + 1 }));
-  const { data: updated, error: upsertError } = await supabaseAdmin
-    .from('categories')
-    .upsert(payload, { onConflict: 'id' })
+  const { data: updated, error: upsertError } = await tenantDb(tenantId)
+    .upsert('categories', payload, 'id')
     .select('id, display_order');
 
   if (upsertError) {
@@ -804,17 +830,10 @@ export async function toggleCategoryActive(id: string, isActive: boolean) {
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(id)) return { success: false, error: 'Invalid category ID' };
 
-  let tenant: Tenant;
-  try {
-    tenant = await requireTenant();
-  } catch (err) {
-    if (err instanceof TenantResolutionError) {
-      return { success: false, error: 'Unknown restaurant' };
-    }
-    throw err;
-  }
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
 
-  const { error } = await tenantDb(tenant.id)
+  const { error } = await tenantDb(tenantId)
     .update('categories', { is_active: isActive })
     .eq('id', id);
 
@@ -825,7 +844,7 @@ export async function toggleCategoryActive(id: string, isActive: boolean) {
 
   revalidatePath('/admin/menu');
   revalidatePath('/');
-  revalidateTag(`menu:${tenant.id}`, { expire: 0 });
+  revalidateTag(`menu:${tenantId}`, { expire: 0 });
   return { success: true };
 }
 
@@ -834,9 +853,11 @@ export async function deleteCategory(id: string) {
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(id)) return { success: false, error: 'Invalid category ID' };
 
-  const { error } = await supabaseAdmin
-    .from('categories')
-    .delete()
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { error } = await tenantDb(tenantId)
+    .delete('categories')
     .eq('id', id);
 
   if (error) {
@@ -855,9 +876,11 @@ export async function deleteMenuItem(id: string) {
 
   if (!isValidMenuItemId(id)) return { success: false, error: 'Invalid menu item ID' };
 
-  const { error } = await supabaseAdmin
-    .from('menu_items')
-    .delete()
+  const tenantId = await requestTenantId();
+  if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  const { error } = await tenantDb(tenantId)
+    .delete('menu_items')
     .eq('id', id);
 
   if (error) {
@@ -908,8 +931,13 @@ export async function uploadDishImage(formData: FormData) {
     }
     const detectedExt = extensionForImageType(detectedType);
 
+    const tenantId = await requestTenantId();
+    if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+    // Per AGENTS.md, storage paths are tenant-prefixed so one bucket cannot mix
+    // restaurants' assets.
     const fileName = `${Math.random().toString(36).substring(2)}-${Date.now()}.${detectedExt}`;
-    const filePath = `dishes/${fileName}`;
+    const filePath = `${tenantId}/${fileName}`;
 
     const { error: uploadError } = await supabaseAdmin.storage
       .from('dish-images')
@@ -941,9 +969,11 @@ export async function getAdminOrderById(orderId: string): Promise<OrderRecord | 
   if (!auth.success) return null;
   if (!isValidUUID(orderId)) return null;
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('*')
+  const tenantId = await requestTenantId();
+  if (!tenantId) return null;
+
+  const { data, error } = await tenantDb(tenantId)
+    .select('orders')
     .eq('id', orderId)
     .single();
 
@@ -955,12 +985,14 @@ export async function getTodayCancelledOrders(): Promise<OrderRow[]> {
   const auth = await verifyAdminSession();
   if (!auth.success) return [];
 
+  const tenantId = await requestTenantId();
+  if (!tenantId) return [];
+
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, order_status, cancelled_by, cancel_reason, customer_help_message, created_at')
+  const { data, error } = await tenantDb(tenantId)
+    .select('orders', 'id, friendly_id, customer_name, customer_phone, order_status, cancelled_by, cancel_reason, customer_help_message, created_at')
     .eq('order_status', 'cancelled')
     .gte('created_at', startOfToday.toISOString())
     .order('created_at', { ascending: false });

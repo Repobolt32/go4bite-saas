@@ -1,4 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireTenantId } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { toOrderRecord } from '@/types/orders';
 import { Database } from '@/types/database.types';
@@ -7,6 +9,8 @@ import { verifyAdminSession } from '@/lib/auth';
 import { Suspense } from 'react';
 
 export const dynamic = 'force-dynamic';
+
+type OrdersRow = Database['public']['Tables']['orders']['Row'];
 
 export default async function AdminOrdersPage({
   searchParams,
@@ -23,6 +27,7 @@ export default async function AdminOrdersPage({
     );
   }
 
+  const tenantId = await requireTenantId();
   const params = await searchParams;
   // Sanitize up-front: a query of only delimiters (e.g. "((") falls back to
   // the unfiltered list instead of a match-all ilike.%% clause.
@@ -33,21 +38,21 @@ export default async function AdminOrdersPage({
   if (cleanQuery) {
     // Same clause the poll applies via getOrdersForOwner(): sanitized so
     // commas/parens in the input can't corrupt the PostgREST .or() filter.
-    const { data: searchResults, error } = await supabaseAdmin
-      .from('orders')
-      .select('*')
+    const { data: searchResults, error } = await tenantDb(tenantId)
+      .select('orders')
       .or(buildOrderSearchOrClause(cleanQuery))
       .order('created_at', { ascending: false })
-      .limit(50);
+      .limit(50)
+      .overrideTypes<OrdersRow[], { merge: false }>();
 
   initialOrders = searchResults || [];
     if (error) console.error('Search error:', error);
   } else {
-    const { data: recentOrders } = await supabaseAdmin
-      .from('orders')
-      .select('*')
+    const { data: recentOrders } = await tenantDb(tenantId)
+      .select('orders')
       .order('created_at', { ascending: false })
-      .limit(50);
+      .limit(50)
+      .overrideTypes<OrdersRow[], { merge: false }>();
 
     initialOrders = recentOrders || [];
   }

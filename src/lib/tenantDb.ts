@@ -1,4 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  PostgrestClientOptions,
+  PostgrestError,
+  PostgrestFilterBuilder,
+  PostgrestSingleResponse,
+} from '@supabase/postgrest-js';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import type { Database } from '@/types/database.types';
 
@@ -9,15 +15,40 @@ type Tables = Database['public']['Tables'];
 // union (`Tables[T]['Row']`), which fails the production type check.
 const db = supabaseAdmin as unknown as SupabaseClient;
 
+// A tenant-bound query builder: every chain method keeps the table row type,
+// so call sites never fall back to supabase's GenericStringError.
+type TenantFilter<T extends TenantTable> = PostgrestFilterBuilder<
+  PostgrestClientOptions,
+  Database['public'],
+  Tables[T]['Row'],
+  Tables[T]['Row'][],
+  T,
+  [],
+  'GET'
+>;
+
+type TenantRpcResult = { data: string | null; error: PostgrestError | null };
+
 export type TenantTable =
   | 'addon_groups'
   | 'addon_items'
   | 'attributes'
+  | 'batches'
   | 'categories'
+  | 'customers'
+  | 'delivery_assignments'
+  | 'dish_ratings'
   | 'items'
   | 'menu_items'
   | 'offers'
+  | 'order_items'
+  | 'order_pickup_otps'
+  | 'order_return_otps'
+  | 'order_returns'
+  | 'orders'
+  | 'payments'
   | 'restaurant_settings_v2'
+  | 'rider_offer_rejections'
   | 'taxes'
   | 'variations';
 
@@ -25,11 +56,22 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'addon_groups',
   'addon_items',
   'attributes',
+  'batches',
   'categories',
+  'customers',
+  'delivery_assignments',
+  'dish_ratings',
   'items',
   'menu_items',
   'offers',
+  'order_items',
+  'order_pickup_otps',
+  'order_return_otps',
+  'order_returns',
+  'orders',
+  'payments',
   'restaurant_settings_v2',
+  'rider_offer_rejections',
   'taxes',
   'variations',
 ]);
@@ -37,8 +79,8 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
 export type TenantInsert<T extends TenantTable> = Tables[T]['Insert'];
 export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 
-// Grows in M7 (create_order_with_items et al.). Empty in P1 by design.
-const TENANT_RPCS: ReadonlySet<string> = new Set<string>();
+// Tenant RPCs must be called through tenantDb so p_restaurant_id is injected.
+const TENANT_RPCS: ReadonlySet<string> = new Set<string>(['create_order_with_items']);
 
 function assertTenantTable(table: string): asserts table is TenantTable {
   if (!TENANT_TABLES.has(table as TenantTable)) {
@@ -52,19 +94,26 @@ export function tenantDb(tenantId: string) {
   }
 
   return {
-    select<T extends TenantTable>(table: T, columns: string = '*') {
-      assertTenantTable(table);
-      return db.from(table).select(columns).eq('restaurant_id', tenantId);
-    },
-
-    async selectById<T extends TenantTable>(table: T, id: string, columns: string = '*') {
+    select<T extends TenantTable>(table: T, columns: string = '*'): TenantFilter<T> {
       assertTenantTable(table);
       return db
         .from(table)
         .select(columns)
+        .eq('restaurant_id', tenantId) as unknown as TenantFilter<T>;
+    },
+
+    async selectById<T extends TenantTable>(
+      table: T,
+      id: string,
+      columns: string = '*'
+    ): Promise<PostgrestSingleResponse<Tables[T]['Row'] | null>> {
+      assertTenantTable(table);
+      return (await db
+        .from(table)
+        .select(columns)
         .eq('restaurant_id', tenantId)
         .eq('id', id)
-        .maybeSingle();
+        .maybeSingle()) as unknown as PostgrestSingleResponse<Tables[T]['Row'] | null>;
     },
 
     insert<T extends TenantTable>(table: T, rows: TenantInsert<T> | TenantInsert<T>[]) {
@@ -77,7 +126,9 @@ export function tenantDb(tenantId: string) {
         }
         return { ...record, restaurant_id: tenantId };
       });
-      return db.from(table).insert(list as unknown as TenantInsert<T>[]);
+      return db
+        .from(table)
+        .insert(list as unknown as TenantInsert<T>[]) as unknown as TenantFilter<T>;
     },
 
     upsert<T extends TenantTable>(
@@ -94,7 +145,9 @@ export function tenantDb(tenantId: string) {
         }
         return { ...record, restaurant_id: tenantId };
       });
-      return db.from(table).upsert(list as unknown as TenantInsert<T>[], { onConflict });
+      return db
+        .from(table)
+        .upsert(list as unknown as TenantInsert<T>[], { onConflict }) as unknown as TenantFilter<T>;
     },
 
     update<T extends TenantTable>(table: T, patch: TenantUpdate<T>) {
@@ -102,19 +155,26 @@ export function tenantDb(tenantId: string) {
       if (typeof (patch as Record<string, unknown>).restaurant_id === 'string') {
         throw new Error('tenantDb: refusing to move a row between tenants');
       }
-      return db.from(table).update(patch).eq('restaurant_id', tenantId);
+      return db
+        .from(table)
+        .update(patch)
+        .eq('restaurant_id', tenantId) as unknown as TenantFilter<T>;
     },
 
-    delete<T extends TenantTable>(table: T) {
+    delete<T extends TenantTable>(table: T): TenantFilter<T> {
       assertTenantTable(table);
-      return db.from(table).delete().eq('restaurant_id', tenantId);
+      return db
+        .from(table)
+        .delete()
+        .eq('restaurant_id', tenantId) as unknown as TenantFilter<T>;
     },
 
-    rpc(name: string, args: Record<string, unknown> = {}) {
+    async rpc(name: string, args: Record<string, unknown> = {}): Promise<TenantRpcResult> {
       if (!TENANT_RPCS.has(name)) {
         throw new Error(`tenantDb: RPC "${name}" is not tenant-scoped`);
       }
-      return db.rpc(name, { ...args, p_restaurant_id: tenantId });
+      const { data, error } = await db.rpc(name, { ...args, p_restaurant_id: tenantId });
+      return { data: typeof data === 'string' ? data : null, error };
     },
   };
 }

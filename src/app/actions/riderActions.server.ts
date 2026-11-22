@@ -556,7 +556,7 @@ export async function markArrivedAtRestaurant(sessionToken: string, orderId: str
   try {
     const { data: order } = await supabaseAdmin
       .from('orders')
-      .select('rider_id, order_status, batch_id')
+      .select('rider_id, order_status, batch_id, restaurant_id')
       .eq('id', orderId)
       .single();
 
@@ -568,7 +568,11 @@ export async function markArrivedAtRestaurant(sessionToken: string, orderId: str
         .eq('order_id', orderId)
         .maybeSingle();
       if (!existingOtp) {
-        const otpRes = await issuePickupOtpForOrder(orderId);
+        if (!order.restaurant_id) {
+          logger.error('[markArrivedAtRestaurant] order has no tenant');
+          return { success: false, error: 'Failed to issue pickup code' };
+        }
+        const otpRes = await issuePickupOtpForOrder(order.restaurant_id, orderId);
         if (!otpRes.success) {
           logger.error('[markArrivedAtRestaurant] OTP self-heal failed:', otpRes.error);
           return { success: false, error: 'Failed to issue pickup code' };
@@ -603,8 +607,13 @@ export async function markArrivedAtRestaurant(sessionToken: string, orderId: str
       return { success: false, error: 'Order no longer eligible to arrive (state diverged)' };
     }
 
+    const orderTenantId = order?.restaurant_id;
+    if (!orderTenantId) {
+      logger.error('[markArrivedAtRestaurant] order has no tenant');
+      return { success: false, error: 'Failed to issue pickup code' };
+    }
     for (const id of stopIds) {
-      const otpRes = await issuePickupOtpForOrder(id);
+      const otpRes = await issuePickupOtpForOrder(orderTenantId, id);
       if (!otpRes.success) {
         logger.error('[markArrivedAtRestaurant] OTP upsert failed:', otpRes.error);
         return { success: false, error: 'Failed to issue pickup code' };

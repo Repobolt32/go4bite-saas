@@ -1,25 +1,28 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { requireTenantId } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { verifyAdminSession } from '@/lib/auth';
 import { Database, Json } from '@/types/database.types';
 import { isValidUUID } from '@/lib/validation';
 import { validateOfferConfig, ActiveOffer } from '@/lib/offers';
 
+type OfferRow = Database['public']['Tables']['offers']['Row'];
+
 export async function getActiveOffers() {
   try {
     const now = new Date();
-    const { data, error } = await supabaseAdmin
-      .from('offers')
-      .select('*')
+    const tenantId = await requireTenantId();
+    const { data, error } = await tenantDb(tenantId)
+      .select('offers')
       .eq('active', true);
 
     if (error) {
       return { success: false, error: error.message };
     }
 
-    const offers = (data || []).filter(offer => {
+    const offers = ((data as unknown as OfferRow[] | null) || []).filter(offer => {
       if (offer.start_time && now < new Date(offer.start_time)) return false;
       if (offer.end_time && now > new Date(offer.end_time)) return false;
       return true;
@@ -36,16 +39,16 @@ export async function getAllOffers() {
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
-    const { data, error } = await supabaseAdmin
-      .from('offers')
-      .select('*')
+    const tenantId = await requireTenantId();
+    const { data, error } = await tenantDb(tenantId)
+      .select('offers')
       .order('created_at', { ascending: false });
 
     if (error) {
       return { success: false, error: error.message };
     }
 
-    return { success: true, data: data || [] };
+    return { success: true, data: (data as unknown as OfferRow[] | null) || [] };
   } catch {
     return { success: false, error: 'Failed to fetch offers' };
   }
@@ -64,12 +67,12 @@ export async function createOffer(input: {
     if (!auth.success) return { success: false, error: auth.error };
 
     const { type, label, config, active, start_time, end_time } = input;
+    const tenantId = await requireTenantId();
 
     // Reject overlapping active offers of the same type
     if (active) {
-      const { data: existingOffers } = await supabaseAdmin
-        .from('offers')
-        .select('id')
+      const { data: existingOffers } = await tenantDb(tenantId)
+        .select('offers', 'id')
         .eq('active', true)
         .eq('type', type);
 
@@ -83,9 +86,8 @@ export async function createOffer(input: {
 
     const autoLabel = label || generateLabel(type, config);
 
-    const { data, error } = await supabaseAdmin
-      .from('offers')
-      .insert({
+    const { data, error } = await tenantDb(tenantId)
+      .insert('offers', {
         type,
         label: autoLabel,
         config,
@@ -132,7 +134,12 @@ export async function updateOffer(
       return { success: false, error: 'Invalid offer ID' };
     }
 
-    const { data: existingOffer } = await supabaseAdmin.from('offers').select('type, config, active').eq('id', id).single();
+    const tenantId = await requireTenantId();
+    const { data: existingOfferRaw } = await tenantDb(tenantId)
+      .select('offers', 'type, config, active')
+      .eq('id', id)
+      .single();
+    const existingOffer = existingOfferRaw as unknown as Pick<OfferRow, 'type' | 'config' | 'active'> | null;
     const typeToCheck = updates.type || existingOffer?.type;
     const configToCheck = updates.config || existingOffer?.config;
 
@@ -152,9 +159,8 @@ export async function updateOffer(
     if (updates.active !== false) {
       const isActivating = updates.active === true || existingOffer?.active === true;
       if (isActivating) {
-        const { data: overlappingOffers } = await supabaseAdmin
-          .from('offers')
-          .select('id')
+        const { data: overlappingOffers } = await tenantDb(tenantId)
+          .select('offers', 'id')
           .eq('active', true)
           .eq('type', typeToCheck)
           .neq('id', id);
@@ -171,9 +177,8 @@ export async function updateOffer(
       updateData.label = updates.label || generateLabel(typeToCheck, configToCheck);
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('offers')
-      .update(updateData)
+    const { data, error } = await tenantDb(tenantId)
+      .update('offers', updateData)
       .eq('id', id)
       .select()
       .single();
@@ -202,14 +207,15 @@ export async function toggleOffer(id: string, active: boolean) {
       return { success: false, error: 'Invalid offer ID' };
     }
 
+    const tenantId = await requireTenantId();
     let toggledOfferType: string | undefined;
 
     if (active) {
-      const { data: existingOffer, error: fetchError } = await supabaseAdmin
-        .from('offers')
-        .select('type')
+      const { data: existingOfferRaw, error: fetchError } = await tenantDb(tenantId)
+        .select('offers', 'type')
         .eq('id', id)
         .single();
+      const existingOffer = existingOfferRaw as unknown as Pick<OfferRow, 'type'> | null;
 
       if (fetchError || !existingOffer) {
         return { success: false, error: 'Offer not found' };
@@ -217,9 +223,8 @@ export async function toggleOffer(id: string, active: boolean) {
 
       toggledOfferType = existingOffer.type;
 
-      const { data: overlappingOffers } = await supabaseAdmin
-        .from('offers')
-        .select('id')
+      const { data: overlappingOffers } = await tenantDb(tenantId)
+        .select('offers', 'id')
         .eq('active', true)
         .eq('type', existingOffer.type)
         .neq('id', id);
@@ -229,9 +234,8 @@ export async function toggleOffer(id: string, active: boolean) {
       }
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('offers')
-      .update({ active, updated_at: new Date().toISOString() })
+    const { data, error } = await tenantDb(tenantId)
+      .update('offers', { active, updated_at: new Date().toISOString() })
       .eq('id', id)
       .select()
       .single();
@@ -261,9 +265,9 @@ export async function deleteOffer(id: string) {
       return { success: false, error: 'Invalid offer ID' };
     }
 
-    const { error } = await supabaseAdmin
-      .from('offers')
-      .delete()
+    const tenantId = await requireTenantId();
+    const { error } = await tenantDb(tenantId)
+      .delete('offers')
       .eq('id', id);
 
     if (error) {

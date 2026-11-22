@@ -235,6 +235,7 @@ export type Database = {
           tracking_url: string | null
           trip_dead_miles: number | null
           trip_distance_km: number | null
+          restaurant_id: string
         }
         Insert: {
           completed_at?: string | null
@@ -250,6 +251,7 @@ export type Database = {
           tracking_url?: string | null
           trip_dead_miles?: number | null
           trip_distance_km?: number | null
+          restaurant_id?: string
         }
         Update: {
           completed_at?: string | null
@@ -265,6 +267,7 @@ export type Database = {
           tracking_url?: string | null
           trip_dead_miles?: number | null
           trip_distance_km?: number | null
+          restaurant_id?: string
         }
         Relationships: []
       }
@@ -328,6 +331,7 @@ export type Database = {
           phone: string
           total_orders: number | null
           updated_at: string | null
+          restaurant_id: string
         }
         Insert: {
           address?: string | null
@@ -337,6 +341,7 @@ export type Database = {
           phone: string
           total_orders?: number | null
           updated_at?: string | null
+          restaurant_id?: string
         }
         Update: {
           address?: string | null
@@ -346,6 +351,7 @@ export type Database = {
           phone?: string
           total_orders?: number | null
           updated_at?: string | null
+          restaurant_id?: string
         }
         Relationships: []
       }
@@ -358,6 +364,7 @@ export type Database = {
           picked_at: string | null
           rider_id: string | null
           status: string
+          restaurant_id: string
         }
         Insert: {
           assigned_at?: string
@@ -367,6 +374,7 @@ export type Database = {
           picked_at?: string | null
           rider_id?: string | null
           status?: string
+          restaurant_id?: string
         }
         Update: {
           assigned_at?: string
@@ -376,6 +384,7 @@ export type Database = {
           picked_at?: string | null
           rider_id?: string | null
           status?: string
+          restaurant_id?: string
         }
         Relationships: []
       }
@@ -387,6 +396,7 @@ export type Database = {
           menu_item_id: string | null
           order_id: string
           rating: number
+          restaurant_id: string
         }
         Insert: {
           comment?: string | null
@@ -395,6 +405,7 @@ export type Database = {
           menu_item_id?: string | null
           order_id: string
           rating: number
+          restaurant_id?: string
         }
         Update: {
           comment?: string | null
@@ -403,6 +414,7 @@ export type Database = {
           menu_item_id?: string | null
           order_id?: string
           rating?: number
+          restaurant_id?: string
         }
         Relationships: [
           {
@@ -530,6 +542,7 @@ export type Database = {
           order_id: string | null
           price_at_order: number
           quantity: number
+          restaurant_id: string
         }
         Insert: {
           created_at?: string | null
@@ -538,6 +551,7 @@ export type Database = {
           order_id?: string | null
           price_at_order: number
           quantity: number
+          restaurant_id?: string
         }
         Update: {
           created_at?: string | null
@@ -546,6 +560,7 @@ export type Database = {
           order_id?: string | null
           price_at_order?: number
           quantity?: number
+          restaurant_id?: string
         }
         Relationships: [
           {
@@ -613,6 +628,7 @@ export type Database = {
           otp_code: string
           otp_code_enc: string | null
           updated_at: string
+          restaurant_id: string
         }
         Insert: {
           attempts?: number
@@ -623,6 +639,7 @@ export type Database = {
           otp_code: string
           otp_code_enc?: string | null
           updated_at?: string
+          restaurant_id?: string
         }
         Update: {
           attempts?: number
@@ -633,6 +650,7 @@ export type Database = {
           otp_code?: string
           otp_code_enc?: string | null
           updated_at?: string
+          restaurant_id?: string
         }
         Relationships: [
           {
@@ -718,6 +736,7 @@ export type Database = {
           otp_code: string
           otp_code_enc: string | null
           updated_at: string
+          restaurant_id: string
         }
         Insert: {
           attempts?: number
@@ -728,6 +747,7 @@ export type Database = {
           otp_code: string
           otp_code_enc?: string | null
           updated_at?: string
+          restaurant_id?: string
         }
         Update: {
           attempts?: number
@@ -738,6 +758,7 @@ export type Database = {
           otp_code?: string
           otp_code_enc?: string | null
           updated_at?: string
+          restaurant_id?: string
         }
         Relationships: [
           {
@@ -968,6 +989,7 @@ export type Database = {
           razorpay_signature: string | null
           status: string
           updated_at: string
+          restaurant_id: string
         }
         Insert: {
           amount: number
@@ -980,6 +1002,7 @@ export type Database = {
           razorpay_signature?: string | null
           status?: string
           updated_at?: string
+          restaurant_id?: string
         }
         Update: {
           amount?: number
@@ -992,6 +1015,7 @@ export type Database = {
           razorpay_signature?: string | null
           status?: string
           updated_at?: string
+          restaurant_id?: string
         }
         Relationships: []
       }
@@ -1376,6 +1400,49 @@ export type Database = {
           username?: string
         }
         Relationships: []
+      }
+      rider_offer_rejections: {
+        Row: {
+          order_id: string
+          rejected_at: string
+          restaurant_id: string
+          rider_id: string
+        }
+        Insert: {
+          order_id: string
+          rejected_at?: string
+          restaurant_id?: string
+          rider_id: string
+        }
+        Update: {
+          order_id?: string
+          rejected_at?: string
+          restaurant_id?: string
+          rider_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "rider_offer_rejections_order_fk"
+            columns: ["restaurant_id", "order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["restaurant_id", "id"]
+          },
+          {
+            foreignKeyName: "rider_offer_rejections_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "rider_offer_rejections_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       rider_settlements: {
         Row: {

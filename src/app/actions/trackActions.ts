@@ -1,6 +1,8 @@
 "use server";
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
+import { requireTenantId } from '@/lib/tenant';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
 import type { OrderRecord, OrderSummary, OrderRow } from '@/types/orders';
 import { toOrderRecord, toOrderSummary } from '@/types/orders';
@@ -16,6 +18,16 @@ import { cookies, headers } from 'next/headers';
 // per-order reader keeps its own distinct bucket.
 const UNIFIED_READ_LIMIT = 40;
 const LEGACY_READ_LIMIT = 20;
+
+/** Tenant identity comes only from the request path (proxy-stamped header). */
+async function tenantIdOrNull(): Promise<string | null> {
+  try {
+    return await requireTenantId();
+  } catch (err) {
+    logger.error('[trackActions] tenant resolution failed:', err);
+    return null;
+  }
+}
 
 async function clientKey(): Promise<string> {
   try {
@@ -146,13 +158,18 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
     return { success: false, error: 'Order not found' };
   }
 
-  const limitResult = rateLimit(`cancel_preview_${await clientKey()}_${orderId}`, LEGACY_READ_LIMIT);
+  const tenantId = await tenantIdOrNull();
+  if (!tenantId) return { success: false, error: 'Order not found' };
+
+  const limitResult = rateLimit(
+    `cancel_preview_${await clientKey()}_${orderId}:t:${tenantId}`,
+    LEGACY_READ_LIMIT
+  );
   if (!limitResult.allowed) return { success: false, error: 'Too many requests' };
 
   try {
-    const { data: orderRow, error } = await supabaseAdmin
-      .from('orders')
-      .select('id, items, total_amount, payment_method, payment_status, order_status, rider_id, created_at, delivery_fee, discount_amount, restaurant_id, tax_amount, tax_rate')
+    const { data: orderRow, error } = await tenantDb(tenantId)
+      .select('orders', 'id, items, total_amount, payment_method, payment_status, order_status, rider_id, created_at, delivery_fee, discount_amount, restaurant_id, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
     if (error || !orderRow) return { success: false, error: 'Order not found' };
@@ -183,9 +200,11 @@ export async function getOrdersByPhone(phone: string): Promise<OrderSummary[]> {
     return [];
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select(`
+  const tenantId = await tenantIdOrNull();
+  if (!tenantId) return [];
+
+  const { data, error } = await tenantDb(tenantId)
+    .select('orders', `
       id,
       friendly_id,
       order_status,
@@ -221,10 +240,12 @@ export async function getRecentOrdersForSession(): Promise<OrderSummary[]> {
   if (!auth.success || !auth.session) return [];
   if (auth.session.orderIds.length === 0) return [];
 
+  const tenantId = await tenantIdOrNull();
+  if (!tenantId) return [];
+
   try {
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .select('id, friendly_id, order_status, total_amount, created_at, items')
+    const { data, error } = await tenantDb(tenantId)
+      .select('orders', 'id, friendly_id, order_status, total_amount, created_at, items')
       .in('id', auth.session.orderIds)
       .order('created_at', { ascending: false })
       .limit(10);
@@ -256,17 +277,21 @@ export async function recoverOrdersByPhone(
     return { success: false, error: 'Invalid phone' };
   }
 
+  const tenantId = await tenantIdOrNull();
+  if (!tenantId) {
+    return { success: false, error: 'Failed to load orders' };
+  }
+
   const ip = await clientKey();
   const ipLimit = rateLimit(`track_recover_ip_${ip}`, 5);
-  const phoneLimit = rateLimit(`track_recover_phone_${phone}`, 3);
+  const phoneLimit = rateLimit(`track_recover_phone_${phone}:t:${tenantId}`, 3);
   if (!ipLimit.allowed || !phoneLimit.allowed) {
     return { success: false, error: 'Too many attempts. Try again in a minute.' };
   }
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .select('id, friendly_id, order_status, total_amount, created_at, items')
+    const { data, error } = await tenantDb(tenantId)
+      .select('orders', 'id, friendly_id, order_status, total_amount, created_at, items')
       .eq('customer_phone', phone)
       .order('created_at', { ascending: false })
       .limit(5);
@@ -334,14 +359,18 @@ export async function getOrderById(id: string): Promise<OrderLookupResult> {
     return { success: false, reason: 'not_found' };
   }
 
-  const limitResult = rateLimit(`order_read_${await clientKey()}_${id}`, LEGACY_READ_LIMIT);
+  const tenantId = await tenantIdOrNull();
+  if (!tenantId) {
+    return { success: false, reason: 'not_found' };
+  }
+
+  const limitResult = rateLimit(`order_read_${await clientKey()}_${id}:t:${tenantId}`, LEGACY_READ_LIMIT);
   if (!limitResult.allowed) {
     return { success: false, reason: 'server_error' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, tax_amount, tax_rate')
+  const { data, error } = await tenantDb(tenantId)
+    .select('orders', 'id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, tax_amount, tax_rate')
     .eq('id', id)
     .single();
 
@@ -388,14 +417,19 @@ export async function getRiderLocationForOrder(
     return null;
   }
 
-  const limitResult = rateLimit(`rider_location_read_${orderId}`, LEGACY_READ_LIMIT);
+  const tenantId = await tenantIdOrNull();
+  if (!tenantId) return null;
+
+  const limitResult = rateLimit(
+    `rider_location_read_${orderId}:t:${tenantId}`,
+    LEGACY_READ_LIMIT
+  );
   if (!limitResult.allowed) {
     return { success: false, error: 'Too many requests' };
   }
 
-  const { data: order } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, customer_phone')
+  const { data: order } = await tenantDb(tenantId)
+    .select('orders', 'rider_id, customer_phone')
     .eq('id', orderId)
     .single();
 
@@ -451,17 +485,21 @@ export async function getOrderTrackingData(
     return { success: false, reason: 'not_found' };
   }
 
+  const tenantId = await tenantIdOrNull();
+  if (!tenantId) {
+    return { success: false, reason: 'not_found' };
+  }
+
   const limitResult = rateLimit(
-    `order_tracking_read_${await clientKey()}_${orderId}`,
+    `order_tracking_read_${await clientKey()}_${orderId}:t:${tenantId}`,
     UNIFIED_READ_LIMIT
   );
   if (!limitResult.allowed) {
     return { success: false, reason: 'rate_limited' };
   }
 
-  const { data: orderRow, error: orderErr } = await supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate')
+  const { data: orderRow, error: orderErr } = await tenantDb(tenantId)
+    .select('orders', 'id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate')
     .eq('id', orderId)
     .single();
 

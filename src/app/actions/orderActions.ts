@@ -32,10 +32,11 @@ import { toPaise, fromPaise, computeBillMath } from '@/lib/billMath';
 import { getLicenseState } from '@/lib/license';
 import { computeOrderCancellation, resolveCancelStage } from '@/lib/cancellation';
 import {
-  getDeploymentTenantId,
   resolveRazorpayCredentials,
   PaymentTenantError,
 } from '@/lib/razorpayCredentials';
+import { requireTenantId, TenantResolutionError } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
@@ -146,37 +147,43 @@ type ComputedOrderPricing =
       taxEnabled: boolean;
     };
 
+type TenantContext = { ok: true; tenantId: string } | { ok: false; error: string };
+
+/** Tenant identity comes only from the request path (proxy-stamped header). */
+async function resolveTenantContext(): Promise<TenantContext> {
+  try {
+    return { ok: true, tenantId: await requireTenantId() };
+  } catch (err) {
+    logger.error('[orderActions] tenant resolution failed:', err);
+    return {
+      ok: false,
+      error: err instanceof TenantResolutionError ? err.message : 'Restaurant unavailable',
+    };
+  }
+}
+
 async function computeOrderPricing(
   input: OrderInput,
-  restaurantId?: string | null
+  tenantId: string
 ): Promise<ComputedOrderPricing> {
-  let resolvedRestaurantId = restaurantId;
-  if (resolvedRestaurantId === undefined) {
-    try {
-      resolvedRestaurantId = await getDeploymentTenantId();
-    } catch {
-      resolvedRestaurantId = null;
-    }
-  }
+  const scoped = tenantDb(tenantId);
 
   // Fetch actual menu item prices from DB to prevent client-side price tampering
   const menuItemIds = input.items.map(item => item.id);
 
-  const profilePromise = resolvedRestaurantId
-    ? supabaseAdmin
-        .from('restaurant_profile')
-        .select('tax_enabled, gst_rate')
-        .eq('restaurant_id', resolvedRestaurantId)
-        .maybeSingle()
-    : Promise.resolve({ data: null, error: null });
+  const profilePromise = supabaseAdmin
+    .from('restaurant_profile')
+    .select('tax_enabled, gst_rate')
+    .eq('restaurant_id', tenantId)
+    .maybeSingle();
 
   // One round trip instead of five: these reads are independent (validation
   // order below is unchanged) so they are fetched concurrently.
   const [menuRes, offersRes, settingsRes, appSettingsRes, profileRes] = await Promise.all([
-    supabaseAdmin.from('menu_items').select('id, price, name').eq('is_available', true).in('id', menuItemIds),
-    supabaseAdmin.from('offers').select('*').eq('active', true),
-    supabaseAdmin.from('restaurant_settings').select('min_order_amount, open_time, close_time').eq('id', 1).single(),
-    supabaseAdmin.from('app_settings').select('delivery_enabled, max_delivery_radius, delivery_fee_upto_2_km, delivery_fee_upto_3_km, delivery_fee_upto_5_km, delivery_fee_after_5_base, delivery_fee_after_5_per_km').eq('id', 'global').single(),
+    scoped.select('menu_items', 'id, price, name').eq('is_available', true).in('id', menuItemIds),
+    scoped.select('offers', '*').eq('active', true),
+    scoped.select('restaurant_settings_v2', 'delivery_enabled, max_delivery_radius, min_order_amount, open_time, close_time').maybeSingle(),
+    supabaseAdmin.from('app_settings').select('delivery_fee_upto_2_km, delivery_fee_upto_3_km, delivery_fee_upto_5_km, delivery_fee_after_5_base, delivery_fee_after_5_per_km').eq('id', 'global').single(),
     profilePromise,
   ]);
 
@@ -241,25 +248,32 @@ async function computeOrderPricing(
 
   // Check restaurant settings before creating order (operating hours, min order amount).
   // Spec D1: the on/off gate is delivery_enabled below (single source of truth).
-  const { data: settings } = settingsRes;
+  // Tenants provisioned before M6 have no settings row yet; use the schema
+  // defaults rather than silently skipping serviceability checks.
+  const settings = settingsRes.data ?? {
+    delivery_enabled: true,
+    max_delivery_radius: 7,
+    min_order_amount: 0,
+    open_time: null,
+    close_time: null,
+  };
 
-  if (settings) {
-    if (!isWithinOperatingHours(settings.open_time, settings.close_time)) {
-      return { ok: false, error: 'Restaurant is currently closed. Please check operating hours.' };
-    }
-
-    const minOrder = Number(settings.min_order_amount ?? 0);
-    if (minOrder > 0 && serverTotal < minOrder) {
-      return { ok: false, error: `Minimum order amount is ₹${minOrder}` };
-    }
+  if (!isWithinOperatingHours(settings.open_time, settings.close_time)) {
+    return { ok: false, error: 'Restaurant is currently closed. Please check operating hours.' };
   }
 
-  // Check app-level serviceability settings (delivery toggle + radius)
+  const minOrder = Number(settings.min_order_amount ?? 0);
+  if (minOrder > 0 && serverTotal < minOrder) {
+    return { ok: false, error: `Minimum order amount is ₹${minOrder}` };
+  }
+
+  // Check per-tenant serviceability settings (delivery toggle + radius).
+  // app_settings only supplies the platform delivery-fee slabs.
   const { data: appSettings } = appSettingsRes;
   const feeConfig = appSettings ? deliveryFeeConfigFromRow(appSettings) : undefined;
 
-  if (appSettings && appSettings.delivery_enabled === false) {
-    logger.warn('[createOrder] FAILURE: Delivery is disabled in app_settings');
+  if (settings.delivery_enabled === false) {
+    logger.warn('[createOrder] FAILURE: Delivery is disabled in restaurant_settings_v2');
     return { ok: false, error: 'Delivery is currently disabled. Please check back later.' };
   }
 
@@ -312,8 +326,8 @@ async function computeOrderPricing(
   let deliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
 
   // Enforce max delivery radius
-  if (appSettings?.max_delivery_radius && distanceKm > appSettings.max_delivery_radius) {
-    logger.warn(`[createOrder] FAILURE: Distance ${distanceKm}km exceeds max radius ${appSettings.max_delivery_radius}km`);
+  if (distanceKm > settings.max_delivery_radius) {
+    logger.warn(`[createOrder] FAILURE: Distance ${distanceKm}km exceeds max radius ${settings.max_delivery_radius}km`);
     return { ok: false, error: 'Delivery address is outside our service area.' };
   }
 
@@ -396,15 +410,11 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
     return { success: false, error: 'Too many price checks from this network. Please try again in 1 minute.' };
   }
 
-  let restaurantId: string | null = null;
-  try {
-    restaurantId = await getDeploymentTenantId();
-  } catch {
-    restaurantId = null;
-  }
+  const tenant = await resolveTenantContext();
+  if (!tenant.ok) return { success: false, error: tenant.error };
 
   try {
-    const pricing = await computeOrderPricing(input, restaurantId);
+    const pricing = await computeOrderPricing(input, tenant.tenantId);
     if (!pricing.ok) return { success: false, error: pricing.error };
     return {
       success: true,
@@ -429,19 +439,11 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
  * Saves the order in Supabase BEFORE any payment is initialized.
  */
 export async function createOrder(input: OrderInput) {
-  let restaurantId: string | null = null;
-  try {
-    restaurantId = await getDeploymentTenantId();
-  } catch (err) {
-    logger.error('[createOrder] deployment tenant resolution failed:', err);
-    return {
-      success: false,
-      error:
-        err instanceof PaymentTenantError
-          ? err.message
-          : 'Payment tenant not configured',
-    };
+  const tenant = await resolveTenantContext();
+  if (!tenant.ok) {
+    return { success: false, error: tenant.error };
   }
+  const { tenantId } = tenant;
 
   logger.log(`[createOrder] ENTRY: Starting order, total: ${input.total_amount}`);
   try {
@@ -452,9 +454,8 @@ export async function createOrder(input: OrderInput) {
 
     // T-006: Server-side idempotency replay check
     if (input.idempotency_key && typeof input.idempotency_key === 'string' && input.idempotency_key.trim() !== '') {
-      const { data: existingOrder } = await supabaseAdmin
-        .from('orders')
-        .select('id, customer_name, total_amount')
+      const { data: existingOrder } = await tenantDb(tenantId)
+        .select('orders', 'id, customer_name, total_amount')
         .eq('idempotency_key', input.idempotency_key.trim())
         .maybeSingle();
 
@@ -506,7 +507,7 @@ export async function createOrder(input: OrderInput) {
       return { success: false, error: 'Too many order attempts. Please try again in 1 minute.' };
     }
 
-    const pricing = await computeOrderPricing(input);
+    const pricing = await computeOrderPricing(input, tenantId);
     if (!pricing.ok) {
       return { success: false, error: pricing.error };
     }
@@ -556,7 +557,7 @@ export async function createOrder(input: OrderInput) {
       delivery_fee: pricing.deliveryFee,
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
-      restaurant_id: restaurantId,
+      restaurant_id: tenantId,
     };
 
     const orderItemsData = normalized.map(item => ({
@@ -566,8 +567,7 @@ export async function createOrder(input: OrderInput) {
     }));
 
     logger.log('[createOrder] DB: Attempting atomic transaction insert via RPC...');
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: orderId, error: rpcError } = await supabaseAdmin.rpc('create_order_with_items' as any, {
+    const { data: orderId, error: rpcError } = await tenantDb(tenantId).rpc('create_order_with_items', {
       p_order: orderData,
       p_items: orderItemsData
     });
@@ -585,9 +585,8 @@ export async function createOrder(input: OrderInput) {
     // dispatch-time fallback fetch still runs, so never fail the order for it.
     // route_fetched_at intentionally stays NULL — it marks trip-start fetches.
     if (pricing.routePolyline) {
-      const { error: routeError } = await supabaseAdmin
-        .from('orders')
-        .update({ route_polyline: pricing.routePolyline })
+      const { error: routeError } = await tenantDb(tenantId)
+        .update('orders', { route_polyline: pricing.routePolyline })
         .eq('id', orderId);
       if (routeError) {
         logger.warn('[createOrder] route_polyline store failed (non-fatal):', routeError.message);
@@ -649,9 +648,14 @@ export async function generateRazorpayOrder(orderId: string) {
     if (!customerSession.success || !customerSession.session) {
       return { success: false, error: 'Unauthorized' };
     }
-    const { data: order, error: fetchError } = await supabaseAdmin
-      .from('orders')
-      .select()
+    const tenant = await resolveTenantContext();
+    if (!tenant.ok) {
+      logger.warn(`[generateRazorpayOrder] FAILURE: Order ${orderId} not found`);
+      return { success: false, error: 'Order not found' };
+    }
+    const { tenantId } = tenant;
+    const { data: order, error: fetchError } = await tenantDb(tenantId)
+      .select('orders')
       .eq('id', orderId)
       .single();
 
@@ -673,8 +677,6 @@ export async function generateRazorpayOrder(orderId: string) {
     if (!ownsOrder) {
       return { success: false, error: 'Unauthorized' };
     }
-
-    const tenantId: string | null = order.restaurant_id ?? null;
 
     let keyId = '';
     let rzpClient: Awaited<ReturnType<typeof import('@/lib/razorpay')['getRazorpayClient']>>;
@@ -742,18 +744,16 @@ export async function generateRazorpayOrder(orderId: string) {
     // reach this point; only the UPDATE matching WHERE razorpay_order_id IS NULL
     // wins. The loser re-reads and reuses the winner's order id — never
     // overwrites it (which would orphan a Razorpay order that may hold money).
-    const { data: claimed, error: updateError } = await supabaseAdmin
-      .from('orders')
-      .update({ razorpay_order_id: rzpOrder.id })
+    const { data: claimed, error: updateError } = await tenantDb(tenantId)
+      .update('orders', { razorpay_order_id: rzpOrder.id })
       .eq('id', order.id)
       .is('razorpay_order_id', null)
       .select('razorpay_order_id')
       .single();
 
     if (updateError || !claimed) {
-      const { data: fresh } = await supabaseAdmin
-        .from('orders')
-        .select('razorpay_order_id')
+      const { data: fresh } = await tenantDb(tenantId)
+        .select('orders', 'razorpay_order_id')
         .eq('id', order.id)
         .single();
 
@@ -817,21 +817,27 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
       return { success: false, error: 'Unauthorized' };
     }
 
+    logger.log(`[verifyPaymentSignature] Starting verification for payment_id: ${razorpay_payment_id}, order_id: ${razorpay_order_id}`);
+
+    const tenant = await resolveTenantContext();
+    if (!tenant.ok) {
+      logger.error(`[verifyPaymentSignature] FAILURE: Tenant not resolved for RP order: ${razorpay_order_id}`);
+      return { success: false, error: 'Order trace failed' };
+    }
+    const { tenantId } = tenant;
+
     const limit = rateLimit(
-      `verify_payment_${customerSession.session.phone || customerSession.session.orderIds[0] || 'guest'}`,
+      `verify_payment:t:${tenantId}:${customerSession.session.phone || customerSession.session.orderIds[0] || 'guest'}`,
       10
     );
     if (!limit.allowed) {
       return { success: false, error: 'Too many payment verification attempts. Please try again later.' };
     }
 
-    logger.log(`[verifyPaymentSignature] Starting verification for payment_id: ${razorpay_payment_id}, order_id: ${razorpay_order_id}`);
-
     logger.log(`[verifyPaymentSignature] Looking up order in DB by razorpay_order_id: ${razorpay_order_id}`);
 
-    const { data: order, error: fetchError } = await supabaseAdmin
-      .from('orders')
-      .select('id, payment_status, order_status, cancelled_by, total_amount, restaurant_id, customer_phone, razorpay_payment_id')
+    const { data: order, error: fetchError } = await tenantDb(tenantId)
+      .select('orders', 'id, payment_status, order_status, cancelled_by, total_amount, restaurant_id, customer_phone, razorpay_payment_id')
       .eq('razorpay_order_id', razorpay_order_id)
       .single();
 
@@ -902,9 +908,8 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
     if (order.order_status === 'cancelled' && order.cancelled_by === 'auto') {
       logger.warn(`[verifyPaymentSignature] Order ${order.id} was auto-cancelled before payment landed — reviving.`);
 
-      const { data: revived, error: reviveError } = await supabaseAdmin
-        .from('orders')
-        .update({
+      const { data: revived, error: reviveError } = await tenantDb(tenantId)
+        .update('orders', {
           payment_status: 'paid',
           order_status: 'confirmed',
           razorpay_payment_id,
@@ -926,9 +931,8 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
         return { success: true, message: 'Revived after auto-cancel' };
       }
 
-      const { error: refundError } = await supabaseAdmin
-        .from('orders')
-        .update({ payment_status: 'requires_refund', razorpay_payment_id })
+      const { error: refundError } = await tenantDb(tenantId)
+        .update('orders', { payment_status: 'requires_refund', razorpay_payment_id })
         .eq('id', order.id)
         .eq('order_status', 'cancelled')
         .in('payment_status', ['failed', 'pending']);
@@ -947,9 +951,8 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
       (order.payment_status === 'requires_refund' || order.payment_status === 'refund_processing') &&
       !order.razorpay_payment_id
     ) {
-      const { error: paymentIdError, count: paymentIdCount } = await supabaseAdmin
-        .from('orders')
-        .update({ razorpay_payment_id }, { count: 'exact' })
+      const { error: paymentIdError, count: paymentIdCount } = await tenantDb(tenantId)
+        .update('orders', { razorpay_payment_id })
         .eq('id', order.id)
         // Cover the concurrent requires_refund -> refund_processing claim too.
         .in('payment_status', ['requires_refund', 'refund_processing'])
@@ -969,9 +972,8 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
     logger.log(`[verifyPaymentSignature] Updating DB to mark order ${order.id} as paid...`);
 
     // Mark as paid — DB as Source of Truth
-    const { data: updatedOrder, error: updateError } = await supabaseAdmin
-      .from('orders')
-      .update({
+    const { data: updatedOrder, error: updateError } = await tenantDb(tenantId)
+      .update('orders', {
         payment_status: 'paid',
         order_status: 'confirmed',
         razorpay_payment_id,
@@ -986,9 +988,8 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
       // 0 rows matched: either a concurrent verify already paid it, or the
       // auto-cancel cron flipped the row to cancelled in between. Re-read to
       // tell the difference — money was captured, so never drop it silently.
-      const { data: fresh } = await supabaseAdmin
-        .from('orders')
-        .select('id, payment_status, order_status, cancelled_by, razorpay_payment_id')
+      const { data: fresh } = await tenantDb(tenantId)
+        .select('orders', 'id, payment_status, order_status, cancelled_by, razorpay_payment_id')
         .eq('id', order.id)
         .single();
 
@@ -998,9 +999,8 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
         (fresh.payment_status === 'pending' || fresh.payment_status === 'failed')
       ) {
         logger.warn(`[verifyPaymentSignature] Cron won the race for order ${order.id} — flagging requires_refund.`);
-        const { error: raceRefundError } = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'requires_refund', razorpay_payment_id })
+        const { error: raceRefundError } = await tenantDb(tenantId)
+          .update('orders', { payment_status: 'requires_refund', razorpay_payment_id })
           .eq('id', order.id)
           .eq('order_status', 'cancelled')
           .in('payment_status', ['pending', 'failed']);
@@ -1018,9 +1018,8 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
         !fresh.razorpay_payment_id
       ) {
         logger.warn(`[verifyPaymentSignature] Cancellation won the race for order ${order.id} — persisting payment id.`);
-        const { error: paymentIdError } = await supabaseAdmin
-          .from('orders')
-          .update({ razorpay_payment_id })
+        const { error: paymentIdError } = await tenantDb(tenantId)
+          .update('orders', { razorpay_payment_id })
           .eq('id', order.id)
           // The cron may claim requires_refund -> refund_processing between the
           // re-read and this write; match either actionable flag.
@@ -1068,9 +1067,15 @@ export async function cancelOrder(orderId: string, reason?: string) {
       return { success: false, error: 'Not authorized to cancel this order' };
     }
 
-    const { data: order, error: fetchError } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
+    const tenant = await resolveTenantContext();
+    if (!tenant.ok) {
+      logger.warn(`[cancelOrder] FAILURE: Order ${orderId} not found`);
+      return { success: false, error: 'Order not found' };
+    }
+    const { tenantId } = tenant;
+
+    const { data: order, error: fetchError } = await tenantDb(tenantId)
+      .select('orders', 'id, order_status, customer_phone, payment_status, payment_method, created_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
 
@@ -1144,7 +1149,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
         const { data: profile } = await supabaseAdmin
           .from('restaurant_profile')
           .select('tax_enabled, gst_rate')
-          .eq('restaurant_id', order.restaurant_id ?? '')
+          .eq('restaurant_id', tenantId)
           .maybeSingle();
         taxEnabled = Boolean((profile as { tax_enabled?: boolean | null } | null)?.tax_enabled);
         gstRate = Number((profile as { gst_rate?: number | null } | null)?.gst_rate ?? 0);
@@ -1199,9 +1204,8 @@ export async function cancelOrder(orderId: string, reason?: string) {
     // rider_id changed, 0 rows match and we return a concurrency error so the
     // customer retries with the correct stage-2 amount. PostgREST's `is.`
     // filter only accepts null/true/false, so a set rider_id must use `eq`.
-    let guarded = supabaseAdmin
-      .from('orders')
-      .update(updatePayload)
+    let guarded = tenantDb(tenantId)
+      .update('orders', updatePayload as Database['public']['Tables']['orders']['Update'])
       .eq('id', orderId)
       .eq('order_status', order.order_status);
     guarded =
@@ -1225,9 +1229,8 @@ export async function cancelOrder(orderId: string, reason?: string) {
     // it only when a refund is actually owed (BUG-4).
     let flagFailed = false;
     if (refundAmount > 0 && updatedOrder.payment_status === 'paid') {
-      const { error: flagError } = await supabaseAdmin
-        .from('orders')
-        .update({ payment_status: 'requires_refund' })
+      const { error: flagError } = await tenantDb(tenantId)
+        .update('orders', { payment_status: 'requires_refund' })
         .eq('id', orderId)
         .eq('payment_status', 'paid');
       if (flagError) {
@@ -1248,13 +1251,12 @@ export async function cancelOrder(orderId: string, reason?: string) {
       } catch {
         returnLegEarning = 0;
       }
-      const { error: returnError } = await supabaseAdmin.from('order_returns').insert({
+      const { error: returnError } = await tenantDb(tenantId).insert('order_returns', {
         order_id: orderId,
         rider_id: order.rider_id,
         batch_id: order.batch_id ?? null,
         status: 'pending',
         return_leg_earning: returnLegEarning,
-        restaurant_id: order.restaurant_id ?? null,
       });
       if (returnError && returnError.code !== '23505') {
         // F7: flag the failure so refundWarning can surface it to the caller.
@@ -1263,7 +1265,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
         logger.error('[cancelOrder] Return record creation failed during stage-3 cancellation:', returnError);
         returnLegFailed = true;
       } else {
-        const otpRes = await ensureReturnOtp(orderId);
+        const otpRes = await ensureReturnOtp(tenantId, orderId);
         if (!otpRes.success) logger.warn('[stage3] return OTP not issued:', otpRes.error);
       }
     }
@@ -1287,7 +1289,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
       (updatedOrder.payment_status === 'pending' && !!updatedOrder.razorpay_payment_id);
     if (order.payment_method !== 'cod' && moneyCaptured && refundAmount > 0) {
       try {
-        const refundRes = await executeRefund(orderId, refundAmount);
+        const refundRes = await executeRefund(tenantId, orderId, refundAmount);
         if (!refundRes.success) {
           logger.error(`[cancelOrder] Immediate refund failed for order ${orderId}:`, refundRes.error);
           warnings.push(
@@ -1347,9 +1349,15 @@ export async function sendHelpMessage(orderId: string, message: string) {
       return { success: false, error: 'Not authorized to send help for this order' };
     }
 
-    const { data: order, error: fetchError } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status, customer_phone')
+    const tenant = await resolveTenantContext();
+    if (!tenant.ok) {
+      logger.warn(`[sendHelpMessage] FAILURE: Order ${orderId} not found`);
+      return { success: false, error: 'Order not found' };
+    }
+    const { tenantId } = tenant;
+
+    const { data: order, error: fetchError } = await tenantDb(tenantId)
+      .select('orders', 'id, order_status, customer_phone')
       .eq('id', orderId)
       .single();
 
@@ -1368,9 +1376,8 @@ export async function sendHelpMessage(orderId: string, message: string) {
     }
 
     logger.log(`[sendHelpMessage] Updating DB: Saving customer help message for order ${orderId}.`);
-    const { data: updatedOrder, error: updateError } = await supabaseAdmin
-      .from('orders')
-      .update({
+    const { data: updatedOrder, error: updateError } = await tenantDb(tenantId)
+      .update('orders', {
         customer_help_message: message.trim()
       })
       .eq('id', orderId)
@@ -1411,9 +1418,15 @@ export async function updateRefundStatus(orderId: string, status: 'pending' | 'r
   }
 
   try {
-    const { data: order, error: fetchError } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status, payment_status, payment_method, razorpay_payment_id')
+    const tenant = await resolveTenantContext();
+    if (!tenant.ok) {
+      logger.warn(`[updateRefundStatus] FAILURE: Order ${orderId} not found`);
+      return { success: false, error: 'Order not found' };
+    }
+    const { tenantId } = tenant;
+
+    const { data: order, error: fetchError } = await tenantDb(tenantId)
+      .select('orders', 'id, order_status, payment_status, payment_method, razorpay_payment_id')
       .eq('id', orderId)
       .single();
 
@@ -1453,22 +1466,14 @@ export async function updateRefundStatus(orderId: string, status: 'pending' | 'r
     }
 
     logger.log(`[updateRefundStatus] Updating DB: Setting refund_status to ${status} for order ${orderId}.`);
-    const { data: updatedOrder, error: updateError, count: updatedCount } = await supabaseAdmin
-      .from('orders')
-      .update(
-        { refund_status: status, ...paymentStatusPatch },
-        { count: 'exact' }
-      )
+    const { data: updatedOrder, error: updateError } = await tenantDb(tenantId)
+      .update('orders', { refund_status: status, ...paymentStatusPatch })
       .eq('id', orderId)
       .eq('order_status', 'cancelled')
       .select()
       .single();
 
-    if ((updateError || !updatedOrder) && (updatedCount ?? 0) === 0) {
-      logger.error(`[updateRefundStatus] FAILURE: DB update failed for order ${orderId}:`, updateError);
-      return { success: false, error: updateError?.message || 'Failed to update refund status' };
-    }
-    if (!updatedOrder) {
+    if (updateError || !updatedOrder) {
       logger.error(`[updateRefundStatus] FAILURE: DB update failed for order ${orderId}:`, updateError);
       return { success: false, error: updateError?.message || 'Failed to update refund status' };
     }

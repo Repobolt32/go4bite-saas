@@ -1,5 +1,5 @@
 import { revalidatePath } from 'next/cache';
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { isValidUUID } from '@/lib/validation';
 import { resolveRefundAmountPaise } from '@/lib/refundAmount';
@@ -31,16 +31,20 @@ export type RefundExecutionResult =
  * 3. Full captured residual (legacy rows).
  * Every path is clamped to `payment.amount - payment.amount_refunded`.
  */
-export async function executeRefund(orderId: string, amountOverride?: number): Promise<RefundExecutionResult> {
+export async function executeRefund(
+  tenantId: string,
+  orderId: string,
+  amountOverride?: number
+): Promise<RefundExecutionResult> {
   if (!isValidUUID(orderId)) {
     return { success: false, error: 'Invalid order ID' };
   }
+  const scoped = tenantDb(tenantId);
 
   const orderSelectCols =
     'id, payment_status, razorpay_payment_id, restaurant_id, cancellation_refund_amount, refunded_amount' as string;
-  const { data: orderRaw, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select(orderSelectCols)
+  const { data: orderRaw, error: fetchError } = await scoped
+    .select('orders', orderSelectCols)
     .eq('id', orderId)
     .single();
   const order = orderRaw as unknown as OrdersRowPatch | null;
@@ -53,11 +57,10 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
     return { success: false, error: 'No Razorpay payment ID found' };
   }
 
-  const razorpay = await loadRazorpayClient(order.restaurant_id ?? null);
+  const razorpay = await loadRazorpayClient(tenantId);
   if (!razorpay) {
-    const { error: flagError } = await supabaseAdmin
-      .from('orders')
-      .update({ payment_status: 'requires_refund' })
+    const { error: flagError } = await scoped
+      .update('orders', { payment_status: 'requires_refund' })
       .eq('id', orderId)
       .eq('payment_status', 'paid');
 
@@ -96,16 +99,12 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
     if (alreadyRefundedPaise > 0) {
       // The provider already refunded the entitlement (or the whole payment).
       // Reconcile the DB instead of leaving a manual mark stuck.
-      const { error: reconcileError } = await supabaseAdmin
-        .from('orders')
-        .update(
-          {
-            payment_status: 'refunded',
-            refund_status: 'refunded',
-            refunded_amount: alreadyRefundedPaise / 100,
-          } as unknown as Record<string, unknown>,
-          { count: 'exact' },
-        )
+      const { error: reconcileError } = await scoped
+        .update('orders', {
+          payment_status: 'refunded',
+          refund_status: 'refunded',
+          refunded_amount: alreadyRefundedPaise / 100,
+        } as unknown as OrdersRowPatch)
         .eq('id', orderId);
 
       if (!reconcileError) {
@@ -121,9 +120,8 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
 
   // Atomic lock: claim the refund by moving to refund_processing before the
   // provider call. Concurrent callers get exactly one winner.
-  const { data: claimed, error: claimError } = await supabaseAdmin
-    .from('orders')
-    .update({ payment_status: 'refund_processing' })
+  const { data: claimed, error: claimError } = await scoped
+    .update('orders', { payment_status: 'refund_processing' })
     .eq('id', orderId)
     .in('payment_status', ['paid', 'requires_refund'])
     .select()
@@ -142,13 +140,12 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
       receipt: `refund_${order.id.slice(0, 20)}`,
     });
 
-    const { error: dbUpdateError } = await supabaseAdmin
-      .from('orders')
-      .update({
+    const { error: dbUpdateError } = await scoped
+      .update('orders', {
         payment_status: 'refunded',
         refund_status: 'refunded',
         refunded_amount: Number(alreadyRefundedPaise + refundAmount) / 100,
-      } as unknown as Record<string, unknown>)
+      } as unknown as OrdersRowPatch)
       .eq('id', orderId);
 
     if (dbUpdateError) {
@@ -169,16 +166,12 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
       // refund (e.g. 4000 paise) must not make a failed retry look fully paid.
       const newlyRefunded = Math.max(0, amountRefunded - alreadyRefundedPaise);
       if (newlyRefunded >= refundAmount) {
-        const { error: refundError } = await supabaseAdmin
-          .from('orders')
-          .update(
-            {
-              payment_status: 'refunded',
-              refund_status: 'refunded',
-              refunded_amount: amountRefunded / 100,
-            } as unknown as Record<string, unknown>,
-            { count: 'exact' },
-          )
+        const { error: refundError } = await scoped
+          .update('orders', {
+            payment_status: 'refunded',
+            refund_status: 'refunded',
+            refunded_amount: amountRefunded / 100,
+          } as unknown as OrdersRowPatch)
           .eq('id', orderId)
           .in('payment_status', ['refund_processing', 'requires_refund', 'paid']);
         if (!refundError) {
@@ -193,12 +186,11 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
       if (newlyRefunded > 0) {
         // The provider accepted less than requested. Keep the row retryable for
         // the remainder; the next resolve subtracts amount_refunded again.
-        const { error: partialFlagError } = await supabaseAdmin
-          .from('orders')
-          .update(
-            { payment_status: 'requires_refund', refunded_amount: amountRefunded / 100 } as unknown as Record<string, unknown>,
-            { count: 'exact' },
-          )
+        const { error: partialFlagError } = await scoped
+          .update('orders', {
+            payment_status: 'requires_refund',
+            refunded_amount: amountRefunded / 100,
+          } as unknown as OrdersRowPatch)
           .eq('id', orderId)
           .in('payment_status', ['refund_processing', 'requires_refund', 'paid']);
         if (partialFlagError) {
@@ -213,9 +205,8 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
       // proof (BUG-10 corrected): Razorpay rejected the gross amount while the
       // merchant balance was low, then accepted the last paise once the balance
       // recovered. Keep the row retryable; the next sweep resolves again.
-      const { error: flagError } = await supabaseAdmin
-        .from('orders')
-        .update({ payment_status: 'requires_refund' }, { count: 'exact' })
+      const { error: flagError } = await scoped
+        .update('orders', { payment_status: 'requires_refund' })
         .eq('id', orderId)
         .in('payment_status', ['refund_processing']);
       if (flagError) {

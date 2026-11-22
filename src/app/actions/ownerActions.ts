@@ -28,6 +28,7 @@ import { notifyRidersOfOrder } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { Database } from '@/types/database.types';
 import { issuePickupOtpForOrder } from '@/lib/otpIssuer';
+import { requireTenantId, TenantResolutionError } from '@/lib/tenant';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyPickupOtpByOwner as verifyPickupOtpByOwnerCore } from './riderActions.server';
@@ -202,7 +203,7 @@ export async function dispatchOrder(orderId: string) {
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status, rider_id, batch_id, lat, lng, duration_seconds')
+    .select('id, order_status, rider_id, batch_id, lat, lng, duration_seconds, restaurant_id')
     .eq('id', orderId)
     .single();
 
@@ -348,10 +349,13 @@ export async function dispatchOrder(orderId: string) {
   // R-7: rider-assigned manual dispatch must go through the OTP handshake.
   // Issue a pickup OTP per dispatched stop; failure is logged and owner panel
   // shows retry — the rider verifies via existing verifyPickupOtp.
-  for (const id of idsToDispatch) {
-    const otpRes = await issuePickupOtpForOrder(id);
-    if (!otpRes.success) {
-      logger.error('[dispatchOrder] OTP issue failed for', id, otpRes.error);
+  const dispatchTenantId = order.restaurant_id;
+  if (dispatchTenantId) {
+    for (const id of idsToDispatch) {
+      const otpRes = await issuePickupOtpForOrder(dispatchTenantId, id);
+      if (!otpRes.success) {
+        logger.error('[dispatchOrder] OTP issue failed for', id, otpRes.error);
+      }
     }
   }
 
@@ -1377,8 +1381,13 @@ export async function initiateRefund(orderId: string, amountOverride?: number) {
   if (!auth.success) return { success: false, error: auth.error };
 
   try {
-    return await executeRefund(orderId, amountOverride);
+    const tenantId = await requireTenantId();
+    return await executeRefund(tenantId, orderId, amountOverride);
   } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      logger.error('[initiateRefund] tenant resolution failed:', err);
+      return { success: false, error: err.message };
+    }
     logger.error('[initiateRefund] Unexpected error:', err);
     return { success: false, error: 'Internal Server Error' };
   }

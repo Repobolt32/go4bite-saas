@@ -1,6 +1,8 @@
 'use server';
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
+import { requireTenantId } from '@/lib/tenant';
 import { verifyCustomerSession, verifyAdminSession } from '@/lib/auth';
 import { customerSessionAllowsOrder } from '@/lib/customerSession';
 import { revalidatePath } from 'next/cache';
@@ -25,14 +27,26 @@ function sanitizeComment(str: string): string {
   return str.trim().replace(/</g, '＜').replace(/>/g, '＞').replace(/&/g, '＆');
 }
 
+/** Tenant identity comes only from the request path (proxy-stamped header). */
+async function tenantIdOrNull(): Promise<string | null> {
+  try {
+    return await requireTenantId();
+  } catch (err) {
+    logger.error('[ratingActions] tenant resolution failed:', err);
+    return null;
+  }
+}
+
 export async function submitDishRatings(
   orderId: string,
   ratings: DishRatingInput[]
 ): Promise<{ success: boolean; error?: string }> {
   try {
     if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order.' };
+    const tenantId = await tenantIdOrNull();
+    if (!tenantId) return { success: false, error: 'Restaurant unavailable.' };
     const ip = getClientIp(await headers());
-    if (!rateLimit(`dish_rating_submit_${ip}`, 20).allowed) {
+    if (!rateLimit(`dish_rating_submit_${ip}:t:${tenantId}`, 20).allowed) {
       return { success: false, error: 'Too many requests — slow down.' };
     }
     if (!Array.isArray(ratings) || ratings.length === 0) {
@@ -56,9 +70,8 @@ export async function submitDishRatings(
       return { success: false, error: 'Not authorized to rate this order.' };
     }
 
-    const { data: order, error: orderError } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status, customer_phone, items, payment_status, refund_status')
+    const { data: order, error: orderError } = await tenantDb(tenantId)
+      .select('orders', 'id, order_status, customer_phone, items, payment_status, refund_status')
       .eq('id', orderId)
       .single();
 
@@ -104,9 +117,7 @@ export async function submitDishRatings(
       comment: r.comment && r.comment.trim() ? sanitizeComment(r.comment) : null,
     }));
 
-    const { error } = await supabaseAdmin
-      .from('dish_ratings')
-      .upsert(rows, { onConflict: 'order_id,menu_item_id' });
+    const { error } = await tenantDb(tenantId).upsert('dish_ratings', rows, 'order_id,menu_item_id');
 
     if (error) {
       logger.error('[submitDishRatings] upsert failed:', error);
@@ -128,21 +139,23 @@ export async function getOrderRatings(
 ): Promise<{ success: boolean; data?: DishRatingInput[]; error?: string }> {
   try {
     if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order.' };
+    const tenantId = await tenantIdOrNull();
+    if (!tenantId) return { success: false, error: 'Restaurant unavailable.' };
     const ip = getClientIp(await headers());
-    if (!rateLimit(`dish_rating_read_${ip}`, 60).allowed) {
+    if (!rateLimit(`dish_rating_read_${ip}:t:${tenantId}`, 60).allowed) {
       return { success: false, error: 'Too many requests — slow down.' };
     }
     const auth = await verifyCustomerSession();
     if (!auth.success || !auth.session) return { success: false, error: 'Unauthorized' };
 
-    const { data: order } = await supabaseAdmin
-      .from('orders').select('id, customer_phone').eq('id', orderId).single();
+    const { data: order } = await tenantDb(tenantId)
+      .select('orders', 'id, customer_phone').eq('id', orderId).single();
     if (!order || !customerSessionAllowsOrder(auth.session, orderId, order.customer_phone)) {
       return { success: false, error: 'Unauthorized' };
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('dish_ratings').select('menu_item_id, rating, comment').eq('order_id', orderId);
+    const { data, error } = await tenantDb(tenantId)
+      .select('dish_ratings', 'menu_item_id, rating, comment').eq('order_id', orderId);
     if (error) return { success: false, error: error.message };
 
     const mapped: DishRatingInput[] = (data ?? [])
@@ -159,8 +172,10 @@ export async function getDishRatingSummary(): Promise<{
   success: boolean; data?: { threshold: number; ratings: DishRatingsMap }; error?: string;
 }> {
   try {
+    const tenantId = await tenantIdOrNull();
+    if (!tenantId) return { success: false, error: 'Restaurant unavailable.' };
     const ip = getClientIp(await headers());
-    if (!rateLimit(`dish_ratings_${ip}`, 30).allowed) {
+    if (!rateLimit(`dish_ratings_${ip}:t:${tenantId}`, 30).allowed) {
       return { success: false, error: 'Too many requests — slow down.' };
     }
 
@@ -168,11 +183,12 @@ export async function getDishRatingSummary(): Promise<{
       .from('app_settings').select('rating_display_threshold').eq('id', 'global').single();
     const threshold = Number(settings?.rating_display_threshold ?? DEFAULT_RATING_THRESHOLD);
 
+    const scoped = tenantDb(tenantId);
     const pageRows: { menu_item_id: string | null; rating: number }[] = [];
     for (let page = 0; page < MAX_RATING_PAGES; page++) {
       const offset = page * RATINGS_PAGE_SIZE;
-      const { data, error } = await supabaseAdmin
-        .from('dish_ratings').select('menu_item_id, rating')
+      const { data, error } = await scoped
+        .select('dish_ratings', 'menu_item_id, rating')
         .range(offset, offset + RATINGS_PAGE_SIZE - 1);
       if (error) return { success: false, error: error.message };
       const batch = data ?? [];
@@ -208,11 +224,15 @@ export async function getDishRatingBreakdown(): Promise<{
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
+    const tenantId = await tenantIdOrNull();
+    if (!tenantId) return { success: false, error: 'Restaurant unavailable.' };
+
+    const scoped = tenantDb(tenantId);
     const pageRows: { menu_item_id: string | null; rating: number; comment: string | null; created_at: string }[] = [];
     for (let page = 0; page < MAX_RATING_PAGES; page++) {
       const offset = page * RATINGS_PAGE_SIZE;
-      const { data, error } = await supabaseAdmin
-        .from('dish_ratings').select('menu_item_id, rating, comment, created_at')
+      const { data, error } = await scoped
+        .select('dish_ratings', 'menu_item_id, rating, comment, created_at')
         .range(offset, offset + RATINGS_PAGE_SIZE - 1);
       if (error) return { success: false, error: error.message };
       const batch = data ?? [];
@@ -220,7 +240,7 @@ export async function getDishRatingBreakdown(): Promise<{
       if (batch.length < RATINGS_PAGE_SIZE) break;
     }
 
-    const { data: items } = await supabaseAdmin.from('menu_items').select('id, name');
+    const { data: items } = await scoped.select('menu_items', 'id, name');
     const nameMap = new Map((items ?? []).map((i) => [i.id, i.name]));
 
     const groups = new Map<string, { sum: number; count: number; recent: DishRatingRecent[] }>();
