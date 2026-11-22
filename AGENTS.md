@@ -20,10 +20,12 @@ Multi-tenant restaurant SaaS: one codebase, one deployment, one shared Supabase 
 - `docs/archive/` — historical/pre-SaaS docs (not current guidance)
 - `.planning/` — historical reference only (read-only; `active/` is NOT current work)
 
-## Current State (verified 2026-11-20)
+## Current State (verified 2026-11-22)
 
 - P1 implemented: M1-M3 (`20261111000000`-`20261111000002`), `tenant.ts`/`tenantSlug.ts`/`tenantDb.ts`, proxy slug rewrite, tenant-scoped menu read, `toggleCategoryActive`, tenant gate, A-vs-B suite. Commits `5b58072..7f509df`; targeted P1 tests 122/122; `verify:static` passes.
-- Not started: P2 order graph (M4), P3 rider memberships (M5), P4 accounts/auth (M6-M7), P4.5 Petpooja POS (M12), P5 lockdown (M8-M9), P6 finish (M11/branding/E2E cutover).
+- P2 implemented and committed: M4 (`20261122000000_order_graph_tenancy.sql`) puts `restaurant_id NOT NULL` on 11 order-graph tables, with composite FKs, per-tenant idempotency + customer-phone uniques, and `create_order_with_items(p_restaurant_id, ...)`. `orderActions`, `adminActions`, `trackActions`, `ratingActions`, `offerActions`, `refundExecution`, `otpIssuer` and the admin order pages go through `tenantDb`; P2 entries are gone from the gate allowlist. Commits `b087a3f` (code/migration/gates) + `5b2dd36` (tests). A-vs-B: `tenancy/` 22/22 (`order-isolation` 11, `order-actions-isolation` 2, `refund-isolation` 2 + P1). Tier-3: lint 0 errors, typecheck clean, `verify:static` PASS, build exit 0, unit **2817/2818** — the only red is the known `bootstrapReplay` embedded-postgres env defect (missing `libpq.so.5`/`libicuuc.so.60`). Plan: `docs/plans/2026-11-22-multi-tenant-saas-P2-PLAN.md`.
+- Integration sweep (P2): no tenant-caused failures. Residuals are environmental: Google Routes `403 Permission denied` (billing, db_integration, cod/*, full-lifecycle, trial-polish VC-1), live `deliver_order` 4-arg vs app 3-arg (P3 memberships), and missing anon table grants in the DB (`rls/anon`, `rls/rpc-lockdown`).
+- Not started: P3 rider memberships (M5), P4 accounts/auth (M6-M7), P4.5 Petpooja POS (M12), P5 lockdown (M8-M9), P6 finish (M11/branding/E2E cutover).
 - `docs/plans/2026-11-11-petpooja-pos-integration-PLAN.md` is **blocked** until P1-P4; do not start it earlier.
 - P1 plan checkboxes are historical; P1 is proven by commits `5b58072..7f509df`, the 122 targeted P1 tests, and `verify:static`.
 
