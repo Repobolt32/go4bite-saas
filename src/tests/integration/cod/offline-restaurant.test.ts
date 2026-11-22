@@ -13,6 +13,15 @@ vi.mock('@/lib/auth', () => ({
   signCustomerSession: authMocks.signCustomerSession,
 }));
 
+// Tenant identity is proxy-stamped in production; pin it to the deployment
+// tenant so every converted action sees the tenant that owns the fixtures.
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
   cookies: vi.fn().mockResolvedValue({
@@ -33,9 +42,22 @@ describe('COD Integration: Offline Restaurant Rejection', () => {
     authMocks.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: '9999999999' } });
     authMocks.signCustomerSession.mockResolvedValue('mock-token');
 
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the offline fixture');
+    const { data: tenant, error: tenantError } = await supabase
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = tenant.id as string;
+
     const { data: menuItem, error } = await supabase
       .from('menu_items')
       .select('id, name, price')
+      .eq('restaurant_id', tenantRef.id)
       .eq('is_available', true)
       .limit(1)
       .single();
@@ -49,21 +71,32 @@ describe('COD Integration: Offline Restaurant Rejection', () => {
       await supabase.from('order_items').delete().eq('order_id', testOrderId);
       await supabase.from('orders').delete().eq('id', testOrderId);
     }
-    await supabase.from('app_settings').update({ delivery_enabled: true }).eq('id', 'global');
+    await supabase
+      .from('app_settings')
+      .update({ delivery_enabled: true })
+      .eq('id', 'global');
+    await supabase
+      .from('restaurant_settings_v2')
+      .upsert(
+        { restaurant_id: tenantRef.id, delivery_enabled: true },
+        { onConflict: 'restaurant_id' },
+      );
   });
 
   it('should reject COD order when restaurant is offline', async () => {
     const { error: settingsError } = await supabase
-      .from('app_settings')
-      .update({ delivery_enabled: false })
-      .eq('id', 'global');
+      .from('restaurant_settings_v2')
+      .upsert(
+        { restaurant_id: tenantRef.id, delivery_enabled: false },
+        { onConflict: 'restaurant_id' },
+      );
 
     expect(settingsError).toBeNull();
 
     const { data: settings } = await supabase
-      .from('app_settings')
+      .from('restaurant_settings_v2')
       .select('delivery_enabled')
-      .eq('id', 'global')
+      .eq('restaurant_id', tenantRef.id)
       .single();
 
     expect(settings?.delivery_enabled).toBe(false);
@@ -97,9 +130,11 @@ describe('COD Integration: Offline Restaurant Rejection', () => {
 
   it('should allow COD order after restaurant comes back online', async () => {
     const { error: settingsError } = await supabase
-      .from('app_settings')
-      .update({ delivery_enabled: true })
-      .eq('id', 'global');
+      .from('restaurant_settings_v2')
+      .upsert(
+        { restaurant_id: tenantRef.id, delivery_enabled: true },
+        { onConflict: 'restaurant_id' },
+      );
 
     expect(settingsError).toBeNull();
 
@@ -126,7 +161,7 @@ describe('COD Integration: Offline Restaurant Rejection', () => {
     };
 
     const result = await createOrder(input);
-    expect(result.success).toBe(true);
+    expect(result.success, JSON.stringify(result)).toBe(true);
     testOrderId = result.data?.id || null;
     expect(testOrderId).toBeTruthy();
 

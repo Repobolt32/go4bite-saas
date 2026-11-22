@@ -20,6 +20,10 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
+
 import { getRiderLocationForOrder } from '@/app/actions/trackActions';
 
 describe('VC5 — Reader is rate-limited, single tab unaffected (covers P5)', () => {

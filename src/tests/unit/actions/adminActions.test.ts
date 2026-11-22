@@ -25,10 +25,8 @@ const tenantMocks = vi.hoisted(() => {
     }
   }
   return {
-    mockRequireTenant: vi.fn(),
+    mockRequireTenantId: vi.fn(),
     mockTenantDb: vi.fn(),
-    mockTenantUpdate: vi.fn(),
-    mockTenantEq: vi.fn(),
     TenantResolutionError,
   };
 });
@@ -50,10 +48,13 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('@/lib/tenant', () => ({
-  requireTenant: tenantMocks.mockRequireTenant,
+  requireTenantId: tenantMocks.mockRequireTenantId,
   TenantResolutionError: tenantMocks.TenantResolutionError,
 }));
 
+// Real tenantDb just delegates to supabaseAdmin with an extra
+// restaurant_id filter; this pass-through keeps the per-table chains intact
+// while the tenant id it is called with proves the call site is scoped.
 vi.mock('@/lib/tenantDb', () => ({
   tenantDb: tenantMocks.mockTenantDb,
 }));
@@ -121,17 +122,15 @@ describe('adminActions', () => {
     mocks.mockUpsert.mockReturnValue(chain);
     mocks.mockDelete.mockReturnValue(chain);
 
-    tenantMocks.mockRequireTenant.mockResolvedValue({
-      id: 'tenant-a',
-      slug: 'resto-a',
-      name: 'A',
-      status: 'active',
-      timezone: 'Asia/Kolkata',
-      currency: 'INR',
-    });
-    tenantMocks.mockTenantEq.mockResolvedValue({ error: null });
-    tenantMocks.mockTenantUpdate.mockReturnValue({ eq: tenantMocks.mockTenantEq });
-    tenantMocks.mockTenantDb.mockReturnValue({ update: tenantMocks.mockTenantUpdate });
+    tenantMocks.mockRequireTenantId.mockResolvedValue('tenant-a');
+    tenantMocks.mockTenantDb.mockImplementation((_tenantId: string) => ({
+      select: (table: string, columns = '*') => mocks.mockFrom(table).select(columns),
+      insert: (table: string, rows: unknown) => mocks.mockFrom(table).insert(rows),
+      update: (table: string, patch: unknown) => mocks.mockFrom(table).update(patch),
+      upsert: (table: string, rows: unknown, onConflict: string) =>
+        mocks.mockFrom(table).upsert(rows, { onConflict }),
+      delete: (table: string) => mocks.mockFrom(table).delete(),
+    }));
   });
 
   describe('auth guards', () => {
@@ -243,6 +242,16 @@ describe('adminActions', () => {
       const result = await updateOrderStatus(VALID_ORDER, 'hacked');
       expect(result.success).toBe(false);
       expect(result.error).toContain('Invalid status');
+    });
+
+    it('fails closed without a resolvable tenant', async () => {
+      tenantMocks.mockRequireTenantId.mockRejectedValueOnce(
+        new tenantMocks.TenantResolutionError('Unknown restaurant: gone')
+      );
+      const result = await updateOrderStatus(VALID_ORDER, 'confirmed');
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Unknown restaurant');
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
     it('should skip update when status is unchanged', async () => {
@@ -677,6 +686,8 @@ describe('adminActions', () => {
       const result = await addMenuItem(newItem);
       expect(result.success).toBe(true);
       expect(result.data?.id).toBe(VALID_ITEM);
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
+      expect(mocks.mockFrom).toHaveBeenCalledWith('menu_items');
     });
 
     it('BUG-047: rejects Infinity price', async () => {
@@ -707,6 +718,8 @@ describe('adminActions', () => {
       const result = await getCategories();
       expect(result.success).toBe(true);
       expect(result.data).toEqual(mockData);
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
+      expect(mocks.mockFrom).toHaveBeenCalledWith('categories');
     });
   });
 
@@ -781,6 +794,8 @@ describe('adminActions', () => {
       expect(result.success).toBe(true);
       expect(result.data?.name).toBe('Desserts');
       expect(mocks.mockInsert).toHaveBeenCalledWith([{ name: 'Desserts', display_order: 3, is_active: true }]);
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
+      expect(mocks.mockFrom).toHaveBeenCalledWith('categories');
     });
 
     it('trims the name before insert', async () => {
@@ -891,24 +906,26 @@ describe('adminActions', () => {
     it('writes through tenantDb scoped to the request tenant', async () => {
       const result = await toggleCategoryActive(VALID_CAT, false);
       expect(result.success).toBe(true);
-      expect(tenantMocks.mockRequireTenant).toHaveBeenCalled();
+      expect(tenantMocks.mockRequireTenantId).toHaveBeenCalled();
       expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
-      expect(tenantMocks.mockTenantUpdate).toHaveBeenCalledWith('categories', { is_active: false });
-      expect(tenantMocks.mockTenantEq).toHaveBeenCalledWith('id', VALID_CAT);
+      expect(mocks.mockFrom).toHaveBeenCalledWith('categories');
+      expect(mocks.mockUpdate).toHaveBeenCalledWith({ is_active: false });
+      expect(mocks.mockEq).toHaveBeenCalledWith('id', VALID_CAT);
       expect(revalidateTag).toHaveBeenCalledWith('menu:tenant-a', { expire: 0 });
     });
 
     it('returns an error when the tenant cannot be resolved', async () => {
-      tenantMocks.mockRequireTenant.mockRejectedValueOnce(
+      tenantMocks.mockRequireTenantId.mockRejectedValueOnce(
         new tenantMocks.TenantResolutionError('No tenant in request path')
       );
       const result = await toggleCategoryActive(VALID_CAT, false);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Unknown restaurant');
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
     it('propagates DB failures from the scoped write', async () => {
-      tenantMocks.mockTenantEq.mockResolvedValueOnce({ error: { message: 'DB error' } });
+      mocks.mockEq.mockResolvedValueOnce({ error: { message: 'DB error' } });
       const result = await toggleCategoryActive(VALID_CAT, false);
       expect(result.success).toBe(false);
       expect(result.error).toBe('DB error');
@@ -922,6 +939,8 @@ describe('adminActions', () => {
       expect(result.success).toBe(true);
       expect(mocks.mockDelete).toHaveBeenCalled();
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
+      expect(mocks.mockFrom).toHaveBeenCalledWith('categories');
     });
   });
 
@@ -1079,7 +1098,7 @@ describe('adminActions', () => {
     });
 
     it('toggleCategoryActive surfaces DB errors', async () => {
-      tenantMocks.mockTenantEq.mockResolvedValueOnce({ error: { message: 'nope' } });
+      mocks.mockEq.mockResolvedValueOnce({ error: { message: 'nope' } });
       const result = await toggleCategoryActive(VALID_CAT, true);
       expect(result.success).toBe(false);
       expect(result.error).toBe('nope');

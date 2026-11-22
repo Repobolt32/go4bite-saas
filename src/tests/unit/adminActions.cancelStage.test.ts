@@ -13,8 +13,25 @@ const returnOtpMocks = vi.hoisted(() => ({
   mockEnsureReturnOtp: vi.fn().mockResolvedValue({ success: true }),
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  mockRequireTenantId: vi.fn(),
+  mockTenantDb: vi.fn(),
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   initiateRefund: ownerMocks.mockInitiateRefund,
+}));
+
+// Real tenantDb just delegates to supabaseAdmin with an extra restaurant_id
+// filter; the pass-through keeps the per-table chains and proves the call site
+// passes the request tenant.
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.mockRequireTenantId,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: tenantMocks.mockTenantDb,
 }));
 
 vi.mock('@/lib/otpIssuer', () => ({
@@ -81,6 +98,15 @@ describe('updateOrderStatus stage-aware refund', () => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     ownerMocks.mockInitiateRefund.mockResolvedValue({ success: true });
+    tenantMocks.mockRequireTenantId.mockResolvedValue('tenant-a');
+    tenantMocks.mockTenantDb.mockImplementation((_tenantId: string) => ({
+      select: (table: string, columns = '*') => mocks.mockFrom(table).select(columns),
+      insert: (table: string, rows: unknown) => mocks.mockFrom(table).insert(rows),
+      update: (table: string, patch: unknown) => mocks.mockFrom(table).update(patch),
+      upsert: (table: string, rows: unknown, onConflict: string) =>
+        mocks.mockFrom(table).upsert(rows, { onConflict }),
+      delete: (table: string) => mocks.mockFrom(table).delete(),
+    }));
   });
 
   it('refunds only the food (excl GST) for a stage-3 cancel, keeping delivery + its GST', async () => {
@@ -96,7 +122,7 @@ describe('updateOrderStatus stage-aware refund', () => {
           items: [{ price: 200, quantity: 1 }],
           delivery_fee: 40,
           discount_amount: 0,
-          restaurant_id: 't1',
+          restaurant_id: 'tenant-a',
           distance_km: 3,
         }),
       )
@@ -123,7 +149,7 @@ describe('updateOrderStatus stage-aware refund', () => {
           items: [{ price: 200, quantity: 1 }],
           delivery_fee: 40,
           discount_amount: 0,
-          restaurant_id: 't1',
+          restaurant_id: 'tenant-a',
           distance_km: 0,
         }),
       )
@@ -150,7 +176,7 @@ describe('updateOrderStatus stage-aware refund', () => {
           items: [{ price: 200, quantity: 1 }],
           delivery_fee: 40,
           discount_amount: 0,
-          restaurant_id: 't1',
+          restaurant_id: 'tenant-a',
           distance_km: 3,
         }),
       )
@@ -191,7 +217,7 @@ describe('updateOrderStatus stage-aware refund', () => {
           items: [{ price: 200, quantity: 1 }],
           delivery_fee: 40,
           discount_amount: 0,
-          restaurant_id: 't1',
+          restaurant_id: 'tenant-a',
           distance_km: 3,
         }),
       )
@@ -204,7 +230,7 @@ describe('updateOrderStatus stage-aware refund', () => {
 
     expect(result.success).toBe(true);
     expect(orderReturnInsert).toHaveBeenCalled();
-    expect(returnOtpMocks.mockEnsureReturnOtp).toHaveBeenCalledWith(VALID_ORDER);
+    expect(returnOtpMocks.mockEnsureReturnOtp).toHaveBeenCalledWith('tenant-a', VALID_ORDER);
   });
 
   it('uses stored tax in exclusive mode and refunds food excl GST (200) for stage-3 without profile query', async () => {
@@ -220,7 +246,7 @@ describe('updateOrderStatus stage-aware refund', () => {
           items: [{ price: 200, quantity: 1 }],
           delivery_fee: 40,
           discount_amount: 0,
-          restaurant_id: 't1',
+          restaurant_id: 'tenant-a',
           distance_km: 3,
           tax_amount: 10,
           tax_rate: 5,

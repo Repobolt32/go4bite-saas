@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { RIDER, ORDER } = vi.hoisted(() => ({
+const { RIDER, ORDER, TENANT } = vi.hoisted(() => ({
   RIDER: '11111111-1111-4111-8111-111111111111',
   ORDER: '22222222-2222-4222-8222-222222222222',
+  TENANT: '33333333-3333-4333-8333-333333333333',
 }));
 
 const mockOrdersSingle = vi.fn();
@@ -82,13 +83,13 @@ describe('markArrivedAtRestaurant', () => {
   });
 
   it('moves a ready order into awaiting_pickup_otp and issues an OTP', async () => {
-    mockOrdersSingle.mockResolvedValue({ data: { rider_id: RIDER, order_status: 'ready', batch_id: null }, error: null });
+    mockOrdersSingle.mockResolvedValue({ data: { rider_id: RIDER, order_status: 'ready', batch_id: null, restaurant_id: TENANT }, error: null });
     mockOrdersUpdate.mockResolvedValue({ data: [{ id: ORDER }], error: null });
     mockOtpsUpsert.mockResolvedValue({ error: null });
     const res = await markArrivedAtRestaurant('tok', ORDER, RIDER);
     expect(res.success).toBe(true);
     expect(mockOtpsUpsert).toHaveBeenCalledOnce();
-    const row = mockOtpsUpsert.mock.calls[0][0] as { otp_code: string; otp_code_enc: string };
+    const row = mockOtpsUpsert.mock.calls[0][0][0] as { otp_code: string; otp_code_enc: string };
     // VC-2.4a: stored value is a keyed hash; the code is only in the sealed copy.
     expect(row.otp_code).toMatch(/^[0-9a-f]{64}$/);
     const { decryptPickupOtp } = await import('@/lib/pickupOtp');

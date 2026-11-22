@@ -44,6 +44,11 @@ vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn().mockReturnValue({ allowed: true }),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 describe('VC-3.1: Server-side COD Gate', () => {
   const originalEnv = process.env.NEXT_PUBLIC_ENABLE_COD;
 
@@ -82,7 +87,7 @@ describe('VC-3.1: Server-side COD Gate', () => {
     });
 
     mocks.mockRpc.mockResolvedValue({
-      data: [{ id: 'order-123', friendly_id: 'ORD-123' }],
+      data: 'order-123',
       error: null,
     });
   });

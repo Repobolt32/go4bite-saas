@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { OrderInput } from '@/app/actions/orderActions';
 
 /**
@@ -33,6 +33,11 @@ const razorpayPkg = vi.hoisted(() => ({
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: db.from, rpc: db.rpc },
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -103,6 +108,7 @@ type Chain = {
   update: ReturnType<typeof vi.fn>;
   insert: ReturnType<typeof vi.fn>;
   single: ReturnType<typeof vi.fn>;
+  maybeSingle: ReturnType<typeof vi.fn>;
 };
 
 const VALID_RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -137,11 +143,16 @@ function tableChain(table: string): Chain {
       error: currentOrder ? null : { message: 'Not found' },
     });
   });
+  q.maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
   return q;
 }
 
 describe('Phase 2 STATE/UX failure repros', () => {
+  let previousCodFlag: string | undefined;
+
   beforeEach(() => {
+    previousCodFlag = process.env.NEXT_PUBLIC_ENABLE_COD;
+    process.env.NEXT_PUBLIC_ENABLE_COD = 'true';
     currentOrder = null;
     currentRider = null;
     currentMenuItems = [];
@@ -159,6 +170,11 @@ describe('Phase 2 STATE/UX failure repros', () => {
       success: true,
       session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999' },
     });
+  });
+
+  afterEach(() => {
+    if (previousCodFlag === undefined) delete process.env.NEXT_PUBLIC_ENABLE_COD;
+    else process.env.NEXT_PUBLIC_ENABLE_COD = previousCodFlag;
   });
 
   it('3.6a allows cancelling a confirmed order past the 30s window (stage 1)', async () => {

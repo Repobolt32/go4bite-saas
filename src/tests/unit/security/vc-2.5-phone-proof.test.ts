@@ -34,6 +34,11 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/app/actions/distanceActions', () => ({
   getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2, durationSeconds: 300 }),
   getGoogleMapsRouteDataForAddress: vi.fn().mockResolvedValue({ distanceKm: 2, durationSeconds: 300 }),

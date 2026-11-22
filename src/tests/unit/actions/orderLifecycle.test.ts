@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   mockOrder: vi.fn(),
   mockInsert: vi.fn(),
   mockUpdate: vi.fn(),
+  mockUpsert: vi.fn(),
   mockSingle: vi.fn(),
   mockMaybeSingle: vi.fn(),
   mockFrom: vi.fn(),
@@ -53,6 +54,15 @@ vi.mock('@/lib/refundExecution', () => ({
   loadRazorpayClient: vi.fn(),
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  requireTenantId: vi.fn(),
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.requireTenantId,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
@@ -84,6 +94,7 @@ describe('Order Lifecycle State Machine Tests', () => {
   const VALID_RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const VALID_ORDER_ID = '11111111-2222-3333-4444-555555555555';
   const CUSTOMER_PHONE = '9999999999';
+  const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
   const mockRiderQuery = {
     select: () => ({
@@ -118,6 +129,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     select: mocks.mockSelect,
     insert: mocks.mockInsert,
     update: mocks.mockUpdate,
+    upsert: mocks.mockUpsert,
     eq: mocks.mockEq,
     neq: mocks.mockNeq,
     is: mocks.mockIs,
@@ -133,6 +145,7 @@ describe('Order Lifecycle State Machine Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     refundMocks.executeRefund.mockResolvedValue({ success: true, data: { status: 'refunded' } });
+    tenantMocks.requireTenantId.mockResolvedValue(TENANT);
     distanceMocks.fetchRoutePolyline.mockReset();
     distanceMocks.fetchRoutePolyline.mockResolvedValue(null);
 
@@ -149,6 +162,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     mocks.mockSelect.mockReturnValue(chain);
     mocks.mockInsert.mockReturnValue(chain);
     mocks.mockUpdate.mockReturnValue(chain);
+    mocks.mockUpsert.mockReturnValue(chain);
     mocks.mockEq.mockReturnValue(chain);
     mocks.mockNeq.mockReturnValue(chain);
     mocks.mockIs.mockReturnValue(chain);
@@ -312,7 +326,7 @@ describe('Order Lifecycle State Machine Tests', () => {
           cancellation_refund_amount: 240,
         }),
       );
-      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 240);
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(TENANT, VALID_ORDER_ID, 240);
     });
 
     it('allows customer cancel from out_for_delivery and creates a stage-3 return record', async () => {
@@ -359,14 +373,15 @@ describe('Order Lifecycle State Machine Tests', () => {
           cancellation_refund_amount: 190.48,
         }),
       );
-      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 190.48);
-      expect(mocks.mockInsert).toHaveBeenCalledWith(
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(TENANT, VALID_ORDER_ID, 190.48);
+      expect(mocks.mockInsert).toHaveBeenCalledWith([
         expect.objectContaining({
           order_id: VALID_ORDER_ID,
           rider_id: VALID_RIDER_ID,
           status: 'pending',
+          restaurant_id: TENANT,
         }),
-      );
+      ]);
     });
 
     it('GST-22: allows customer cancel from out_for_delivery on exclusive order and refunds food base amount (200)', async () => {
@@ -411,14 +426,15 @@ describe('Order Lifecycle State Machine Tests', () => {
           cancellation_refund_amount: 200,
         }),
       );
-      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 200);
-      expect(mocks.mockInsert).toHaveBeenCalledWith(
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(TENANT, VALID_ORDER_ID, 200);
+      expect(mocks.mockInsert).toHaveBeenCalledWith([
         expect.objectContaining({
           order_id: VALID_ORDER_ID,
           rider_id: VALID_RIDER_ID,
           status: 'pending',
+          restaurant_id: TENANT,
         }),
-      );
+      ]);
     });
 
     it('stores the stage-computed amount even when payment lands after the read', async () => {
@@ -463,7 +479,7 @@ describe('Order Lifecycle State Machine Tests', () => {
           cancellation_refund_amount: 240,
         }),
       );
-      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 240);
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(TENANT, VALID_ORDER_ID, 240);
     });
 
     it('reports a concurrent status change when the guarded update matches no row', async () => {
@@ -679,7 +695,7 @@ describe('Order Lifecycle State Machine Tests', () => {
   describe('dispatchOrder', () => {
     it('should set manual_dispatch to true and order_status to out_for_delivery when ready', async () => {
       // R-7: rider-assigned solo dispatch now lands awaiting_pickup_otp (not out_for_delivery) and issues OTP
-      const orderRow = { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: null, duration_seconds: 900 };
+      const orderRow = { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: null, duration_seconds: 900, restaurant_id: TENANT };
       const updatedRow = { id: VALID_ORDER_ID, order_status: 'awaiting_pickup_otp', manual_dispatch: true };
       let bulkPayload: Record<string, unknown> | null = null;
       let bulkIds: string[] | null = null;
@@ -689,7 +705,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         if (table === 'order_pickup_otps') {
           return {
             upsert: (row: unknown) => {
-              otpUpserts.push(row);
+              otpUpserts.push((row as unknown[])[0]);
               return Promise.resolve({ error: null });
             },
           } as unknown as ReturnType<typeof mocks.mockFrom>;
@@ -806,7 +822,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         if (table === 'order_pickup_otps') {
           return {
             upsert: (row: unknown) => {
-              otpUpserts.push(row);
+              otpUpserts.push((row as unknown[])[0]);
               return Promise.resolve({ error: null });
             },
           } as unknown as ReturnType<typeof mocks.mockFrom>;
@@ -818,7 +834,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         if (table === 'orders') {
           orderCall++;
           if (orderCall === 1) {
-            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: TENANT }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
           }
           if (orderCall === 2) {
             return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: siblingRow, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;

@@ -14,6 +14,8 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:watch": "vitest",
+    "test:changed": "vitest run --changed",
     "test:cod:unit": "vitest run src/tests/unit/lib/pricing.test.ts src/tests/unit/lib/rateLimit.test.ts src/tests/unit/lib/validation.test.ts src/tests/unit/lib/distance.test.ts src/tests/unit/actions/distanceActions.test.ts src/tests/unit/hooks/useCart.test.ts src/components/OrderTracker.test.tsx",
     "test:cod:integration": "vitest run --config vitest.integration.config.ts src/tests/integration/cod/",
     "test:integration": "vitest run --config vitest.integration.config.ts",

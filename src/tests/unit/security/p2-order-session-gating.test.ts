@@ -17,6 +17,10 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: db.from, rpc: db.rpc },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
+
 vi.mock('next/headers', () => ({
   cookies: async () => ({
     get: (name: string) =>

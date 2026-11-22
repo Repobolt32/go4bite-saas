@@ -45,10 +45,21 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
   let orderId = '';
   let batchId = '';
   let seededLocationId = '';
+  let tenantId = '';
 
   beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
     anon = createClient(supabaseUrl, anonKey);
+
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the RLS fixtures');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) throw new Error(`seed tenant: ${tenantError?.message}`);
+    tenantId = tenant.id as string;
 
     const { data: rider, error: riderError } = await admin
       .from('riders')
@@ -66,6 +77,14 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
     if (riderError || !rider) throw new Error(`seed rider: ${riderError?.message}`);
     riderId = rider.id as string;
 
+    // rider_settlements has a composite FK to rider_memberships (P3 schema).
+    const { error: membershipError } = await admin.from('rider_memberships').insert({
+      restaurant_id: tenantId,
+      rider_id: riderId,
+      status: 'active',
+    });
+    if (membershipError) throw new Error(`seed membership: ${membershipError.message}`);
+
     const { data: order, error: orderError } = await admin
       .from('orders')
       .insert({
@@ -82,6 +101,7 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
         friendly_id: `${TAG}-ORD`,
         items: [{ name: 'RLS Thali', quantity: 1, price: 250 }],
         rider_id: riderId,
+        restaurant_id: tenantId,
       })
       .select('id')
       .single();
@@ -90,6 +110,7 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
 
     const { error: settlementError } = await admin.from('rider_settlements').insert({
       rider_id: riderId,
+      restaurant_id: tenantId,
       week_start: '2026-09-07',
       week_end: '2026-09-13',
       total_deliveries: 3,
@@ -102,6 +123,7 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
       .from('rider_locations')
       .insert({
         rider_id: riderId,
+        restaurant_id: tenantId,
         // Live table carries NOT NULL lat/lng alongside the JSONB (drift vs
         // the 20260508 migration, which lists only `location`).
         lat: 24.807,
@@ -125,6 +147,7 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
       .from('batches')
       .insert({
         rider_id: riderId,
+        restaurant_id: tenantId,
         rider_phone: `9997${TAG.slice(-4)}`,
         order_ids: [orderId],
         stop_order: [orderId],
@@ -255,6 +278,7 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
     it('should reject anon order inserts (no anonymous order injection)', async () => {
       const { error } = await anon.from('orders').insert({
         customer_name: `${TAG}_SPAM`,
+        restaurant_id: tenantId,
         customer_phone: '9000000000',
         delivery_address: 'spam',
         payment_method: 'cod',
@@ -269,6 +293,7 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
     it('should reject anon rider_locations inserts (fake-GPS incident stays fixed)', async () => {
       const { error } = await anon.from('rider_locations').insert({
         rider_id: riderId,
+        restaurant_id: tenantId,
         location: { lat: 0, lng: 0 },
       });
       expect(error).not.toBeNull();

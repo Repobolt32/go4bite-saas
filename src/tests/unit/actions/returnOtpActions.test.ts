@@ -13,6 +13,7 @@ import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { getOrderReturnOtp, verifyReturnHandbackOtp } from '@/app/actions/returnOtpActions';
 
 const ORDER = 'ce829371-28e3-4095-be54-7cbd25aa3ce7';
+const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 function chain(result: unknown, error = null) {
   const q: Record<string, unknown> = {};
@@ -41,15 +42,18 @@ describe('ensureReturnOtp / getOrderReturnOtp / verifyReturnHandbackOtp', () => 
       if (callIdx === 1) return selectChain;
       return upsertChain;
     });
-    const res = await ensureReturnOtp(ORDER);
+    const res = await ensureReturnOtp(TENANT, ORDER);
     expect(res.success).toBe(true);
     expect(upsertChain.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        order_id: ORDER,
-        otp_code: expect.stringMatching(/^[0-9a-f]{64}$/),
-        otp_code_enc: expect.stringMatching(/^v1\./),
-        attempts: 0,
-      }),
+      [
+        expect.objectContaining({
+          order_id: ORDER,
+          otp_code: expect.stringMatching(/^[0-9a-f]{64}$/),
+          otp_code_enc: expect.stringMatching(/^v1\./),
+          attempts: 0,
+          restaurant_id: TENANT,
+        }),
+      ],
       { onConflict: 'order_id' }
     );
   });

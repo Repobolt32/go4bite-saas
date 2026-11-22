@@ -23,6 +23,11 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: db.from },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/auth', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...auth,

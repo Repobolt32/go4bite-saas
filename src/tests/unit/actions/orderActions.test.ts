@@ -4,6 +4,7 @@ import type { OrderInput } from '@/app/actions/orderActions';
 const mocks = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockSingle: vi.fn(),
+  mockMaybeSingle: vi.fn(),
   mockEq: vi.fn(),
   mockNeq: vi.fn(),
   mockIn: vi.fn(),
@@ -32,6 +33,12 @@ const rzpMocks = vi.hoisted(() => ({
 const distanceMocks = vi.hoisted(() => ({
   getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
 }));
+
+const tenantMocks = vi.hoisted(() => ({
+  requireTenantId: vi.fn(),
+}));
+
+const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
@@ -94,6 +101,17 @@ vi.mock('next/headers', () => ({
     get: vi.fn(),
     delete: vi.fn(),
   }),
+  headers: vi.fn().mockResolvedValue(new Headers()),
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.requireTenantId,
+  TenantResolutionError: class TenantResolutionError extends Error {
+    constructor(m: string) {
+      super(m);
+      this.name = 'TenantResolutionError';
+    }
+  },
 }));
 
 vi.mock('@/lib/rateLimit', () => ({
@@ -130,7 +148,9 @@ import {
   updateRefundStatus,
 } from '@/app/actions/orderActions';
 import { getLicenseState } from '@/lib/license';
+import { rateLimit } from '@/lib/rateLimit'; // module is vi.mock'd above
 import { PaymentTenantError } from '@/lib/razorpayCredentials';
+import { TenantResolutionError } from '@/lib/tenant';
 
 describe('orderActions', () => {
   let currentTable = '';
@@ -154,6 +174,7 @@ describe('orderActions', () => {
     in: mocks.mockIn,
     is: mocks.mockIs,
     single: mocks.mockSingle,
+    maybeSingle: mocks.mockMaybeSingle,
   };
 
   beforeEach(() => {
@@ -168,6 +189,7 @@ describe('orderActions', () => {
     mocks.mockIn.mockReset();
     mocks.mockIs.mockReset();
     mocks.mockSingle.mockReset();
+    mocks.mockMaybeSingle.mockReset();
     mocks.mockRpc.mockReset();
     rzpMocks.razorpayOrdersCreate.mockReset();
     rzpMocks.razorpayOrdersFetch.mockReset();
@@ -178,6 +200,8 @@ describe('orderActions', () => {
     credMocks.resolveRazorpayCredentials.mockResolvedValue({ keyId: 'rzp_test_unit', keySecret: 'test_secret', webhookSecret: 'whsec_test' });
     credMocks.getDeploymentTenantId.mockReset();
     credMocks.getDeploymentTenantId.mockResolvedValue(null);
+    tenantMocks.requireTenantId.mockReset();
+    tenantMocks.requireTenantId.mockResolvedValue(TENANT);
     vi.mocked(getRazorpayClient).mockReset();
     vi.mocked(getRazorpayClient).mockResolvedValue({ orders: { create: rzpMocks.razorpayOrdersCreate, fetch: rzpMocks.razorpayOrdersFetch }, payments: { fetch: rzpMocks.razorpayPaymentsFetch } } as unknown as Awaited<ReturnType<typeof getRazorpayClient>>);
     distanceMocks.getGoogleMapsRouteData.mockReset();
@@ -201,8 +225,8 @@ authMocks.verifyCustomerSession.mockReset();
     mocks.mockNeq.mockReturnValue(chain);
     mocks.mockIs.mockReturnValue(chain);
 
-    mocks.mockEq.mockImplementation(() => {
-      if (currentTable === 'offers') {
+    mocks.mockEq.mockImplementation((column: string) => {
+      if (currentTable === 'offers' && column === 'active') {
         return Promise.resolve({
           data: [],
           error: null,
@@ -230,6 +254,24 @@ authMocks.verifyCustomerSession.mockReset();
         order_status: 'confirmed',
       },
       error: null,
+    });
+    mocks.mockMaybeSingle.mockImplementation(() => {
+      if (currentTable === 'restaurant_settings_v2') {
+        return Promise.resolve({
+          data: {
+            delivery_enabled: true,
+            max_delivery_radius: 10,
+            min_order_amount: 0,
+            open_time: null,
+            close_time: null,
+          },
+          error: null,
+        });
+      }
+      if (currentTable === 'restaurant_profile') {
+        return Promise.resolve({ data: { tax_enabled: false, gst_rate: 0 }, error: null });
+      }
+      return Promise.resolve({ data: null, error: null });
     });
     mocks.mockRpc.mockResolvedValue({ data: 'order-1', error: null });
     rzpMocks.razorpayOrdersCreate.mockResolvedValue({ id: 'rzp_test_order_123' });
@@ -334,9 +376,16 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should set COD orders as confirmed immediately', async () => {
-      await createOrder({ ...validInput, payment_method: 'cod' });
-      const rpcCall = mocks.mockRpc.mock.calls[0][1];
-      expect(rpcCall.p_order.order_status).toBe('confirmed');
+      const previous = process.env.NEXT_PUBLIC_ENABLE_COD;
+      process.env.NEXT_PUBLIC_ENABLE_COD = 'true';
+      try {
+        await createOrder({ ...validInput, payment_method: 'cod' });
+        const rpcCall = mocks.mockRpc.mock.calls[0][1];
+        expect(rpcCall.p_order.order_status).toBe('confirmed');
+      } finally {
+        if (previous === undefined) delete process.env.NEXT_PUBLIC_ENABLE_COD;
+        else process.env.NEXT_PUBLIC_ENABLE_COD = previous;
+      }
     });
 
     it('should set customer_session cookie on successful order creation', async () => {
@@ -376,8 +425,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should apply discount_percent offer to order total', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           // offers.eq('active', true) â†’ resolve with offer data
           return Promise.resolve({
             data: [{ id: 'offer-d1', type: 'discount_percent', config: { percent: 10, max_amount: 50 }, active: true, start_time: null, end_time: null }],
@@ -399,8 +448,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should cap discount at max_amount', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           return Promise.resolve({
             data: [{ id: 'offer-d2', type: 'discount_percent', config: { percent: 20, max_amount: 50 }, active: true, start_time: null, end_time: null }],
             error: null,
@@ -417,8 +466,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should cap discount at subtotal (cannot exceed order total)', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           return Promise.resolve({
             data: [{ id: 'offer-d3', type: 'discount_percent', config: { percent: 50, max_amount: 999 }, active: true, start_time: null, end_time: null }],
             error: null,
@@ -435,8 +484,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should apply free_delivery offer when order meets threshold', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           return Promise.resolve({
             data: [{ id: 'offer-f1', type: 'free_delivery', config: { threshold: 200 }, active: true, start_time: null, end_time: null }],
             error: null,
@@ -453,8 +502,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should not apply free_delivery when order below threshold', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           return Promise.resolve({
             data: [{ id: 'offer-f2', type: 'free_delivery', config: { threshold: 500 }, active: true, start_time: null, end_time: null }],
             error: null,
@@ -472,8 +521,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should not apply expired offers', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           return Promise.resolve({
             data: [{ id: 'offer-exp', type: 'discount_percent', config: { percent: 50 }, active: true, start_time: '2020-01-01T00:00:00Z', end_time: '2020-12-31T23:59:59Z' }],
             error: null,
@@ -491,8 +540,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should handle no active offers gracefully', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           return Promise.resolve({ data: [], error: null });
         }
         return chain;
@@ -508,8 +557,8 @@ authMocks.verifyCustomerSession.mockReset();
     });
 
     it('should apply both discount and free_delivery simultaneously', async () => {
-      mocks.mockEq.mockImplementation(() => {
-        if (currentTable === 'offers') {
+      mocks.mockEq.mockImplementation((column: string) => {
+        if (currentTable === 'offers' && column === 'active') {
           return Promise.resolve({
             data: [
               { id: 'offer-d', type: 'discount_percent', config: { percent: 10 }, active: true, start_time: null, end_time: null },
@@ -530,30 +579,28 @@ authMocks.verifyCustomerSession.mockReset();
       expect(rpcCall.p_order.applied_offers).toHaveLength(2);
     });
 
-    it('stamps the deployment tenant into p_order (VC-5: env resolves)', async () => {
-      credMocks.getDeploymentTenantId.mockResolvedValueOnce('tenant-A');
+    it('stamps the resolved tenant into p_order (VC-5: path tenant)', async () => {
+      tenantMocks.requireTenantId.mockResolvedValueOnce('tenant-A');
       const result = await createOrder(validInput);
       expect(result.success).toBe(true);
       expect(mocks.mockRpc.mock.calls[0][1].p_order.restaurant_id).toBe('tenant-A');
     });
 
-    it('stamps null when the deployment tenant is unset (VC-5: env unset)', async () => {
-      credMocks.getDeploymentTenantId.mockResolvedValueOnce(null);
-      const result = await createOrder(validInput);
-      expect(result.success).toBe(true);
-      expect(mocks.mockRpc.mock.calls[0][1].p_order.restaurant_id).toBeNull();
-    });
-
-    it('fails with an actionable error when env set but no restaurants row (VC-5)', async () => {
-      credMocks.getDeploymentTenantId.mockRejectedValueOnce(
-        new PaymentTenantError(
-          'NEXT_PUBLIC_RESTO_ID=resto-x has no matching restaurants row. Run docs/clone-config.sql step 3.'
-        )
+    it('rejects the order when the tenant cannot be resolved', async () => {
+      tenantMocks.requireTenantId.mockRejectedValueOnce(
+        new TenantResolutionError('Restaurant not found')
       );
       const result = await createOrder(validInput);
       expect(result.success).toBe(false);
-      expect(result.error).toContain('clone-config.sql step 3');
+      expect(result.error).toBeTruthy();
       expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('ignores the legacy env deployment tenant when a path tenant exists', async () => {
+      credMocks.getDeploymentTenantId.mockResolvedValueOnce('tenant-env');
+      const result = await createOrder(validInput);
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc.mock.calls[0][1].p_order.restaurant_id).toBe(TENANT);
     });
 
     it('stores the checkout route polyline on the new order (trip start will skip its Google call)', async () => {
@@ -780,7 +827,7 @@ authMocks.verifyCustomerSession.mockReset();
       expect(res.keyId).toBe('rzp_test_unit');
     });
 
-    it('resolves credentials + client with the DB order row tenant (VC-7)', async () => {
+    it('resolves credentials + client with the path tenant (VC-7)', async () => {
       mocks.mockSingle.mockImplementationOnce(async () => ({
         data: {
           id: 'order-1',
@@ -796,8 +843,8 @@ authMocks.verifyCustomerSession.mockReset();
       }));
       const res = await generateRazorpayOrder('order-1');
       expect(res.success).toBe(true);
-      expect(credMocks.resolveRazorpayCredentials).toHaveBeenCalledWith('tenant-9');
-      expect(vi.mocked(getRazorpayClient)).toHaveBeenCalledWith('tenant-9');
+      expect(credMocks.resolveRazorpayCredentials).toHaveBeenCalledWith(TENANT);
+      expect(vi.mocked(getRazorpayClient)).toHaveBeenCalledWith(TENANT);
     });
 
     it('fails loudly with an actionable error when the order has no tenant (VC-18)', async () => {
@@ -844,6 +891,11 @@ authMocks.verifyCustomerSession.mockReset();
 
         const result = await verifyPaymentSignature(mockCallback);
         expect(result.success).toBe(true);
+        // VC-10: the verification throttle is tenant-scoped, never a global key.
+        expect(rateLimit).toHaveBeenCalledWith(
+          expect.stringMatching(/^verify_payment:t:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:/),
+          10
+        );
       } finally {
         process.env.E2E_MODE = ORIGINAL_E2E;
       }
@@ -1005,16 +1057,20 @@ authMocks.verifyCustomerSession.mockReset();
         const mockReviveSingle = vi.fn().mockResolvedValue({ data: null, error: null });
         const mockReviveSelect = vi.fn().mockReturnValue({ single: mockReviveSingle });
         const mockReviveIn = vi.fn().mockReturnValue({ select: mockReviveSelect });
-        const mockReviveEq2 = vi.fn().mockReturnValue({ in: mockReviveIn });
+        const mockReviveEq3 = vi.fn().mockReturnValue({ in: mockReviveIn });
+        const mockReviveEq2 = vi.fn().mockReturnValue({ eq: mockReviveEq3 });
         const mockReviveEq = vi.fn().mockReturnValue({ eq: mockReviveEq2 });
         const mockReviveUpdate = vi.fn().mockReturnValue({ eq: mockReviveEq });
 
         const mockRefundIn = vi.fn().mockResolvedValue({ error: null });
-        const mockRefundEq2 = vi.fn().mockReturnValue({ in: mockRefundIn });
+        const mockRefundEq3 = vi.fn().mockReturnValue({ in: mockRefundIn });
+        const mockRefundEq2 = vi.fn().mockReturnValue({ eq: mockRefundEq3 });
         const mockRefundEq = vi.fn().mockReturnValue({ eq: mockRefundEq2 });
         const mockRefundUpdate = vi.fn().mockReturnValue({ eq: mockRefundEq });
 
-        const mockLookupSelect = vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: mocks.mockSingle }) });
+        const mockLookupSelect = vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: mocks.mockSingle }) }),
+        });
 
         mocks.mockFrom
           .mockReturnValueOnce({ select: mockLookupSelect })  // order lookup
@@ -1280,7 +1336,7 @@ authMocks.verifyCustomerSession.mockReset();
           cancellation_refund_amount: 240,
         }),
       );
-      expect(refundMocks.executeRefund).toHaveBeenCalledWith('order-1', 240);
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(TENANT, 'order-1', 240);
     });
 
     it('allows customer self-cancel of an abandoned created order', async () => {
@@ -1389,8 +1445,7 @@ authMocks.verifyCustomerSession.mockReset();
       const result = await updateRefundStatus('order-1', 'refunded');
       expect(result.success).toBe(true);
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
-        { refund_status: 'refunded', payment_status: 'refunded' },
-        { count: 'exact' }
+        { refund_status: 'refunded', payment_status: 'refunded' }
       );
       expect(mocks.mockEq).toHaveBeenCalledWith('order_status', 'cancelled');
     });
@@ -1402,7 +1457,7 @@ authMocks.verifyCustomerSession.mockReset();
         .mockResolvedValueOnce({ data: { id: 'order-1', refund_status: 'refunded' }, error: null, count: 1 });
 
       await updateRefundStatus('order-1', 'refunded');
-      expect(mocks.mockUpdate).toHaveBeenCalledWith({ refund_status: 'refunded' }, { count: 'exact' });
+      expect(mocks.mockUpdate).toHaveBeenCalledWith({ refund_status: 'refunded' });
     });
 
     it('marking pending on a paid order moves payment_status to requires_refund (F4)', async () => {
@@ -1413,8 +1468,7 @@ authMocks.verifyCustomerSession.mockReset();
 
       await updateRefundStatus('order-1', 'pending');
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
-        { refund_status: 'pending', payment_status: 'requires_refund' },
-        { count: 'exact' }
+        { refund_status: 'pending', payment_status: 'requires_refund' }
       );
     });
   });

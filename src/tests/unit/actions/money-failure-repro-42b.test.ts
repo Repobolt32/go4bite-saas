@@ -21,6 +21,11 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: db.from },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: auth.verifyAdminSession,
 }));
@@ -65,9 +70,9 @@ describe('4.2b initiateRefund with provider unconfigured', () => {
       flagCaptured.push(payload);
       return { eq: eqOuter };
     });
-    db.from
-      .mockReturnValueOnce({ select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single }) }) })
-      .mockReturnValueOnce({ update });
+    const selectChain: Record<string, unknown> = { single };
+    selectChain.eq = () => selectChain;
+    db.from.mockReturnValue({ select: vi.fn().mockReturnValue(selectChain), update });
 
     const result = await initiateRefund(VALID_UUID);
 

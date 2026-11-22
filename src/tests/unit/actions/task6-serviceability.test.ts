@@ -5,6 +5,7 @@ import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 const mocks = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockSingle: vi.fn(),
+  mockMaybeSingle: vi.fn(),
   mockEq: vi.fn(),
   mockNeq: vi.fn(),
   mockIn: vi.fn(),
@@ -85,6 +86,11 @@ vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'tenant-a'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/app/actions/distanceActions', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
 }));
@@ -113,6 +119,7 @@ describe('Task 6: Enforce serviceability server-side', () => {
     neq: mocks.mockNeq,
     in: mocks.mockIn,
     single: mocks.mockSingle,
+    maybeSingle: mocks.mockMaybeSingle,
   };
 
   beforeEach(() => {
@@ -126,6 +133,7 @@ describe('Task 6: Enforce serviceability server-side', () => {
     mocks.mockNeq.mockReset();
     mocks.mockIn.mockReset();
     mocks.mockSingle.mockReset();
+    mocks.mockMaybeSingle.mockReset();
     mocks.mockRpc.mockReset();
     distanceMocks.getGoogleMapsRouteData.mockReset();
     authMocks.verifyCustomerSession.mockReset();
@@ -143,8 +151,10 @@ describe('Task 6: Enforce serviceability server-side', () => {
     mocks.mockUpdate.mockReturnValue(chain);
     mocks.mockNeq.mockReturnValue(chain);
 
-    mocks.mockEq.mockImplementation(() => {
-      if (currentTable === 'offers') {
+    mocks.mockEq.mockImplementation((column: string) => {
+      // tenantDb appends .eq('restaurant_id') first; only the second filter
+      // on offers is the terminal one.
+      if (currentTable === 'offers' && column === 'active') {
         return Promise.resolve({ data: [], error: null });
       }
       return chain;
@@ -157,13 +167,29 @@ describe('Task 6: Enforce serviceability server-side', () => {
       return chain;
     });
 
-    // Default: restaurant online, app_settings with delivery enabled and 10km radius
-    mocks.mockSingle.mockImplementation(() => {
-      if (currentTable === 'restaurant_settings') {
-        return Promise.resolve({ data: { online_status: true }, error: null });
+    // Default: delivery enabled, 10km radius, no operating-hours window.
+    mocks.mockMaybeSingle.mockImplementation(() => {
+      if (currentTable === 'restaurant_settings_v2') {
+        return Promise.resolve({
+          data: {
+            delivery_enabled: true,
+            max_delivery_radius: 10,
+            min_order_amount: 0,
+            open_time: null,
+            close_time: null,
+          },
+          error: null,
+        });
       }
+      if (currentTable === 'restaurant_profile') {
+        return Promise.resolve({ data: { tax_enabled: false, gst_rate: 0 }, error: null });
+      }
+      return Promise.resolve({ data: null, error: null });
+    });
+
+    mocks.mockSingle.mockImplementation(() => {
       if (currentTable === 'app_settings') {
-        return Promise.resolve({ data: { delivery_enabled: true, max_delivery_radius: 10 }, error: null });
+        return Promise.resolve({ data: null, error: null });
       }
       return Promise.resolve({ data: { id: 'order-1' }, error: null });
     });
@@ -173,14 +199,23 @@ describe('Task 6: Enforce serviceability server-side', () => {
   });
 
   it('should reject order when delivery_enabled is false', async () => {
-    mocks.mockSingle.mockImplementation(() => {
-      if (currentTable === 'restaurant_settings') {
-        return Promise.resolve({ data: { online_status: true }, error: null });
+    mocks.mockMaybeSingle.mockImplementation(() => {
+      if (currentTable === 'restaurant_settings_v2') {
+        return Promise.resolve({
+          data: {
+            delivery_enabled: false,
+            max_delivery_radius: 10,
+            min_order_amount: 0,
+            open_time: null,
+            close_time: null,
+          },
+          error: null,
+        });
       }
-      if (currentTable === 'app_settings') {
-        return Promise.resolve({ data: { delivery_enabled: false, max_delivery_radius: 10 }, error: null });
+      if (currentTable === 'restaurant_profile') {
+        return Promise.resolve({ data: { tax_enabled: false, gst_rate: 0 }, error: null });
       }
-      return Promise.resolve({ data: { id: 'order-1' }, error: null });
+      return Promise.resolve({ data: null, error: null });
     });
 
     const result = await createOrder(validInput);
@@ -191,16 +226,6 @@ describe('Task 6: Enforce serviceability server-side', () => {
   it('should reject order when distance exceeds max_delivery_radius', async () => {
     distanceMocks.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 15, durationSeconds: 900 });
 
-    mocks.mockSingle.mockImplementation(() => {
-      if (currentTable === 'restaurant_settings') {
-        return Promise.resolve({ data: { online_status: true }, error: null });
-      }
-      if (currentTable === 'app_settings') {
-        return Promise.resolve({ data: { delivery_enabled: true, max_delivery_radius: 10 }, error: null });
-      }
-      return Promise.resolve({ data: { id: 'order-1' }, error: null });
-    });
-
     const result = await createOrder(validInput);
     expect(result.success).toBe(false);
     expect(result.error).toBe('Delivery address is outside our service area.');
@@ -208,16 +233,6 @@ describe('Task 6: Enforce serviceability server-side', () => {
 
   it('should reject order when distance is unknown (Google Maps route data cannot be retrieved)', async () => {
     distanceMocks.getGoogleMapsRouteData.mockResolvedValue(null);
-
-    mocks.mockSingle.mockImplementation(() => {
-      if (currentTable === 'restaurant_settings') {
-        return Promise.resolve({ data: { online_status: true }, error: null });
-      }
-      if (currentTable === 'app_settings') {
-        return Promise.resolve({ data: { delivery_enabled: true, max_delivery_radius: 5 }, error: null });
-      }
-      return Promise.resolve({ data: { id: 'order-1' }, error: null });
-    });
 
     const result = await createOrder(validInput);
     expect(result.success).toBe(false);
@@ -227,29 +242,15 @@ describe('Task 6: Enforce serviceability server-side', () => {
   it('should succeed when delivery is enabled and distance is within radius', async () => {
     distanceMocks.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 3, durationSeconds: 300 });
 
-    mocks.mockSingle.mockImplementation(() => {
-      if (currentTable === 'restaurant_settings') {
-        return Promise.resolve({ data: { online_status: true }, error: null });
-      }
-      if (currentTable === 'app_settings') {
-        return Promise.resolve({ data: { delivery_enabled: true, max_delivery_radius: 10 }, error: null });
-      }
-      return Promise.resolve({ data: { id: 'order-1' }, error: null });
-    });
-
     const result = await createOrder(validInput);
     expect(result.success).toBe(true);
     expect(result.data?.id).toBe('order-1');
   });
 
-  it('should degrade gracefully when app_settings row is missing (treat as enabled, no radius limit)', async () => {
-    // This ensures existing tests without app_settings mocks don't break
-    distanceMocks.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 50, durationSeconds: 3000 });
+  it('should degrade gracefully when the app_settings row is missing (platform fee slabs default)', async () => {
+    distanceMocks.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 9, durationSeconds: 3000 });
 
     mocks.mockSingle.mockImplementation(() => {
-      if (currentTable === 'restaurant_settings') {
-        return Promise.resolve({ data: { online_status: true }, error: null });
-      }
       if (currentTable === 'app_settings') {
         return Promise.resolve({ data: null, error: { message: 'Row not found' } });
       }

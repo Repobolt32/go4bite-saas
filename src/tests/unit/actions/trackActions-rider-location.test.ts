@@ -19,6 +19,10 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
+
 import { getRiderLocationForOrder } from '@/app/actions/trackActions';
 
 describe('getRiderLocationForOrder — locationTs (BUG-064)', () => {

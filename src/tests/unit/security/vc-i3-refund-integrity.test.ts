@@ -31,6 +31,11 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn().mockResolvedValue({ success: true, session: { role: 'admin' } }),
 }));
@@ -55,17 +60,19 @@ describe('VC-I3: Manual refund status integrity', () => {
       razorpay_payment_id: 'pay_test_123',
     };
 
+    const selectChain: Record<string, unknown> = {
+      single: () => Promise.resolve({ data: orderRow, error: null }),
+    };
+    selectChain.eq = () => selectChain;
     mocks.mockFrom.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: () => Promise.resolve({ data: orderRow, error: null }),
-        }),
-      }),
+      select: () => selectChain,
       update: mocks.mockUpdate.mockReturnValue({
         eq: () => ({
           eq: () => ({
-            select: () => ({
-              single: () => Promise.resolve({ data: { ...orderRow, payment_status: 'refunded', refund_status: 'refunded' }, error: null }),
+            eq: () => ({
+              select: () => ({
+                single: () => Promise.resolve({ data: { ...orderRow, payment_status: 'refunded', refund_status: 'refunded' }, error: null }),
+              }),
             }),
           }),
         }),
@@ -93,12 +100,12 @@ describe('VC-I3: Manual refund status integrity', () => {
       razorpay_payment_id: 'pay_test_fail',
     };
 
+    const failSelect: Record<string, unknown> = {
+      single: () => Promise.resolve({ data: orderRow, error: null }),
+    };
+    failSelect.eq = () => failSelect;
     mocks.mockFrom.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: () => Promise.resolve({ data: orderRow, error: null }),
-        }),
-      }),
+      select: () => failSelect,
       update: mocks.mockUpdate,
     });
 
@@ -123,17 +130,19 @@ describe('VC-I3: Manual refund status integrity', () => {
       payment_method: 'cod',
     };
 
+    const codSelect: Record<string, unknown> = {
+      single: () => Promise.resolve({ data: orderRow, error: null }),
+    };
+    codSelect.eq = () => codSelect;
     mocks.mockFrom.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          single: () => Promise.resolve({ data: orderRow, error: null }),
-        }),
-      }),
+      select: () => codSelect,
       update: mocks.mockUpdate.mockReturnValue({
         eq: () => ({
           eq: () => ({
-            select: () => ({
-              single: () => Promise.resolve({ data: { ...orderRow, refund_status: 'refunded' }, error: null }),
+            eq: () => ({
+              select: () => ({
+                single: () => Promise.resolve({ data: { ...orderRow, refund_status: 'refunded' }, error: null }),
+              }),
             }),
           }),
         }),

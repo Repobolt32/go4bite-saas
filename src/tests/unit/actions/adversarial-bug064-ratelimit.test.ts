@@ -13,6 +13,10 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
+
 vi.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: async () => ({ get: () => undefined }),

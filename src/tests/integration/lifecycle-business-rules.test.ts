@@ -22,6 +22,8 @@ const isDBConfigured =
 
 const TAG = `ZZ-LIFECYCLE-${Date.now().toString().slice(-8)}`;
 
+let tenantId = '';
+
 const orderPayload = (override: Record<string, unknown> = {}) => ({
   customer_name: `${TAG}_C`,
   customer_phone: '9000000001',
@@ -36,6 +38,7 @@ const orderPayload = (override: Record<string, unknown> = {}) => ({
   lat: 24.79,
   lng: 85.01,
   distance_km: 3,
+  restaurant_id: tenantId,
   ...override,
 });
 
@@ -46,9 +49,21 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
   const orderIds: string[] = [];
   const returnOrderIds: string[] = [];
 
-  beforeAll(() => {
+  beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
     anon = createClient(supabaseUrl, anonKey || serviceKey);
+
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the lifecycle fixtures');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantId = tenant.id as string;
   });
 
   async function seedRider(suffix: string): Promise<string> {
@@ -84,6 +99,7 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
     const orderId = await seedOrder({ order_status: 'awaiting_pickup_otp' });
     const { error: otpErr } = await admin.from('order_pickup_otps').insert({
       order_id: orderId,
+      restaurant_id: tenantId,
       otp_code: '123456',
       attempts: 0,
       expires_at: new Date(Date.now() + 180_000).toISOString(),
@@ -144,6 +160,7 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
     const staleCreatedAt = new Date(Date.now() - 30 * 60 * 1000).toISOString();
     const { error: insErr1 } = await admin.from('order_returns').insert({
       order_id: staleOrder,
+      restaurant_id: tenantId,
       rider_id: riderId,
       status: 'pending',
       return_leg_earning: 20,
@@ -151,6 +168,7 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
     });
     const { error: insErr2 } = await admin.from('order_returns').insert({
       order_id: freshOrder,
+      restaurant_id: tenantId,
       rider_id: riderId,
       status: 'pending',
       return_leg_earning: 15,
@@ -160,6 +178,7 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { data: closed, error: rpcErr } = await admin.rpc('force_close_stale_returns' as any, {
+      p_restaurant_id: tenantId,
       p_timeout_minutes: 20,
     });
     expect(rpcErr).toBeNull();

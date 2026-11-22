@@ -2,8 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   const single = vi.fn();
-  const eq = vi.fn(() => ({ single }));
-  const select = vi.fn(() => ({ eq, single }));
+  const chain: Record<string, unknown> = {};
+  const eq = vi.fn(() => chain);
+  const select = vi.fn(() => chain);
+  chain.select = select;
+  chain.eq = eq;
+  chain.single = single;
   const upsert = vi.fn().mockResolvedValue({ error: null });
   const from = vi.fn(() => ({ select, upsert }));
   return { from, select, eq, single, upsert };
@@ -13,6 +17,9 @@ const rl = vi.hoisted(() => ({ rateLimit: vi.fn(() => ({ allowed: true })) }));
 const reval = vi.hoisted(() => ({ revalidatePath: vi.fn() }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: auth.verifyCustomerSession,
   verifyAdminSession: vi.fn(),
@@ -46,7 +53,13 @@ describe('submitDishRatings', () => {
     const res = await submitDishRatings(ORDER_ID, [{ menuItemId: ITEM_ID, rating: 5, comment: 'Great' }]);
     expect(res.success).toBe(true);
     const [rows, opts] = mocks.upsert.mock.calls[0];
-    expect(rows[0]).toMatchObject({ order_id: ORDER_ID, menu_item_id: ITEM_ID, rating: 5, comment: 'Great' });
+    expect(rows[0]).toMatchObject({
+      restaurant_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      order_id: ORDER_ID,
+      menu_item_id: ITEM_ID,
+      rating: 5,
+      comment: 'Great',
+    });
     expect(opts).toEqual({ onConflict: 'order_id,menu_item_id' });
   });
 

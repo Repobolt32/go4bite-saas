@@ -166,7 +166,9 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
         return {
           select: vi.fn().mockReturnValue({
             eq: vi.fn().mockReturnValue({
-              single: vi.fn().mockResolvedValue({ data: orderRow, error: null }),
+              eq: vi.fn().mockReturnValue({
+                single: vi.fn().mockResolvedValue({ data: orderRow, error: null }),
+              }),
             }),
           }),
           update: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
@@ -183,11 +185,14 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
     });
   }
 
+  const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const ORDER = 'a1111111-1111-4111-8111-111111111111';
+
   const orderRow = {
-    id: 'a1111111-1111-4111-8111-111111111111',
+    id: ORDER,
     payment_status: 'requires_refund',
     razorpay_payment_id: 'pay_cap',
-    restaurant_id: null,
+    restaurant_id: TENANT,
     cancellation_refund_amount: 635,
   };
 
@@ -200,7 +205,7 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
       .mockResolvedValueOnce(cappedPayment(0)); // verify after throw
     razorpayPkg.refund.mockRejectedValue(thrownRefundError);
 
-    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+    const result = await executeRefund(TENANT, ORDER);
 
     // One gross attempt only — no automatic "top-up" at amount - fee - tax.
     expect(razorpayPkg.refund).toHaveBeenCalledTimes(1);
@@ -222,7 +227,7 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
       .mockResolvedValueOnce(cappedPayment(61774)); // verify: a partial refund landed meanwhile
     razorpayPkg.refund.mockRejectedValue(thrownRefundError);
 
-    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+    const result = await executeRefund(TENANT, ORDER);
 
     // One gross attempt only. The partial is recorded as retryable; the next
     // sweep resolves the 1726p remainder from provider state.
@@ -242,7 +247,7 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
       .mockResolvedValueOnce(cappedPayment(61774));
     razorpayPkg.refund.mockRejectedValue(thrownRefundError);
 
-    await executeRefund('a1111111-1111-4111-8111-111111111111');
+    await executeRefund(TENANT, ORDER);
 
     const partialUpdate = updates.find((u) => u.payment_status === 'requires_refund');
     expect(partialUpdate).toBeDefined();
@@ -259,7 +264,7 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
       .mockResolvedValueOnce(cappedPayment(63500));
     razorpayPkg.refund.mockRejectedValue(thrownRefundError);
 
-    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+    const result = await executeRefund(TENANT, ORDER);
 
     expect(result.success).toBe(true);
     const recoveredUpdate = updates.find((u) => u.payment_status === 'refunded');

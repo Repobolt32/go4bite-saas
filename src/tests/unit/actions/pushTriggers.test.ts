@@ -8,6 +8,10 @@ vi.mock('@/lib/riderPush', () => ({ notifyRidersOfOrder: (...a: unknown[]) => no
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(async () => ({ success: true })),
 }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'tenant-a'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: vi.fn() } }));
 vi.mock('@/lib/validation', () => ({
   isValidUUID: (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s),

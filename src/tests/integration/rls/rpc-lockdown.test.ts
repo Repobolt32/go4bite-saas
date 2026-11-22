@@ -44,10 +44,23 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
   let anon: SupabaseClient;
   let riderId = '';
   let orderId = '';
+  let tenantId = '';
 
   beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
     anon = createClient(supabaseUrl, anonKey);
+
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the RLS fixtures');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`seed tenant: ${tenantError?.message}`);
+    }
+    tenantId = tenant.id as string;
 
     const { data: rider, error: riderError } = await admin
       .from('riders')
@@ -84,6 +97,7 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
         friendly_id: `${TAG}-OFD`,
         items: [{ name: 'RLS OFD Thali', quantity: 1, price: 300 }],
         rider_id: riderId,
+        restaurant_id: tenantId,
       })
       .select('id')
       .single();
@@ -208,6 +222,7 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
 
     it('should deny anon create_order_with_items (anonymous order spam)', async () => {
       const { data, error } = await anon.rpc('create_order_with_items', {
+        p_restaurant_id: tenantId,
         p_order: {
           customer_name: `${TAG}_RPCSPAM`,
           customer_phone: '9000000000',
@@ -249,6 +264,7 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
     async function seedOldLocation(tag: string): Promise<void> {
       const { error } = await admin.from('rider_locations').insert({
         rider_id: riderId,
+        restaurant_id: tenantId,
         lat: 24.8,
         lng: 85.0,
         created_at: oldTs(),

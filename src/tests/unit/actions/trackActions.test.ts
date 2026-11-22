@@ -20,10 +20,20 @@ const authMocks = vi.hoisted(() => ({
   signCustomerSession: vi.fn(async () => 'test-token'),
 }));
 
+const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+const tenantMocks = vi.hoisted(() => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
   },
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.requireTenantId,
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -43,6 +53,23 @@ vi.mock('next/headers', () => ({
 import { getOrdersByPhone, getOrderById, getRecentOrdersForSession, recoverOrdersByPhone } from '@/app/actions/trackActions';
 
 const VALID_UUID = '11111111-1111-1111-1111-111111111111';
+
+type QueryResult = { data?: unknown; error?: unknown };
+
+/** Supabase-style chain: every filter returns itself, terminals resolve. */
+function query(result: QueryResult = { data: [], error: null }, eqCalls: unknown[][] = []) {
+  const q: Record<string, unknown> = {};
+  q.select = vi.fn(() => q);
+  q.eq = vi.fn((col: string, val: unknown) => {
+    eqCalls.push([col, val]);
+    return q;
+  });
+  q.in = vi.fn(() => q);
+  q.order = vi.fn(() => q);
+  q.limit = vi.fn(() => Promise.resolve(result));
+  q.single = vi.fn(() => Promise.resolve(result));
+  return q;
+}
 
 describe('trackActions', () => {
   beforeEach(() => {
@@ -77,15 +104,18 @@ describe('trackActions', () => {
         { id: '1', friendly_id: 'F001', order_status: 'delivered', total_amount: 200, created_at: '2025-01-01', items: [] },
         { id: '2', friendly_id: 'F002', order_status: 'confirmed', total_amount: 300, created_at: '2025-01-02', items: [] },
       ];
-      mocks.mockSelect.mockReturnValue({ eq: () => ({ in: () => ({ order: () => ({ limit: () => Promise.resolve({ data: mockData, error: null }) }) }) }) });
+      const eqCalls: unknown[][] = [];
+      mocks.mockSelect.mockReturnValue(query({ data: mockData, error: null }, eqCalls));
 
       const result = await getOrdersByPhone('1234567890');
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('2'); // Active first
+      expect(eqCalls).toContainEqual(['restaurant_id', TENANT_ID]);
+      expect(eqCalls).toContainEqual(['customer_phone', '1234567890']);
     });
 
     it('should return empty array on error', async () => {
-      mocks.mockSelect.mockReturnValue({ eq: () => ({ in: () => ({ order: () => ({ limit: () => Promise.resolve({ data: null, error: { message: 'DB error' } }) }) }) }) });
+      mocks.mockSelect.mockReturnValue(query({ data: null, error: { message: 'DB error' } }));
 
       const result = await getOrdersByPhone('1234567890');
       expect(result).toEqual([]);
@@ -120,7 +150,7 @@ describe('trackActions', () => {
   describe('getOrderById', () => {
     it('returns the order when the signed customer session includes this order id', async () => {
       const mockData = { id: VALID_UUID, friendly_id: 'F001', order_status: 'created', total_amount: 200, customer_phone: '1234567890', items: '[{"name":"Pizza","quantity":1}]' };
-      mocks.mockSelect.mockReturnValue({ eq: () => ({ single: () => Promise.resolve({ data: mockData, error: null }) }) });
+      mocks.mockSelect.mockReturnValue(query({ data: mockData, error: null }));
 
       const result = await getOrderById(VALID_UUID);
       expect(result.success).toBe(true);
@@ -154,7 +184,7 @@ describe('trackActions', () => {
         session: { phone: '9999999999', orderIds: [VALID_UUID], phoneVerified: true },
       });
       const mockData = { id: VALID_UUID, order_status: 'created', customer_phone: '1234567890', items: '[]' };
-      mocks.mockSelect.mockReturnValue({ eq: () => ({ single: () => Promise.resolve({ data: mockData, error: null }) }) });
+      mocks.mockSelect.mockReturnValue(query({ data: mockData, error: null }));
 
       const result = await getOrderById(VALID_UUID);
       expect(result).toEqual({ success: false, reason: 'not_found' });
@@ -167,14 +197,14 @@ describe('trackActions', () => {
     });
 
     it('maps a missing-row PGRST116 error to not_found', async () => {
-      mocks.mockSelect.mockReturnValue({ eq: () => ({ single: () => Promise.resolve({ data: null, error: { code: 'PGRST116', message: 'no rows' } }) }) });
+      mocks.mockSelect.mockReturnValue(query({ data: null, error: { code: 'PGRST116', message: 'no rows' } }));
 
       const result = await getOrderById(VALID_UUID);
       expect(result).toEqual({ success: false, reason: 'not_found' });
     });
 
     it('surfaces an unexpected DB error as server_error (not a silent null)', async () => {
-      mocks.mockSelect.mockReturnValue({ eq: () => ({ single: () => Promise.resolve({ data: null, error: { code: '08006', message: 'connection failure' } }) }) });
+      mocks.mockSelect.mockReturnValue(query({ data: null, error: { code: '08006', message: 'connection failure' } }));
 
       const result = await getOrderById(VALID_UUID);
       expect(result).toEqual({ success: false, reason: 'server_error' });
@@ -182,7 +212,7 @@ describe('trackActions', () => {
 
     it('should not expose internal columns (batch_id, deleted_at, razorpay_payment_id)', async () => {
       const mockData = { id: VALID_UUID, customer_phone: '1234567890', order_status: 'created', total_amount: 200, items: '[]' };
-      mocks.mockSelect.mockReturnValue({ eq: () => ({ single: () => Promise.resolve({ data: mockData, error: null }) }) });
+      mocks.mockSelect.mockReturnValue(query({ data: mockData, error: null }));
 
       await getOrderById(VALID_UUID);
 
@@ -220,19 +250,21 @@ describe('trackActions', () => {
       let capturedInArgs: unknown[] | null = null;
       let capturedLimit: number | null = null;
       let capturedSelectArg: string | null = null;
+      const q = query({ data: mockData, error: null });
       const limitSpy = vi.fn((n: number) => {
         capturedLimit = n;
         return Promise.resolve({ data: mockData, error: null });
       });
       const inSpy = vi.fn((col: string, vals: unknown) => {
         capturedInArgs = [col, vals];
-        return { order: () => ({ limit: limitSpy }) };
+        return q;
       });
-      const selectSpy = vi.fn((cols: string) => {
+      q.in = inSpy;
+      q.limit = limitSpy;
+      mocks.mockSelect.mockImplementation((cols: string) => {
         capturedSelectArg = cols;
-        return { in: inSpy };
+        return q;
       });
-      mocks.mockFrom.mockReturnValue({ select: selectSpy });
       const result = await getRecentOrdersForSession();
       expect(result).toHaveLength(3);
       expect(capturedInArgs).toEqual(['id', orderIds]);
@@ -248,15 +280,7 @@ describe('trackActions', () => {
         { id: '3', friendly_id: 'F3', order_status: 'preparing', total_amount: 300, created_at: '2025-01-02T00:00:00Z', items: [] },
         { id: '4', friendly_id: 'F4', order_status: 'delivered', total_amount: 400, created_at: '2025-01-01T00:00:00Z', items: [] },
       ];
-      mocks.mockFrom.mockReturnValue({
-        select: () => ({
-          in: () => ({
-            order: () => ({
-              limit: () => Promise.resolve({ data: mockData, error: null }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockSelect.mockReturnValue(query({ data: mockData, error: null }));
       const result = await getRecentOrdersForSession();
       expect(result.map((r) => r.id)).toEqual(['2', '3', '1', '4']);
     });
@@ -302,32 +326,24 @@ describe('trackActions', () => {
         { id: 'id-confirmed', friendly_id: 'F2', order_status: 'confirmed', total_amount: 200, created_at: '2025-01-02T00:00:00Z', items: [] },
       ];
       let capturedSelect: string | null = null;
-      let capturedEq: unknown[] | null = null;
       let capturedLimit: number | null = null;
-      mocks.mockFrom.mockImplementation(() => ({
-        select: (cols: string) => {
-          capturedSelect = cols;
-          return {
-            eq: (col: string, val: unknown) => {
-              capturedEq = [col, val];
-              return {
-                order: () => ({
-                  limit: (n: number) => {
-                    capturedLimit = n;
-                    return Promise.resolve({ data: mockData, error: null });
-                  },
-                }),
-              };
-            },
-          };
-        },
-      }));
+      const eqCalls: unknown[][] = [];
+      const q = query({ data: mockData, error: null }, eqCalls);
+      q.limit = vi.fn((n: number) => {
+        capturedLimit = n;
+        return Promise.resolve({ data: mockData, error: null });
+      });
+      mocks.mockSelect.mockImplementation((cols: string) => {
+        capturedSelect = cols;
+        return q;
+      });
       const result = await recoverOrdersByPhone('9876543210');
       expect(result.success).toBe(true);
       expect(result.data).toBeDefined();
       expect(result.data!.map((r) => r.id)).toEqual(['id-confirmed', 'id-delivered']);
       expect(capturedSelect).toBe('id, friendly_id, order_status, total_amount, created_at, items');
-      expect(capturedEq).toEqual(['customer_phone', '9876543210']);
+      expect(eqCalls).toContainEqual(['restaurant_id', TENANT_ID]);
+      expect(eqCalls).toContainEqual(['customer_phone', '9876543210']);
       expect(capturedLimit).toBe(5);
       const recoveredIds = result.data!.map((r) => r.id);
       expect(authMocks.signCustomerSession).toHaveBeenCalledWith('', recoveredIds, false);
@@ -341,15 +357,7 @@ describe('trackActions', () => {
     });
 
     it('Unknown phone → { success: true, data: [] }, no cookie write', async () => {
-      mocks.mockFrom.mockReturnValue({
-        select: () => ({
-          eq: () => ({
-            order: () => ({
-              limit: () => Promise.resolve({ data: [], error: null }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockSelect.mockReturnValue(query({ data: [], error: null }));
       const result = await recoverOrdersByPhone('9876543210');
       expect(result).toEqual({ success: true, data: [] });
       expect(authMocks.signCustomerSession).not.toHaveBeenCalled();
@@ -361,18 +369,10 @@ describe('trackActions', () => {
         { id: 'id-1', friendly_id: 'F1', order_status: 'confirmed', total_amount: 100, created_at: '2025-01-02T00:00:00Z', items: [{ name: 'Pizza', quantity: 1 }] },
       ];
       let capturedSelect: string | null = null;
-      mocks.mockFrom.mockImplementation(() => ({
-        select: (cols: string) => {
-          capturedSelect = cols;
-          return {
-            eq: () => ({
-              order: () => ({
-                limit: () => Promise.resolve({ data: mockData, error: null }),
-              }),
-            }),
-          };
-        },
-      }));
+      mocks.mockSelect.mockImplementation((cols: string) => {
+        capturedSelect = cols;
+        return query({ data: mockData, error: null });
+      });
       const result = await recoverOrdersByPhone('9876543210');
       expect(result.success).toBe(true);
       const keys = Object.keys(result.data![0]);

@@ -16,6 +16,11 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.mockFrom },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: vi.fn().mockResolvedValue({ success: true, session: { phone: '9876543210', orderIds: [] } }),
   signCustomerSession: vi.fn().mockResolvedValue('token'),
@@ -44,13 +49,33 @@ function stubDb() {
     chain.eq = () => chain;
     chain.in = () => chain;
     chain.is = () => chain;
-    chain.maybeSingle = () => Promise.resolve({ data: null, error: null });
-    chain.single = () => {
-      if (table === 'restaurant_settings') {
-        return Promise.resolve({ data: { min_order_amount: 0, open_time: '00:00', close_time: '23:59' }, error: null });
+    chain.maybeSingle = () => {
+      if (table === 'restaurant_settings_v2') {
+        return Promise.resolve({
+          data: {
+            delivery_enabled: true,
+            max_delivery_radius: 25,
+            min_order_amount: 0,
+            open_time: null,
+            close_time: null,
+          },
+          error: null,
+        });
       }
+      return Promise.resolve({ data: null, error: null });
+    };
+    chain.single = () => {
       if (table === 'app_settings') {
-        return Promise.resolve({ data: { delivery_enabled: true, max_delivery_radius: 25 }, error: null });
+        return Promise.resolve({
+          data: {
+            delivery_fee_upto_2_km: 30,
+            delivery_fee_upto_3_km: 35,
+            delivery_fee_upto_5_km: 45,
+            delivery_fee_after_5_base: 15,
+            delivery_fee_after_5_per_km: 7,
+          },
+          error: null,
+        });
       }
       return Promise.resolve({ data: null, error: null });
     };

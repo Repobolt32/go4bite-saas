@@ -9,8 +9,25 @@ const ownerMocks = vi.hoisted(() => ({
   mockInitiateRefund: vi.fn().mockResolvedValue({ success: true }),
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  mockRequireTenantId: vi.fn(),
+  mockTenantDb: vi.fn(),
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   initiateRefund: ownerMocks.mockInitiateRefund,
+}));
+
+// Real tenantDb just delegates to supabaseAdmin with an extra restaurant_id
+// filter; the pass-through keeps the per-table chains and proves the call site
+// passes the request tenant.
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.mockRequireTenantId,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: tenantMocks.mockTenantDb,
 }));
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
@@ -72,6 +89,15 @@ describe('stage-3 cancellation creates a return record (Part C)', () => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     ownerMocks.mockInitiateRefund.mockResolvedValue({ success: true });
+    tenantMocks.mockRequireTenantId.mockResolvedValue('tenant-a');
+    tenantMocks.mockTenantDb.mockImplementation((_tenantId: string) => ({
+      select: (table: string, columns = '*') => mocks.mockFrom(table).select(columns),
+      insert: (table: string, rows: unknown) => mocks.mockFrom(table).insert(rows),
+      update: (table: string, patch: unknown) => mocks.mockFrom(table).update(patch),
+      upsert: (table: string, rows: unknown, onConflict: string) =>
+        mocks.mockFrom(table).upsert(rows, { onConflict }),
+      delete: (table: string) => mocks.mockFrom(table).delete(),
+    }));
   });
 
   it('inserts a pending order_returns row for a rider-assigned dispatched order', async () => {
@@ -108,6 +134,8 @@ describe('stage-3 cancellation creates a return record (Part C)', () => {
     expect(inserted).toEqual(
       expect.objectContaining({ order_id: VALID_ORDER, rider_id: 'r1', batch_id: null, status: 'pending' }),
     );
+    expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
+    expect(mocks.mockFrom).toHaveBeenCalledWith('order_returns');
   });
 
   it('does not create a return record when no rider was assigned', async () => {

@@ -10,8 +10,25 @@ const ownerMocks = vi.hoisted(() => ({
   mockInitiateRefund: vi.fn().mockResolvedValue({ success: true }),
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  mockRequireTenantId: vi.fn(),
+  mockTenantDb: vi.fn(),
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   initiateRefund: ownerMocks.mockInitiateRefund,
+}));
+
+// Real tenantDb just delegates to supabaseAdmin with an extra restaurant_id
+// filter; the pass-through keeps the per-table chains and proves the call site
+// passes the request tenant.
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.mockRequireTenantId,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: tenantMocks.mockTenantDb,
 }));
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
@@ -54,6 +71,15 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true });
+    tenantMocks.mockRequireTenantId.mockResolvedValue('tenant-a');
+    tenantMocks.mockTenantDb.mockImplementation((_tenantId: string) => ({
+      select: (table: string, columns = '*') => mocks.mockFrom(table).select(columns),
+      insert: (table: string, rows: unknown) => mocks.mockFrom(table).insert(rows),
+      update: (table: string, patch: unknown) => mocks.mockFrom(table).update(patch),
+      upsert: (table: string, rows: unknown, onConflict: string) =>
+        mocks.mockFrom(table).upsert(rows, { onConflict }),
+      delete: (table: string) => mocks.mockFrom(table).delete(),
+    }));
   });
 
   it('cancel: survivor gets batch_id NULL, batch_index NULL, solo earning restored', async () => {
@@ -116,6 +142,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
     // i.e., captured update has no stale index
     expect((capturedSurvivorUpdate as Record<string, unknown>)['batch_index']).toBeNull();
     expect((capturedSurvivorUpdate as Record<string, unknown>)['batch_id']).toBeNull();
+    expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
   });
 
   it('deleteOrder (soft-delete): survivor gets batch_id NULL, batch_index NULL, solo earning restored', async () => {

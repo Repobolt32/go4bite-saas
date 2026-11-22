@@ -17,6 +17,16 @@ let admin: SupabaseClient;
 describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
   it('corrects a tampered client total to the recomputed value', async () => {
     admin = createClient(supabaseUrl, serviceKey);
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the order fixture');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
     const p_order = {
       customer_name: TAG,
       customer_phone: '9000000001',
@@ -34,6 +44,7 @@ describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
     const p_items = [{ menu_item_id: null, price_at_order: 100, quantity: 2 }];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { data: orderId, error } = await admin.rpc('create_order_with_items' as any, {
+      p_restaurant_id: tenant.id,
       p_order,
       p_items,
     });

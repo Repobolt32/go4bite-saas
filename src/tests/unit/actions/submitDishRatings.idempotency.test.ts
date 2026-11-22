@@ -2,14 +2,21 @@ import { it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   const single = vi.fn();
-  const eq = vi.fn(() => ({ single }));
-  const select = vi.fn(() => ({ eq, single }));
+  const chain: Record<string, unknown> = {};
+  const eq = vi.fn(() => chain);
+  const select = vi.fn(() => chain);
+  chain.select = select;
+  chain.eq = eq;
+  chain.single = single;
   const upsert = vi.fn().mockResolvedValue({ error: null });
   return { from: vi.fn(() => ({ select, upsert })), single, upsert };
 });
 const auth = vi.hoisted(() => ({ verifyCustomerSession: vi.fn(), verifyAdminSession: vi.fn() }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: auth.verifyCustomerSession,
   verifyAdminSession: auth.verifyAdminSession,

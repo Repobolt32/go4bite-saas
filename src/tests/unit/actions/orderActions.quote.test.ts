@@ -14,6 +14,10 @@ vi.mock('@/lib/rateLimit', () => ({ rateLimit: rateLimitMock.rateLimit }));
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => ({ get: (name: string) => (name === 'x-real-ip' ? '203.0.113.9' : null) })),
 }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
 vi.mock('@/lib/razorpayCredentials', () => ({
   PaymentTenantError: class PaymentTenantError extends Error {
     constructor(m: string) {
@@ -41,11 +45,24 @@ const validInput: OrderInput = {
 };
 
 const chainFor = (table: string) => {
+  // tenantDb.select() already appends .eq('restaurant_id'); the source then
+  // adds its own filter(s) before the terminal call.
   if (table === 'menu_items')
-    return { select: () => ({ eq: () => ({ in: async () => ({ data: [{ id: 'item1', price: 200, name: 'Pizza' }], error: null }) }) }) };
-  if (table === 'offers') return { select: () => ({ eq: async () => ({ data: [], error: null }) }) };
-  if (table === 'restaurant_settings') return { select: () => ({ eq: () => ({ single: async () => ({ data: null, error: null }) }) }) };
-  if (table === 'app_settings') return { select: () => ({ eq: () => ({ single: async () => ({ data: null, error: null }) }) }) };
+    return { select: () => ({ eq: () => ({ eq: () => ({ in: async () => ({ data: [{ id: 'item1', price: 200, name: 'Pizza' }], error: null }) }) }) }) };
+  if (table === 'offers') return { select: () => ({ eq: () => ({ eq: async () => ({ data: [], error: null }) }) }) };
+  if (table === 'restaurant_settings_v2')
+    return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+  if (table === 'restaurant_profile')
+    return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+  if (table === 'app_settings')
+    return {
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: null, error: null }),
+          maybeSingle: async () => ({ data: null, error: null }),
+        }),
+      }),
+    };
   throw new Error(`quote test: unexpected table ${table}`);
 };
 
@@ -168,8 +185,8 @@ describe('quoteOrder (price preview — no DB write)', () => {
       const openTime = formatHours(openMinutes);
       const closeTime = formatHours(closeMinutes);
       svc.from.mockImplementation((table: string) =>
-        table === 'restaurant_settings'
-          ? { select: () => ({ eq: () => ({ single: async () => ({ data: { open_time: openTime, close_time: closeTime }, error: null }) }) }) }
+        table === 'restaurant_settings_v2'
+          ? { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { open_time: openTime, close_time: closeTime }, error: null }) }) }) }
           : chainFor(table)
       );
       const result = await quoteOrder(validInput);
@@ -185,7 +202,7 @@ describe('quoteOrder (price preview — no DB write)', () => {
   it('fails with the same menu-unavailable error as createOrder', async () => {
     svc.from.mockImplementation((table: string) =>
       table === 'menu_items'
-        ? { select: () => ({ eq: () => ({ in: async () => ({ data: [], error: null }) }) }) }
+        ? { select: () => ({ eq: () => ({ eq: () => ({ in: async () => ({ data: [], error: null }) }) }) }) }
         : chainFor(table)
     );
     const result = await quoteOrder(validInput);

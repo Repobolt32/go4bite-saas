@@ -44,6 +44,13 @@ describe.skipIf(!isDBConfigured)('P7 usage counts only billable delivered orders
     expect(countBefore.success).toBe(true);
 
     try {
+      const tenantRes = await client.query(
+        'SELECT id FROM public.restaurants WHERE restaurant_id = $1',
+        [process.env.NEXT_PUBLIC_RESTO_ID]
+      );
+      const tenantId = tenantRes.rows[0]?.id as string;
+      if (!tenantId) throw new Error('Deployment tenant not found');
+
       const insert = async (
         label: string,
         orderStatus: string,
@@ -52,11 +59,11 @@ describe.skipIf(!isDBConfigured)('P7 usage counts only billable delivered orders
         await client.query(
           `INSERT INTO public.orders
              (customer_name, customer_phone, delivery_address, payment_method,
-              payment_status, total_amount, items, order_status, created_at)
+              payment_status, total_amount, items, order_status, created_at, restaurant_id)
            VALUES ($1, '9000000007', 'P7 VC address', 'online', $2, 100,
-                   '[]'::jsonb, $3, now())
+                   '[]'::jsonb, $3, now(), $4)
            RETURNING id`,
-          [`${TAG}-${label}`, paymentStatus, orderStatus]
+          [`${TAG}-${label}`, paymentStatus, orderStatus, tenantId]
         );
       };
 

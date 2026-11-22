@@ -41,6 +41,12 @@ vi.mock('next/headers', () => ({
     get: vi.fn(),
     delete: vi.fn(),
   }),
+  headers: vi.fn().mockResolvedValue(new Headers()),
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
 }));
 
 vi.mock('@/lib/rateLimit', () => ({
@@ -93,6 +99,7 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
 
   beforeEach(() => {
     vi.clearAllMocks();
+    process.env.NEXT_PUBLIC_ENABLE_COD = 'true';
     authMocks.verifyCustomerSession.mockResolvedValue({
       success: true,
       session: { phone: '9876543210', orderIds: ['order-cancel-1'] },
@@ -113,9 +120,11 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                maybeSingle: vi.fn().mockResolvedValue({
-                  data: { id: 'existing-order-id', customer_name: 'John Doe', total_amount: 200 },
-                  error: null,
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockResolvedValue({
+                    data: { id: 'existing-order-id', customer_name: 'John Doe', total_amount: 200 },
+                    error: null,
+                  }),
                 }),
               }),
             }),
@@ -148,7 +157,9 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+                }),
               }),
             }),
           };
@@ -157,9 +168,11 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                in: vi.fn().mockResolvedValue({
-                  data: [{ id: 'item-1', name: 'Real Paneer Butter Masala', price: 200, is_available: true }],
-                  error: null,
+                eq: vi.fn().mockReturnValue({
+                  in: vi.fn().mockResolvedValue({
+                    data: [{ id: 'item-1', name: 'Real Paneer Butter Masala', price: 200, is_available: true }],
+                    error: null,
+                  }),
                 }),
               }),
             }),
@@ -168,18 +181,29 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
         if (table === 'offers') {
           return {
             select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              }),
             }),
           };
         }
-        if (table === 'restaurant_settings') {
+        if (table === 'restaurant_settings_v2') {
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({
-                  data: { online_status: true, min_order_amount: 0, open_time: null, close_time: null },
+                maybeSingle: vi.fn().mockResolvedValue({
+                  data: { delivery_enabled: true, max_delivery_radius: 10, min_order_amount: 0, open_time: null, close_time: null },
                   error: null,
                 }),
+              }),
+            }),
+          };
+        }
+        if (table === 'restaurant_profile') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: { tax_enabled: false, gst_rate: 0 }, error: null }),
               }),
             }),
           };
@@ -229,9 +253,11 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                in: vi.fn().mockResolvedValue({
-                  data: [{ id: 'item-1', name: 'Drink', price: 50, is_available: true }],
-                  error: null,
+                eq: vi.fn().mockReturnValue({
+                  in: vi.fn().mockResolvedValue({
+                    data: [{ id: 'item-1', name: 'Drink', price: 50, is_available: true }],
+                    error: null,
+                  }),
                 }),
               }),
             }),
@@ -240,18 +266,29 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
         if (table === 'offers') {
           return {
             select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              }),
             }),
           };
         }
-        if (table === 'restaurant_settings') {
+        if (table === 'restaurant_settings_v2') {
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({
-                  data: { online_status: true, min_order_amount: 199, open_time: null, close_time: null },
+                maybeSingle: vi.fn().mockResolvedValue({
+                  data: { delivery_enabled: true, max_delivery_radius: null, min_order_amount: 199, open_time: null, close_time: null },
                   error: null,
                 }),
+              }),
+            }),
+          };
+        }
+        if (table === 'restaurant_profile') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: { tax_enabled: false, gst_rate: 0 }, error: null }),
               }),
             }),
           };
@@ -315,9 +352,11 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                in: vi.fn().mockResolvedValue({
-                  data: [{ id: 'item-1', name: 'Meal', price: 200, is_available: true }],
-                  error: null,
+                eq: vi.fn().mockReturnValue({
+                  in: vi.fn().mockResolvedValue({
+                    data: [{ id: 'item-1', name: 'Meal', price: 200, is_available: true }],
+                    error: null,
+                  }),
                 }),
               }),
             }),
@@ -326,19 +365,30 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
         if (table === 'offers') {
           return {
             select: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              }),
             }),
           };
         }
-        if (table === 'restaurant_settings') {
+        if (table === 'restaurant_settings_v2') {
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({
-                  // Set operating hours to 00:00 - 00:01 (closed almost always)
-                  data: { online_status: true, min_order_amount: 0, open_time: '04:00', close_time: '04:01' },
+                maybeSingle: vi.fn().mockResolvedValue({
+                  // Set operating hours to 04:00 - 04:01 (closed almost always)
+                  data: { delivery_enabled: true, max_delivery_radius: null, min_order_amount: 0, open_time: '04:00', close_time: '04:01' },
                   error: null,
                 }),
+              }),
+            }),
+          };
+        }
+        if (table === 'restaurant_profile') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: { tax_enabled: false, gst_rate: 0 }, error: null }),
               }),
             }),
           };
@@ -395,15 +445,17 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({
-                  data: {
-                    id: 'order-cancel-1',
-                    order_status: 'confirmed',
-                    payment_status: 'pending',
-                    created_at: new Date().toISOString(),
-                    customer_phone: '9876543210',
-                  },
-                  error: null,
+                eq: vi.fn().mockReturnValue({
+                  single: vi.fn().mockResolvedValue({
+                    data: {
+                      id: 'order-cancel-1',
+                      order_status: 'confirmed',
+                      payment_status: 'pending',
+                      created_at: new Date().toISOString(),
+                      customer_phone: '9876543210',
+                    },
+                    error: null,
+                  }),
                 }),
               }),
             }),

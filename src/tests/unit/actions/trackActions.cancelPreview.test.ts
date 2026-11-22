@@ -9,6 +9,10 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: vi.fn(async () => ({
     success: true,

@@ -19,9 +19,22 @@ describe.skipIf(!isDBConfigured)('Batch RPC guards: join_batch_held_pair', () =>
   const riderIds: string[] = [];
   const batchIds: string[] = [];
   const tag = `RPC${Date.now().toString(36)}`;
+  let tenantId = '';
 
-  beforeAll(() => {
+  beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
+
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the batch fixture');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantId = tenant.id as string;
   });
 
   afterAll(async () => {
@@ -77,6 +90,7 @@ describe.skipIf(!isDBConfigured)('Batch RPC guards: join_batch_held_pair', () =>
         duration_seconds: 300,
         prep_deadline: '2099-01-01T00:00:00.000Z',
         friendly_id: `TEST-${tag}-${suffix}`,
+        restaurant_id: tenantId,
       })
       .select('id')
       .single();
@@ -86,6 +100,7 @@ describe.skipIf(!isDBConfigured)('Batch RPC guards: join_batch_held_pair', () =>
 
   function rpcArgs(batchId: string, a: string, b: string, riderId: string, tripKm: number) {
     return {
+      p_restaurant_id: tenantId,
       p_batch_id: batchId,
       p_order_a_id: a,
       p_order_b_id: b,

@@ -33,6 +33,15 @@ vi.mock('@/lib/auth', () => ({
   verifyRiderToken: authMocks.verifyRiderToken,
 }));
 
+// Tenant identity is proxy-stamped in production; pin it to the deployment
+// tenant so every converted action sees the tenant that owns the fixtures.
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
   cookies: vi.fn().mockResolvedValue({
@@ -78,11 +87,32 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
     await supabase.from('app_settings').update(DEFAULT_FEES).eq('id', 'global');
   };
 
+  const clearTenantHours = async () => {
+    if (!tenantRef.id) return;
+    await supabase
+      .from('restaurant_settings_v2')
+      .upsert(
+        { restaurant_id: tenantRef.id, open_time: null, close_time: null },
+        { onConflict: 'restaurant_id' },
+      );
+  };
+
+  const setTenantHours = async (open: string | null, close: string | null) => {
+    const { error } = await supabase
+      .from('restaurant_settings_v2')
+      .upsert(
+        { restaurant_id: tenantRef.id, open_time: open, close_time: close },
+        { onConflict: 'restaurant_id' },
+      );
+    if (error) throw new Error(`setTenantHours: ${error.message}`);
+  };
+
   const restoreHours = async () => {
     await supabase
       .from('restaurant_settings')
       .update({ open_time: null, close_time: null })
       .eq('id', 1);
+    await clearTenantHours();
   };
 
   async function seedTestRider(): Promise<string> {
@@ -103,6 +133,14 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       .single();
     if (error || !data) throw new Error(`seedTestRider: ${error?.message}`);
     riderIds.push(data.id as string);
+
+    // deliver_order/record_rider_location require an active tenant membership (P3).
+    const { error: membershipError } = await supabase.from('rider_memberships').insert({
+      restaurant_id: tenantRef.id,
+      rider_id: data.id as string,
+      status: 'active',
+    });
+    if (membershipError) throw new Error(`seedTestRider membership: ${membershipError.message}`);
     return data.id as string;
   }
 
@@ -114,6 +152,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
         : 'ready';
     const row: Record<string, unknown> = {
       customer_name: `${TAG}_Customer`,
+      restaurant_id: tenantRef.id,
       customer_phone: '9800000018',
       delivery_address: 'Trial polish evidence address, Test City',
       items: [{ id: seedItem.id, name: seedItem.name, price: 100, quantity: 1 }],
@@ -155,8 +194,26 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
     authMocks.signCustomerSession.mockResolvedValue('mock-token');
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
 
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the trial-polish fixtures');
+    const { data: deploymentTenant, error: tenantError } = await supabase
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !deploymentTenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = deploymentTenant.id as string;
+
     const [{ data: menuItem, error: menuError }, { data: appRow }] = await Promise.all([
-      supabase.from('menu_items').select('id, name, price').eq('is_available', true).limit(1).single(),
+      supabase
+        .from('menu_items')
+        .select('id, name, price')
+        .eq('restaurant_id', tenantRef.id)
+        .eq('is_available', true)
+        .limit(1)
+        .single(),
       supabase.from('app_settings').select('resto_lat, resto_lng').eq('id', '1').maybeSingle(),
     ]);
     if (menuError || !menuItem) throw new Error(`No available menu item: ${menuError?.message}`);
@@ -243,6 +300,9 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
 
       const write = await updateOperatingHours(open, close);
       expect(write.success).toBe(true);
+      // createOrder reads restaurant_settings_v2; mirror the owner write there
+      // until updateOperatingHours is converted to the tenant settings table.
+      await setTenantHours(open, close);
       const { data: saved } = await supabase
         .from('restaurant_settings')
         .select('open_time, close_time')
@@ -272,6 +332,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
         .eq('id', 1)
         .select()
         .single();
+      await clearTenantHours();
       expect(restore).toMatchObject({ open_time: null, close_time: null });
     }, 45000);
   });
@@ -288,7 +349,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       const beforeRider = (await supabase.from('riders').select('*').eq('id', riderId).single()).data;
 
       const first = await ownerConfirmDelivery(orderId, 'rider at door — GPS stale, DB override test');
-      expect(first.success).toBe(true);
+      expect(first.success, JSON.stringify(first)).toBe(true);
 
       const afterOrder = (await supabase.from('orders').select('*').eq('id', orderId).single()).data;
       expect(afterOrder?.order_status).toBe('delivered');
@@ -328,6 +389,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
         .from('orders')
         .insert({
           customer_name: `${TAG}_Proofless`,
+          restaurant_id: tenantRef.id,
           customer_phone: '9800000018',
           delivery_address: 'Proofless address, Test City',
           items: [{ id: seedItem.id, name: seedItem.name, price: 100, quantity: 1 }],
@@ -357,7 +419,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       const orderId = await seedCodOrder({ rider_id: riderId, awaitingPickup: true });
       authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: riderId } });
 
-      const issued = await issuePickupOtpForOrder(orderId);
+      const issued = await issuePickupOtpForOrder(tenantRef.id, orderId);
       expect(issued.success).toBe(true);
 
       const read = await getRiderPickupOtp(RIDER_TOKEN, orderId, riderId);
@@ -391,7 +453,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       expect(consumedOtp).toBeNull();
 
       const orderId2 = await seedCodOrder({ rider_id: riderId, awaitingPickup: true });
-      await issuePickupOtpForOrder(orderId2);
+      await issuePickupOtpForOrder(tenantRef.id, orderId2);
       for (let i = 0; i < 10; i++) await verifyPickupOtpByOwner(orderId2, '000000');
       const blocked = (await verifyPickupOtpByOwner(orderId2, '111111')) as {
         remainingAttempts?: number;

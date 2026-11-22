@@ -19,10 +19,22 @@ const TAG = `VC52${Date.now().toString().slice(-6)}`;
 describe.skipIf(!isDBConfigured)('VC-5.2 delivery-proof invariant (DB)', () => {
   let admin: SupabaseClient;
   let riderId = '';
+  let tenantId = '';
   const orderIds: string[] = [];
 
   beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
+
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the delivery-proof fixture');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) throw new Error(`seed tenant: ${tenantError?.message}`);
+    tenantId = tenant.id as string;
+
     const { data: rider, error } = await admin
       .from('riders')
       .insert({
@@ -53,6 +65,7 @@ describe.skipIf(!isDBConfigured)('VC-5.2 delivery-proof invariant (DB)', () => {
       total_amount: 100,
       items: [{ name: 'Invariant Dish', price: 100, quantity: 1 }],
       rider_id: riderId,
+      restaurant_id: tenantId,
       ...overrides,
     };
   }

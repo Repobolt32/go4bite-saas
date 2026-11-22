@@ -59,6 +59,11 @@ vi.mock('razorpay/dist/utils/razorpay-utils', () => ({
   validatePaymentVerification: rzpMocks.validatePaymentVerification,
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 import { verifyPaymentSignature } from '@/app/actions/orderActions';
 
 describe('VC-3.2: Payment verification is not an anonymous oracle', () => {
@@ -92,17 +97,19 @@ describe('VC-3.2: Payment verification is not an anonymous oracle', () => {
     mocks.mockFrom.mockReturnValue({
       select: () => ({
         eq: () => ({
-          single: () =>
-            Promise.resolve({
-              data: {
-                id: 'victim-order-uuid',
-                customer_phone: '1111111111',
-                payment_status: 'pending',
-                total_amount: 500,
-                restaurant_id: null,
-              },
-              error: null,
-            }),
+          eq: () => ({
+            single: () =>
+              Promise.resolve({
+                data: {
+                  id: 'victim-order-uuid',
+                  customer_phone: '1111111111',
+                  payment_status: 'pending',
+                  total_amount: 500,
+                  restaurant_id: null,
+                },
+                error: null,
+              }),
+          }),
         }),
       }),
     });
@@ -123,24 +130,28 @@ describe('VC-3.2: Payment verification is not an anonymous oracle', () => {
     mocks.mockFrom.mockReturnValue({
       select: () => ({
         eq: () => ({
-          single: () =>
-            Promise.resolve({
-              data: {
-                id: 'my-order-uuid',
-                customer_phone: '9876543210',
-                payment_status: 'pending',
-                total_amount: 500,
-                restaurant_id: null,
-              },
-              error: null,
-            }),
+          eq: () => ({
+            single: () =>
+              Promise.resolve({
+                data: {
+                  id: 'my-order-uuid',
+                  customer_phone: '9876543210',
+                  payment_status: 'pending',
+                  total_amount: 500,
+                  restaurant_id: null,
+                },
+                error: null,
+              }),
+          }),
         }),
       }),
       update: () => ({
         eq: () => ({
           eq: () => ({
-            select: () => ({
-              single: () => Promise.resolve({ data: { id: 'my-order-uuid' }, error: null }),
+            eq: () => ({
+              select: () => ({
+                single: () => Promise.resolve({ data: { id: 'my-order-uuid' }, error: null }),
+              }),
             }),
           }),
         }),

@@ -49,6 +49,11 @@ vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue({ get: vi.fn() }),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
 }));
@@ -298,7 +303,7 @@ describe('Issue 3 — zero-refund paid order must not be flagged requires_refund
     db.from.mockImplementation((table: string) => {
       if (table === 'orders') {
         return {
-          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }),
+          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }) }),
           update: upd.update,
         };
       }
@@ -361,7 +366,7 @@ describe('Issue 4 — pending-captured payment must be flagged in the primary at
     db.from.mockImplementation((table: string) => {
       if (table === 'orders') {
         return {
-          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }),
+          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }) }),
           update: upd.update,
         };
       }
@@ -429,7 +434,7 @@ describe('Issue 5 — return-leg failure warning must survive alongside refund w
     db.from.mockImplementation((table: string) => {
       if (table === 'orders') {
         return {
-          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }),
+          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }) }),
           update: upd.update,
         };
       }

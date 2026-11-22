@@ -29,8 +29,25 @@ const razorpayPkg = vi.hoisted(() => ({
   refund: vi.fn(),
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  mockRequireTenantId: vi.fn(),
+  mockTenantDb: vi.fn(),
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: db.from, rpc: db.rpc },
+}));
+
+// Real tenantDb just delegates to supabaseAdmin with an extra restaurant_id
+// filter; the pass-through keeps the per-table chains and proves the call site
+// passes the request tenant.
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.mockRequireTenantId,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: tenantMocks.mockTenantDb,
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -181,6 +198,15 @@ beforeEach(() => {
   razorpayPkg.refund.mockReset();
   process.env.RAZORPAY_KEY_SECRET = 'test_secret';
   process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test';
+  tenantMocks.mockRequireTenantId.mockResolvedValue('tenant-a');
+  tenantMocks.mockTenantDb.mockImplementation((_tenantId: string) => ({
+    select: (table: string, columns = '*') => db.from(table).select(columns),
+    insert: (table: string, rows: unknown) => db.from(table).insert(rows),
+    update: (table: string, patch: unknown) => db.from(table).update(patch),
+    upsert: (table: string, rows: unknown, onConflict: string) =>
+      db.from(table).upsert(rows, { onConflict }),
+    delete: (table: string) => db.from(table).delete(),
+  }));
 });
 
 describe('3.5 refund flag must persist razorpay_payment_id', () => {

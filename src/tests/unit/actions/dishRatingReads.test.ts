@@ -12,6 +12,9 @@ const auth = vi.hoisted(() => ({ verifyCustomerSession: vi.fn(), verifyAdminSess
 const rl = vi.hoisted(() => ({ rateLimit: vi.fn(() => ({ allowed: true })) }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+}));
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: auth.verifyCustomerSession,
   verifyAdminSession: auth.verifyAdminSession,

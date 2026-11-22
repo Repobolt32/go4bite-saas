@@ -36,6 +36,11 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
   }),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
@@ -2037,7 +2042,9 @@ describe('ownerActions', () => {
       return {
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data, error }),
+            eq: vi.fn().mockReturnValue({
+              single: vi.fn().mockResolvedValue({ data, error }),
+            }),
           }),
         }),
       };
@@ -2047,9 +2054,11 @@ describe('ownerActions', () => {
       return {
         update: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              select: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({ data, error }),
+            eq: vi.fn().mockReturnValue({
+              in: vi.fn().mockReturnValue({
+                select: vi.fn().mockReturnValue({
+                  single: vi.fn().mockResolvedValue({ data, error }),
+                }),
               }),
             }),
           }),
@@ -2060,7 +2069,9 @@ describe('ownerActions', () => {
     function refundedUpdateChain() {
       const updateSpy = vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
-          in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
+          eq: vi.fn().mockReturnValue({
+            in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
+          }),
         }),
       });
       return { update: updateSpy, spy: updateSpy };
@@ -2069,7 +2080,9 @@ describe('ownerActions', () => {
     function requiresRefundUpdateChain() {
       const updateSpy = vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
-          in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
+          eq: vi.fn().mockReturnValue({
+            in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
+          }),
         }),
       });
       return { update: updateSpy, spy: updateSpy };
@@ -2094,7 +2107,7 @@ describe('ownerActions', () => {
       const result = await initiateRefund(ORDER_ID);
 
       expect(result.success).toBe(true);
-      expect(verification.spy).toHaveBeenCalledWith(expect.objectContaining({ payment_status: 'refunded', refund_status: 'refunded', refunded_amount: 400 }), { count: 'exact' });
+      expect(verification.spy).toHaveBeenCalledWith(expect.objectContaining({ payment_status: 'refunded', refund_status: 'refunded', refunded_amount: 400 }));
       // and never back to 'paid':
       const allUpdates = [claim.update, verification.spy] as unknown as ReturnType<typeof vi.fn>[];
       const paidCalls = allUpdates.some(fn => {
@@ -2125,7 +2138,7 @@ describe('ownerActions', () => {
 
       const result = await initiateRefund(ORDER_ID);
       expect(result.success).toBe(false);
-      expect(verification.spy).toHaveBeenCalledWith({ payment_status: 'requires_refund' }, { count: 'exact' });
+      expect(verification.spy).toHaveBeenCalledWith({ payment_status: 'requires_refund' });
       expect(verification.spy).not.toHaveBeenCalledWith({ payment_status: 'paid' } as unknown as never);
     });
 
@@ -2201,10 +2214,9 @@ describe('ownerActions', () => {
       const result = await initiateRefund(ORDER_ID);
 
       expect(result.success).toBe(true);
-      expect(rzpFactory.getRazorpayClient).toHaveBeenCalledWith('tenant-a');
+      expect(rzpFactory.getRazorpayClient).toHaveBeenCalledWith('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
       expect(verification.spy).toHaveBeenCalledWith(
-        expect.objectContaining({ payment_status: 'refunded', refund_status: 'refunded', refunded_amount: 400 }),
-        { count: 'exact' }
+        expect.objectContaining({ payment_status: 'refunded', refund_status: 'refunded', refunded_amount: 400 })
       );
     });
   });

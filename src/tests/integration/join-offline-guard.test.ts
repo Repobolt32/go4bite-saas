@@ -19,6 +19,17 @@ const orderIds: string[] = [];
 describe.skipIf(!isDBConfigured)('HUNT-007 offline batch backstop (live)', () => {
   it('rejects an offline rider join with rows unchanged', async () => {
     admin = createClient(supabaseUrl, serviceKey);
+
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the HUNT-007 fixture');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) throw new Error(`seed tenant: ${tenantError?.message}`);
+    const tenantId = tenant.id as string;
+
     const { data: rider, error: riderError } = await admin
       .from('riders')
       .insert({
@@ -49,6 +60,7 @@ describe.skipIf(!isDBConfigured)('HUNT-007 offline batch backstop (live)', () =>
           items: [{ name: 'X', quantity: 1, price: 100 }],
           order_status: 'ready',
           rider_id: rider,
+          restaurant_id: tenantId,
           lat,
           lng,
           distance_km: 1.5,
@@ -66,6 +78,7 @@ describe.skipIf(!isDBConfigured)('HUNT-007 offline batch backstop (live)', () =>
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { error } = await admin.rpc('join_batch' as any, {
+      p_restaurant_id: tenantId,
       p_batch_id: batchId,
       p_order_a_id: a,
       p_order_b_id: b,

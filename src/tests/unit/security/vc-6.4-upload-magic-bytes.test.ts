@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { storage: { from: mocks.from } },
 }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'tenant-a'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.verifyAdminSession,
 }));
@@ -91,7 +95,7 @@ describe('VC-6.4 upload magic-byte validation', () => {
     expect(mocks.upload).toHaveBeenCalledTimes(1);
 
     const [path, buffer, options] = mocks.upload.mock.calls[0] as [string, Buffer, Record<string, unknown>];
-    expect(path).toMatch(/^dishes\/[a-z0-9]+-\d+\.png$/);
+    expect(path).toMatch(/^tenant-a\/[a-z0-9]+-\d+\.png$/);
     expect(options.contentType).toBe('image/png');
     expect(Buffer.isBuffer(buffer)).toBe(true);
   });

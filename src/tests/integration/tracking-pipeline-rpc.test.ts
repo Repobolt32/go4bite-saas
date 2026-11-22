@@ -1,12 +1,27 @@
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 
 const TAG = `tracking-rpc-${Date.now()}`;
 let riderId: string | null = null;
 let orderId: string | null = null;
 let readyOrderId: string | null = null;
+let tenantId = '';
 
 describe('record_rider_location RPC (live DB)', () => {
+  beforeAll(async () => {
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the tracking fixture');
+    const { data: tenant, error: tenantError } = await supabaseAdmin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantId = tenant.id as string;
+  });
+
   it('stamps rider presence, history, and the active order trip fields in one call', async () => {
     const { data: rider, error: riderError } = await supabaseAdmin
       .from('riders')
@@ -23,6 +38,15 @@ describe('record_rider_location RPC (live DB)', () => {
     riderId = rider?.id ?? null;
     expect(riderId).toBeTruthy();
 
+    // P3 gate: record_rider_location only accepts riders with an active
+    // membership in the tenant. Seed the prerequisite for the fixture rider.
+    const { error: membershipError } = await supabaseAdmin.from('rider_memberships').insert({
+      restaurant_id: tenantId,
+      rider_id: riderId,
+      status: 'active',
+    });
+    expect(membershipError).toBeNull();
+
     const { data: order, error: orderError } = await supabaseAdmin
       .from('orders')
       .insert({
@@ -35,6 +59,7 @@ describe('record_rider_location RPC (live DB)', () => {
         order_status: 'out_for_delivery',
         pickup_otp_verified_at: new Date().toISOString(),
         rider_id: riderId,
+        restaurant_id: tenantId,
         lat: 24.8,
         lng: 85.02,
       })
@@ -45,6 +70,7 @@ describe('record_rider_location RPC (live DB)', () => {
     expect(orderId).toBeTruthy();
 
     const { error: rpcError } = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId,
       p_rider_id: riderId as string,
       p_lat: 24.79,
       p_lng: 85.01,
@@ -91,6 +117,7 @@ describe('record_rider_location RPC (live DB)', () => {
         payment_method: 'cod',
         order_status: 'ready',
         rider_id: riderId,
+        restaurant_id: tenantId,
         lat: 24.81,
         lng: 85.03,
       })
@@ -101,6 +128,7 @@ describe('record_rider_location RPC (live DB)', () => {
     expect(readyOrderId).toBeTruthy();
 
     const { error: rpcError } = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId,
       p_rider_id: riderId as string,
       p_lat: 24.79,
       p_lng: 85.01,
@@ -134,12 +162,14 @@ describe('record_rider_location RPC (live DB)', () => {
       .eq('rider_id', riderId as string);
 
     const first = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId,
       p_rider_id: riderId as string,
       p_lat: 24.79,
       p_lng: 85.01,
       p_order_stamps: [{ order_id: orderId, eta_minutes: 33 }],
     });
     const second = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId,
       p_rider_id: riderId as string,
       p_lat: 24.795,
       p_lng: 85.012,

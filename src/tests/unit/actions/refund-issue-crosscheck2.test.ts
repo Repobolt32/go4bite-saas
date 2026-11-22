@@ -48,6 +48,11 @@ vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue({ get: vi.fn() }),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
 }));
@@ -282,7 +287,7 @@ describe('NEW-C — pending-captured cancel is a single atomic write (no strandi
     db.from.mockImplementation((table: string) => {
       if (table === 'orders') {
         return {
-          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }),
+          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }) }),
           update: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
             updates.push({ ...payload });
             return qLink({
@@ -355,7 +360,7 @@ describe('NEW-D — .is(rider_id, <uuid>) breaks every stage-2/3 customer cancel
     db.from.mockImplementation((table: string) => {
       if (table === 'orders') {
         return {
-          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: orderRow, error: null }) }) }),
+          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: orderRow, error: null }) }) }) }),
           update: (builder as { update: unknown }).update,
         };
       }

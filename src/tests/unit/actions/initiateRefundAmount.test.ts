@@ -23,10 +23,18 @@ vi.mock('@/lib/orderRoute', () => ({ ensureOrderRoutePolyline: vi.fn() }));
 vi.mock('@/lib/razorpay', () => ({
   getRazorpayClient: vi.fn(async () => ({ payments: { fetch: fetchPayment, refund } })),
 }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => '11111111-1111-4111-8111-111111111111',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: () => ({
-      select: () => ({ eq: () => ({ single: orderSingle }) }),
+      select: () => {
+        const chain = { eq: () => chain, single: orderSingle };
+        return chain;
+      },
       update: (...args: unknown[]) => {
         orderUpdate(...args);
         const chain = {
@@ -187,9 +195,6 @@ describe('initiateRefund amount override', () => {
 
     expect(res.success).toBe(true);
     expect(refund).not.toHaveBeenCalled();
-    expect(orderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ payment_status: 'refunded' }),
-      expect.anything(),
-    );
+    expect(orderUpdate).toHaveBeenCalledWith(expect.objectContaining({ payment_status: 'refunded' }));
   });
 });

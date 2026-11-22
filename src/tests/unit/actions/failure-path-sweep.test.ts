@@ -81,6 +81,11 @@ vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/app/actions/distanceActions', () => ({
   getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
 }));
@@ -113,6 +118,7 @@ type Chain = {
   update: ReturnType<typeof vi.fn>;
   insert: ReturnType<typeof vi.fn>;
   single: ReturnType<typeof vi.fn>;
+  maybeSingle: ReturnType<typeof vi.fn>;
   then: (resolve: (v: unknown) => void) => void;
 };
 
@@ -148,7 +154,7 @@ function tableChain(table: string): Chain {
         error: currentRider ? null : { message: 'Not found' },
       });
     }
-    if (table === 'restaurant_settings') {
+    if (table === 'restaurant_settings_v2') {
       return Promise.resolve({ data: currentSettings, error: null });
     }
     if (table === 'app_settings') {
@@ -158,6 +164,18 @@ function tableChain(table: string): Chain {
       data: currentOrder,
       error: currentOrder ? null : { message: 'Not found' },
     });
+  });
+  q.maybeSingle = vi.fn().mockImplementation(() => {
+    if (table === 'restaurant_settings_v2') {
+      return Promise.resolve({ data: currentSettings, error: null });
+    }
+    if (table === 'restaurant_profile') {
+      return Promise.resolve({ data: { tax_enabled: false, gst_rate: 0 }, error: null });
+    }
+    if (table === 'app_settings') {
+      return Promise.resolve({ data: currentAppSettings, error: null });
+    }
+    return Promise.resolve({ data: null, error: null });
   });
   // await from(...).select().eq(...) without .single() (offers path)
   q.then = (resolve: (v: unknown) => void) => {
@@ -189,7 +207,13 @@ beforeEach(() => {
   currentRider = null;
   currentMenuItems = [];
   currentOffers = [];
-  currentSettings = { min_order_amount: 0, open_time: null, close_time: null };
+  currentSettings = {
+    delivery_enabled: true,
+    max_delivery_radius: 10,
+    min_order_amount: 0,
+    open_time: null,
+    close_time: null,
+  };
   currentAppSettings = { delivery_enabled: true, max_delivery_radius: 10 };
   rpcOrderData = [];
   rpcNextId = 0;
@@ -224,6 +248,7 @@ beforeEach(() => {
   sigVerify.validate.mockReturnValue(true);
   process.env.NEXT_PUBLIC_RESTO_LAT = '24.795';
   process.env.NEXT_PUBLIC_RESTO_LNG = '85.007';
+  process.env.NEXT_PUBLIC_ENABLE_COD = 'true';
 });
 
 describe('2.2 price changed while in cart', () => {
@@ -388,9 +413,11 @@ describe('5.1 auto-cancel timer vs slow customer', () => {
             const link = {
               eq: vi.fn().mockReturnValue({
                 eq: vi.fn().mockReturnValue({
-                  in: vi.fn().mockReturnValue({
-                    select: vi.fn().mockReturnValue({
-                      single: vi.fn().mockResolvedValue({ data: null, error: null }),
+                  eq: vi.fn().mockReturnValue({
+                    in: vi.fn().mockReturnValue({
+                      select: vi.fn().mockReturnValue({
+                        single: vi.fn().mockResolvedValue({ data: null, error: null }),
+                      }),
                     }),
                   }),
                 }),
@@ -402,7 +429,9 @@ describe('5.1 auto-cancel timer vs slow customer', () => {
           return {
             eq: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                in: vi.fn().mockResolvedValue({ error: null }),
+                eq: vi.fn().mockReturnValue({
+                  in: vi.fn().mockResolvedValue({ error: null }),
+                }),
               }),
             }),
           };

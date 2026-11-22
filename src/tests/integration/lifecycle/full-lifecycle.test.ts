@@ -31,6 +31,15 @@ vi.mock('@/lib/auth', async (importOriginal) => {
   };
 });
 
+// Tenant identity is proxy-stamped in production; pin it to the deployment
+// tenant so every converted action sees the tenant that owns the fixtures.
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
   cookies: vi.fn().mockResolvedValue({
@@ -70,10 +79,23 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     authMocks.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: TEST_PHONE, orderIds: [] } });
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
 
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the lifecycle fixture');
+    const { data: deploymentTenant, error: tenantError } = await supabase
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !deploymentTenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = deploymentTenant.id;
+
     // Cheapest available menu item drives the COD fixture (price tamper-proof).
     const { data: menuItem, error: menuError } = await supabase
       .from('menu_items')
       .select('id, price')
+      .eq('restaurant_id', tenantRef.id)
       .eq('is_available', true)
       .order('price', { ascending: true })
       .limit(1)
@@ -95,6 +117,15 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     riderBId = riders.find((r) => r.phone === RIDER_B_PHONE)!.id;
     baseDeliveries = Number(riders.find((r) => r.phone === RIDER_A_PHONE)!.total_deliveries || 0);
     baseEarnings = Number(riders.find((r) => r.phone === RIDER_A_PHONE)!.total_earnings || 0);
+
+    const { error: membershipError } = await supabase.from('rider_memberships').insert(
+      ([riderAId, riderBId].filter(Boolean) as string[]).map((riderId) => ({
+        restaurant_id: tenantRef.id,
+        rider_id: riderId,
+        status: 'active',
+      })),
+    );
+    if (membershipError) throw new Error(`Failed to create rider memberships: ${membershipError.message}`);
   });
 
   afterAll(async () => {
@@ -115,6 +146,7 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     const { data: menuItem } = await supabase
       .from('menu_items')
       .select('id')
+      .eq('restaurant_id', tenantRef.id)
       .eq('is_available', true)
       .order('price', { ascending: true })
       .limit(1)
@@ -130,7 +162,7 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
       lat: 24.79,
       lng: 85.01,
     });
-    expect(result.success).toBe(true);
+    expect(result.success, JSON.stringify(result)).toBe(true);
     orderId = (result as { success: true; data: { id: string } }).data?.id || null;
     expect(orderId).toBeTruthy();
 

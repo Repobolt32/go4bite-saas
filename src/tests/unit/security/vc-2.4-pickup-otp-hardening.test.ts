@@ -7,9 +7,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { RIDER, ORDER } = vi.hoisted(() => ({
+const { RIDER, ORDER, TENANT } = vi.hoisted(() => ({
   RIDER: '11111111-1111-4111-8111-111111111111',
   ORDER: '22222222-2222-4222-8222-222222222222',
+  TENANT: '55555555-5555-4555-8555-555555555555',
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -88,13 +89,14 @@ beforeEach(() => {
 describe('VC-2.4a pickup OTP storage', () => {
   it('stores a hash + encrypted copy, never the plaintext code', async () => {
     mocks.ordersSingle.mockResolvedValue({
-      data: { rider_id: RIDER, order_status: 'ready', batch_id: null },
+      data: { rider_id: RIDER, order_status: 'ready', batch_id: null, restaurant_id: TENANT },
       error: null,
     });
     const res = await markArrivedAtRestaurant('tok', ORDER, RIDER);
     expect(res.success).toBe(true);
 
-    const row = mocks.otpsUpsert.mock.calls[0][0] as { otp_code: string; otp_code_enc: string };
+    const row = mocks.otpsUpsert.mock.calls[0][0][0] as { otp_code: string; otp_code_enc: string };
+    expect(row).toMatchObject({ restaurant_id: TENANT });
     const plaintext = decryptPickupOtp(row.otp_code_enc);
     expect(plaintext).toMatch(/^\d{6}$/);
     expect(row.otp_code).not.toBe(plaintext);

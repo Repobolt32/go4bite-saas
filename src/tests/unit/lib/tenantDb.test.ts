@@ -95,20 +95,35 @@ describe('tenantDb', () => {
 
   it('rejects tables outside the tenant set', () => {
     const db = tenantDb(TENANT);
-    expect(() => db.select('orders' as unknown as TenantTable)).toThrow('not tenant-scoped');
+    expect(() => db.select('app_settings' as unknown as TenantTable)).toThrow('not tenant-scoped');
   });
 
-  it('rejects rpc calls until an RPC is allowlisted', () => {
-    expect(() => tenantDb(TENANT).rpc('create_order_with_items')).toThrow('not tenant-scoped');
+  it('injects p_restaurant_id into tenant RPC calls', async () => {
+    mocks.mockRpc.mockResolvedValue({ data: 'order-id', error: null });
+    const args = { p_order: {}, p_items: [] };
+    await expect(tenantDb(TENANT).rpc('create_order_with_items', args)).resolves.toEqual({
+      data: 'order-id',
+      error: null,
+    });
+    expect(mocks.mockRpc).toHaveBeenCalledWith('create_order_with_items', {
+      ...args,
+      p_restaurant_id: TENANT,
+    });
+  });
+
+  it('rejects rpc calls outside the tenant allowlist', async () => {
+    await expect(tenantDb(TENANT).rpc('deliver_order')).rejects.toThrow('not tenant-scoped');
   });
 
   it('rejects an empty tenant id', () => {
     expect(() => tenantDb('')).toThrow('tenantId is required');
   });
 
-  it('exposes the P1 tenant table set', () => {
+  it('exposes the catalog and order-graph tenant table sets', () => {
     expect(TENANT_TABLES.has('menu_items')).toBe(true);
     expect(TENANT_TABLES.has('restaurant_settings_v2')).toBe(true);
-    expect(TENANT_TABLES.has('orders' as unknown as TenantTable)).toBe(false);
+    expect(TENANT_TABLES.has('orders')).toBe(true);
+    expect(TENANT_TABLES.has('order_items')).toBe(true);
+    expect(TENANT_TABLES.has('customers')).toBe(true);
   });
 });

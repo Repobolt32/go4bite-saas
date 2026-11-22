@@ -19,6 +19,11 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.mockFrom, rpc: vi.fn() },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
@@ -59,7 +64,7 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
       if (table === 'order_pickup_otps') {
         return {
           upsert: (row: unknown) => {
-            otpUpserts.push(row);
+            otpUpserts.push(...(row as unknown[]));
             return Promise.resolve({ error: null });
           },
         } as never;
@@ -73,7 +78,7 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
               eq: () => ({
                 single: () =>
                   Promise.resolve({
-                    data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: null },
+                    data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: null, restaurant_id: 'tenant-a' },
                     error: null,
                   }),
               }),
@@ -130,7 +135,7 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
       if (table === 'order_pickup_otps') {
         return {
           upsert: (row: unknown) => {
-            otpUpserts.push(row);
+            otpUpserts.push(...(row as unknown[]));
             return Promise.resolve({ error: null });
           },
         } as never;
@@ -143,7 +148,7 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
               eq: () => ({
                 single: () =>
                   Promise.resolve({
-                    data: { id: ORDER_A, order_status: 'ready', rider_id: null, batch_id: null },
+                    data: { id: ORDER_A, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'tenant-a' },
                     error: null,
                   }),
               }),
@@ -196,7 +201,7 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
       if (table === 'order_pickup_otps') {
         return {
           upsert: (row: unknown) => {
-            otpUpserts.push(row);
+            otpUpserts.push(...(row as unknown[]));
             return Promise.resolve({ error: null });
           },
         } as never;
@@ -221,7 +226,7 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
               eq: () => ({
                 single: () =>
                   Promise.resolve({
-                    data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1' },
+                    data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' },
                     error: null,
                   }),
               }),
@@ -235,7 +240,7 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
               eq: () => ({
                 neq: () => ({
                   single: () =>
-                    Promise.resolve({ data: { id: ORDER_B, order_status: 'ready' }, error: null }),
+                    Promise.resolve({ data: { id: ORDER_B, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }),
                 }),
               }),
             }),

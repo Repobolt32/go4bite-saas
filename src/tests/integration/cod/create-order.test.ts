@@ -13,6 +13,15 @@ vi.mock('@/lib/auth', () => ({
   signCustomerSession: authMocks.signCustomerSession,
 }));
 
+// Tenant identity is proxy-stamped in production; pin it to the deployment
+// tenant so every converted action sees the tenant that owns the fixtures.
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
   cookies: vi.fn().mockResolvedValue({
@@ -34,9 +43,22 @@ describe('COD Integration: Create Order', () => {
     authMocks.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: TEST_PHONE } });
     authMocks.signCustomerSession.mockResolvedValue('mock-token');
 
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the COD fixture');
+    const { data: tenant, error: tenantError } = await supabase
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = tenant.id as string;
+
     const { data: menuItem, error } = await supabase
       .from('menu_items')
       .select('id, name, price')
+      .eq('restaurant_id', tenantRef.id)
       .eq('is_available', true)
       .limit(1)
       .single();
@@ -76,7 +98,7 @@ describe('COD Integration: Create Order', () => {
     };
 
     const result = await createOrder(input);
-    expect(result.success).toBe(true);
+    expect(result.success, JSON.stringify(result)).toBe(true);
     testOrderId = result.data?.id || null;
     expect(testOrderId).toBeTruthy();
 

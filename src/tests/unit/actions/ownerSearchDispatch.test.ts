@@ -17,6 +17,11 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
@@ -169,7 +174,7 @@ describe('dispatchOrder offline refusal', () => {
       if (table === 'order_pickup_otps') {
         return {
           upsert: (row: unknown) => {
-            otpUpserts.push(row);
+            otpUpserts.push(...(row as unknown[]));
             return Promise.resolve({ error: null });
           },
         } as unknown as ReturnType<typeof mocks.mockFrom>;
@@ -187,6 +192,7 @@ describe('dispatchOrder offline refusal', () => {
                       order_status: 'ready',
                       rider_id: RIDER_ID,
                       batch_id: null,
+                      restaurant_id: 'tenant-a',
                     },
                     error: null,
                   }),

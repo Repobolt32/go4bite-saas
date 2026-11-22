@@ -8,6 +8,15 @@ vi.mock('@/lib/auth', () => ({
   signCustomerSession: vi.fn().mockResolvedValue('mock-token'),
 }));
 
+// Tenant identity is proxy-stamped in production; pin it to the deployment
+// tenant so every converted action sees the tenant that owns the fixtures.
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
   cookies: vi.fn().mockResolvedValue({
@@ -37,10 +46,23 @@ describe.skipIf(!isDBConfigured)('Database Integration: Order & Customer Flow', 
     originalE2E = process.env.E2E_MODE;
     process.env.E2E_MODE = 'true';
 
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the DB integration fixture');
+    const { data: tenant, error: tenantError } = await supabase
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = tenant.id as string;
+
     // Fetch real menu items from DB for testing
     const { data: menuItems, error } = await supabase
       .from('menu_items')
       .select('*')
+      .eq('restaurant_id', tenantRef.id)
       .limit(2);
 
     if (error || !menuItems || menuItems.length < 2) {
@@ -226,6 +248,7 @@ describe.skipIf(!isDBConfigured)('Database Integration: Order & Customer Flow', 
       await supabase
         .from('customers')
         .delete()
+        .eq('restaurant_id', tenantRef.id)
         .in('phone', testCustomerPhones);
     }
     

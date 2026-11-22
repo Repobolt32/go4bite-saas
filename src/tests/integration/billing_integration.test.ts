@@ -8,6 +8,15 @@ vi.mock('@/lib/auth', () => ({
   signCustomerSession: vi.fn().mockResolvedValue('mock-token'),
 }));
 
+// Tenant identity is proxy-stamped in production; pin it to the deployment
+// tenant so every converted action sees the tenant that owns the fixtures.
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
   cookies: vi.fn().mockResolvedValue({
@@ -28,10 +37,23 @@ describe.skipIf(!isDBConfigured)('Billing Infrastructure Integration', () => {
   const TEST_PHONE = '9800000001';
 
   it('should capture correct item prices on order creation', async () => {
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the billing fixture');
+    const { data: tenant, error: tenantError } = await supabase
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = tenant.id as string;
+
     // 1. Arrange: Get a real menu item to ensure trigger has something to look up
     const { data: menuItem, error: menuError } = await supabase
       .from('menu_items')
       .select('*')
+      .eq('restaurant_id', tenantRef.id)
       .limit(1)
       .single();
     
@@ -62,7 +84,7 @@ describe.skipIf(!isDBConfigured)('Billing Infrastructure Integration', () => {
 
     // 2. Act: Create the order
     const result = await createOrder(input);
-    expect(result.success).toBe(true);
+    expect(result.success, JSON.stringify(result)).toBe(true);
     createdOrderId = result.data?.id || null;
     if (!createdOrderId) throw new Error('Order creation failed to return ID');
 

@@ -12,11 +12,18 @@ const mocks = vi.hoisted(() => ({
   mockMaybeSingle: vi.fn(),
   mockFrom: vi.fn(),
   mockVerifyAdminSession: vi.fn(),
+  mockRequireTenantId: vi.fn(),
   mockRevalidatePath: vi.fn(),
 }));
 
+const TENANT_ID = 'tenant-a';
+
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.mockVerifyAdminSession,
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: mocks.mockRequireTenantId,
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -39,6 +46,14 @@ import {
 } from '@/app/actions/offerActions';
 
 describe('offerActions', () => {
+  let chain: Record<string, unknown>;
+
+  // tenantDb applies `.eq('restaurant_id', …)` before the action's own filter,
+  // so the first eq call returns the chain and the second resolves the result.
+  function queueEqResult(result: { data: unknown; error: unknown }) {
+    mocks.mockEq.mockReturnValueOnce(chain).mockResolvedValueOnce(result);
+  }
+
   beforeEach(() => {
     mocks.mockSelect.mockReset();
     mocks.mockSingle.mockReset();
@@ -49,11 +64,13 @@ describe('offerActions', () => {
     mocks.mockDelete.mockReset();
     mocks.mockOrder.mockReset();
     mocks.mockVerifyAdminSession.mockReset();
+    mocks.mockRequireTenantId.mockReset();
     mocks.mockRevalidatePath.mockReset();
 
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    mocks.mockRequireTenantId.mockResolvedValue(TENANT_ID);
 
-    const chain = {
+    chain = {
       select: mocks.mockSelect,
       eq: mocks.mockEq,
       neq: mocks.mockNeq,
@@ -80,15 +97,18 @@ describe('offerActions', () => {
       const mockOffers = [
         { id: 'offer-1', type: 'discount_percent', config: { percent: 10 }, active: true, start_time: null, end_time: null },
       ];
-      mocks.mockEq.mockResolvedValueOnce({ data: mockOffers, error: null });
+      queueEqResult({ data: mockOffers, error: null });
 
       const result = await getActiveOffers();
       expect(result.success).toBe(true);
       expect(result.data).toEqual(mockOffers);
+      expect(mocks.mockRequireTenantId).toHaveBeenCalled();
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
+      expect(mocks.mockEq).toHaveBeenCalledWith('active', true);
     });
 
     it('should return empty array when no active offers', async () => {
-      mocks.mockEq.mockResolvedValueOnce({ data: [], error: null });
+      queueEqResult({ data: [], error: null });
 
       const result = await getActiveOffers();
       expect(result.success).toBe(true);
@@ -96,7 +116,7 @@ describe('offerActions', () => {
     });
 
     it('should handle database error', async () => {
-      mocks.mockEq.mockResolvedValueOnce({ data: null, error: { message: 'db error' } });
+      queueEqResult({ data: null, error: { message: 'db error' } });
 
       const result = await getActiveOffers();
       expect(result.success).toBe(false);
@@ -116,7 +136,7 @@ describe('offerActions', () => {
         // Expired offer
         { id: 'offer-expired', type: 'discount_percent', config: { percent: 10 }, active: true, start_time: null, end_time: oneHourAgo },
       ];
-      mocks.mockEq.mockResolvedValueOnce({ data: mockOffers, error: null });
+      queueEqResult({ data: mockOffers, error: null });
 
       const result = await getActiveOffers();
       expect(result.success).toBe(true);
@@ -137,6 +157,7 @@ describe('offerActions', () => {
       const result = await getAllOffers();
       expect(result.success).toBe(true);
       expect(result.data).toEqual(mockOffers);
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
     });
 
     it('should reject unauthorized user', async () => {
@@ -162,6 +183,9 @@ describe('offerActions', () => {
       expect(result.success).toBe(true);
       expect(result.data).toEqual(mockCreated);
       expect(mocks.mockRevalidatePath).toHaveBeenCalledWith('/admin/offers');
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
+      const inserted = mocks.mockInsert.mock.calls[0][0] as Array<Record<string, unknown>>;
+      expect(inserted[0]).toMatchObject({ restaurant_id: TENANT_ID, type: 'discount_percent' });
     });
 
     it('should reject unauthorized user', async () => {
@@ -202,6 +226,9 @@ describe('offerActions', () => {
       const result = await updateOffer(validId, { config: { percent: 20 } });
       expect(result.success).toBe(true);
       expect(result.data).toEqual(mockUpdated);
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
+      const updateArg = mocks.mockUpdate.mock.calls[0][0] as Record<string, unknown>;
+      expect(updateArg).not.toHaveProperty('restaurant_id');
     });
 
     it('should reject invalid UUID', async () => {
@@ -248,6 +275,7 @@ describe('offerActions', () => {
       const result = await toggleOffer(validId, true);
       expect(result.success).toBe(true);
       expect(result.data).toEqual(mockToggled);
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
     });
 
     it('should reject activation if an overlapping active offer already exists', async () => {
@@ -303,6 +331,9 @@ describe('offerActions', () => {
 
       const result = await deleteOffer(validId);
       expect(result.success).toBe(true);
+      expect(mocks.mockDelete).toHaveBeenCalled();
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
+      expect(mocks.mockEq).toHaveBeenCalledWith('id', validId);
     });
 
     it('should reject invalid UUID', async () => {
@@ -325,6 +356,7 @@ describe('offerActions.updateOffer label regen (BUG-029)', () => {
 
   beforeEach(() => {
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    mocks.mockRequireTenantId.mockResolvedValue(TENANT_ID);
     const chain = {
       select: mocks.mockSelect,
       eq: mocks.mockEq,

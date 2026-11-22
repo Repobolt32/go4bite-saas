@@ -12,8 +12,18 @@ const mocks = vi.hoisted(() => {
 
 const auth = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
 
+const tenantMocks = vi.hoisted(() => ({
+  mockRequireTenantId: vi.fn(),
+  mockTenantDb: vi.fn(),
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: auth.verifyAdminSession }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: tenantMocks.mockRequireTenantId,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+vi.mock('@/lib/tenantDb', () => ({ tenantDb: tenantMocks.mockTenantDb }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
 import { addMenuItem, updateMenuItem } from '@/app/actions/adminActions';
@@ -22,6 +32,15 @@ beforeEach(() => {
   vi.clearAllMocks();
   auth.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
   mocks.single.mockResolvedValue({ data: { id: 'd1', name: 'Paneer' }, error: null });
+  tenantMocks.mockRequireTenantId.mockResolvedValue('tenant-a');
+  tenantMocks.mockTenantDb.mockImplementation((_tenantId: string) => ({
+    select: (table: string, columns = '*') => mocks.from(table).select(columns),
+    insert: (table: string, rows: unknown) => mocks.from(table).insert(rows),
+    update: (table: string, patch: unknown) => mocks.from(table).update(patch),
+    upsert: (table: string, rows: unknown, onConflict: string) =>
+      mocks.from(table).upsert(rows, { onConflict }),
+    delete: (table: string) => mocks.from(table).delete(),
+  }));
 });
 
 describe('addMenuItem is_veg', () => {
@@ -32,6 +51,7 @@ describe('addMenuItem is_veg', () => {
     });
     const payload = mocks.insert.mock.calls[0][0] as Record<string, unknown>;
     expect(payload.is_veg).toBe(false);
+    expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
   });
 
   it('defaults to is_veg:true when not provided', async () => {

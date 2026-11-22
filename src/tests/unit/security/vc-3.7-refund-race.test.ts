@@ -54,8 +54,9 @@ vi.mock('razorpay', () => ({
 
 vi.mock('@/lib/supabaseAdmin', () => {
   const ordersTable = {
-    select: () => ({
-      eq: () => ({
+    select: () => {
+      const chain = {
+        eq: () => chain,
         single: async () => ({
           data: {
             id: ORDER,
@@ -65,8 +66,9 @@ vi.mock('@/lib/supabaseAdmin', () => {
           },
           error: null,
         }),
-      }),
-    }),
+      };
+      return chain;
+    },
     update: (patch: { payment_status?: string }) => {
       const claim = patch.payment_status === 'refund_processing';
       const chain = {
@@ -100,6 +102,11 @@ vi.mock('@/lib/supabaseAdmin', () => {
     },
   };
 });
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: async () => 'tenant-a',
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
 
 import { initiateRefund } from '@/app/actions/ownerActions';
 

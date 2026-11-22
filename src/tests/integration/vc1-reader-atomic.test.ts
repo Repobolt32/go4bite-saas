@@ -5,6 +5,13 @@ import { signCustomerSession } from '@/lib/auth';
 import bcrypt from 'bcryptjs';
 
 const sessionCookie = vi.hoisted(() => ({ token: '' }));
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   cookies: async () => ({
     get: (name: string) =>
@@ -43,6 +50,18 @@ describe('VC1 — Reader never returns a mixed position/time pair (covers P2+P3)
     expect(riderErr).toBeNull();
     riderId = rider!.id;
 
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the VC1 fixture');
+    const { data: deploymentTenant, error: tenantError } = await supabaseAdmin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !deploymentTenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = deploymentTenant.id;
+
     // 2. Seed order linked to rider
     const { data: order, error: orderErr } = await supabaseAdmin
       .from('orders')
@@ -56,6 +75,7 @@ describe('VC1 — Reader never returns a mixed position/time pair (covers P2+P3)
         order_status: 'out_for_delivery',
         pickup_otp_verified_at: new Date().toISOString(),
         rider_id: riderId,
+        restaurant_id: tenantRef.id,
       })
       .select('id')
       .single();
@@ -71,6 +91,7 @@ describe('VC1 — Reader never returns a mixed position/time pair (covers P2+P3)
         rider_id: riderId,
         location: { lat: 24.111, lng: 85.111 },
         created_at: t1,
+        restaurant_id: tenantRef.id,
       });
 
     expect(histErr).toBeNull();

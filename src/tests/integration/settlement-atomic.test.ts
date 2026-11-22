@@ -24,6 +24,17 @@ async function settle(params: Record<string, unknown>) {
 describe.skipIf(!isDBConfigured)('HUNT-008 atomic settlement (live)', () => {
   it('parallel settles converge to a single credit over 10 iterations', async () => {
     admin = createClient(supabaseUrl, serviceKey);
+
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the settlement fixture');
+    const { data: tenant, error: tenantError } = await admin
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) throw new Error(`seed tenant: ${tenantError?.message}`);
+    const tenantId = tenant.id as string;
+
     const { data: rider, error: riderError } = await admin
       .from('riders')
       .insert({
@@ -42,7 +53,15 @@ describe.skipIf(!isDBConfigured)('HUNT-008 atomic settlement (live)', () => {
     expect(riderError).toBeNull();
     riderId = (rider as { id: string }).id;
 
+    const { error: membershipError } = await admin.from('rider_memberships').insert({
+      restaurant_id: tenantId,
+      rider_id: riderId,
+      status: 'active',
+    });
+    expect(membershipError).toBeNull();
+
     const args = {
+      p_restaurant_id: tenantId,
       p_rider_id: riderId,
       p_week_start: '2026-06-15',
       p_week_end: '2026-06-21',

@@ -22,6 +22,15 @@ vi.mock('@/lib/auth', () => ({
   verifyRiderToken: authMocks.verifyRiderToken,
 }));
 
+// Tenant identity is proxy-stamped in production; pin it to the deployment
+// tenant so every converted action sees the tenant that owns the fixtures.
+const tenantRef = vi.hoisted(() => ({ id: '' }));
+
+vi.mock('@/lib/tenant', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tenant')>();
+  return { ...actual, requireTenantId: async () => tenantRef.id };
+});
+
 vi.mock('next/headers', () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
   cookies: vi.fn().mockResolvedValue({
@@ -52,9 +61,22 @@ describe('COD Integration: Owner Lifecycle', () => {
     authMocks.signCustomerSession.mockResolvedValue('mock-token');
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
 
+    const legacyTenantId = process.env.NEXT_PUBLIC_RESTO_ID;
+    if (!legacyTenantId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for the owner lifecycle fixture');
+    const { data: tenant, error: tenantError } = await supabase
+      .from('restaurants')
+      .select('id')
+      .eq('restaurant_id', legacyTenantId)
+      .single();
+    if (tenantError || !tenant) {
+      throw new Error(`Deployment tenant not found: ${tenantError?.message}`);
+    }
+    tenantRef.id = tenant.id as string;
+
     const { data: menuItem, error: menuError } = await supabase
       .from('menu_items')
       .select('id, name, price')
+      .eq('restaurant_id', tenantRef.id)
       .eq('is_available', true)
       .limit(1)
       .single();
@@ -78,6 +100,14 @@ describe('COD Integration: Owner Lifecycle', () => {
 
     if (error || !rider) throw new Error(`Failed to create test rider: ${error?.message}`);
     testRiderId = rider.id;
+
+    // deliver_order/record_rider_location require an active tenant membership (P3).
+    const { error: membershipError } = await supabase.from('rider_memberships').insert({
+      restaurant_id: tenantRef.id,
+      rider_id: testRiderId,
+      status: 'active',
+    });
+    if (membershipError) throw new Error(`Failed to create rider membership: ${membershipError.message}`);
 
     authMocks.verifyRiderSession.mockResolvedValue({ success: true, session: { id: testRiderId } });
     authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: testRiderId, phone: `${TEST_PREFIX}_PHONE`, name: `${TEST_PREFIX}_Rider` } });
@@ -121,7 +151,7 @@ describe('COD Integration: Owner Lifecycle', () => {
     };
 
     const createResult = await createOrder(input);
-    expect(createResult.success).toBe(true);
+    expect(createResult.success, JSON.stringify(createResult)).toBe(true);
     if (!createResult.success) {
       console.error('[owner-lifecycle.test.ts] createOrder failed:', createResult.error);
     }
