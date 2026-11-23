@@ -1,8 +1,11 @@
 # GOAL — Multi-Tenant SaaS Conversion
 
-**Current phase:** P2 (order-graph tenancy, M4) implemented. Next is P3 (rider
-memberships, M5), then P4 (accounts/auth, M6-M7), P4.5 (Petpooja POS, M12),
-P5 (lockdown, M8-M9), and P6 (finish).
+**Current phase:** P2 (order-graph tenancy, M4) implemented and tier-3 green, but
+**not accepted** — VC-9 (full integration suite) is NOT MET. Next action is to
+close VC-9 (amend the criterion or fix the external causes); P3 (rider
+memberships, M5) has not started and must not start first. After P2 acceptance:
+P3, then P4 (accounts/auth, M6-M7), P4.5 (Petpooja POS, M12), P5 (lockdown,
+M8-M9), and P6 (finish).
 
 **Source of truth:**
 
@@ -39,6 +42,12 @@ Integration sweep classified: zero P2-caused failures; remaining reds are Google
 Routes `403 Permission denied on the service` (verified by direct API call),
 `deliver_order` 3-arg vs live 4-arg (P3 membership drift), and anon REST grants
 absent at the DB (rls/anon + rls/rpc-lockdown).
+
+**P2 acceptance: NOT COMPLETE.** The plan's VC-9 requires the full integration
+suite green; 9 suites are red for the classified non-P2 causes above. Unit,
+lint, typecheck, static gates and build are green. Do not record P2 complete
+until VC-9 is amended with owner approval or the external causes are fixed.
+See the plan's "Session 4" for the correction and the two closure options.
 
 **Historical:** the previous template-fixes and order-quota goals are preserved
 in git history. Do not use them as the current objective.
