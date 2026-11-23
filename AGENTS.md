@@ -1,6 +1,6 @@
 # go4bite — Agent Rules
 
-Multi-tenant restaurant SaaS: one codebase, one deployment, one shared Supabase database. Each restaurant is served at `/<slug>` (storefront), `/<slug>/admin` (owner dashboard), `/<slug>/rider` (rider surface). P1 tenant foundation is implemented; P2+ is planned. Clone-per-restaurant is legacy, not the target architecture.
+Multi-tenant restaurant SaaS: one codebase, one deployment, one shared Supabase database. Each restaurant is served at `/<slug>` (storefront), `/<slug>/admin` (owner dashboard), `/<slug>/rider` (rider surface). P1 tenant foundation and P2 order-graph tenancy are implemented; P2 is **not accepted** yet (VC-9). P3+ is not started. Clone-per-restaurant is legacy, not the target architecture.
 
 ## Project Map
 
@@ -17,6 +17,7 @@ Multi-tenant restaurant SaaS: one codebase, one deployment, one shared Supabase 
 - `src/tests/integration/tenancy/` — A-vs-B tenant isolation suite
 - `docs/plans/2026-10-30-multi-tenant-saas-REPORT.md` — authoritative architecture spec
 - `docs/plans/2026-11-11-multi-tenant-saas-PLAN.md` — P1 execution plan (checkboxes historical)
+- `docs/plans/2026-11-22-multi-tenant-saas-P2-PLAN.md` — P2 execution plan, VC table, red classification (Session 4 = acceptance correction)
 - `docs/archive/` — historical/pre-SaaS docs (not current guidance)
 - `.planning/` — historical reference only (read-only; `active/` is NOT current work)
 
@@ -37,7 +38,7 @@ Multi-tenant restaurant SaaS: one codebase, one deployment, one shared Supabase 
 | `npm run build` | Prod build (includes typecheck) |
 | `npm run lint` | ESLint only (does not typecheck) |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm run test` | Vitest unit (~2,600 tests / ~5.5 min) |
+| `npm run test` | Vitest unit (~2,800 tests / ~9 min on 2 cores) |
 | `npm run test:integration` | DB integration (test Supabase; nightly) |
 | `npm run test:e2e:smoke` | Critical E2E (6 specs / 15 tests, ~5 min) |
 | `npx playwright test` | Full E2E (97 tests / 33 files; nightly/pre-deploy) |
@@ -65,10 +66,10 @@ Multi-tenant restaurant SaaS: one codebase, one deployment, one shared Supabase 
 - Tenant identity comes only from the URL path (proxy-set `x-go4bite-tenant`) or the session. Never request body, query, or client-supplied header.
 - All tenant-table reads/writes go through `tenantDb(tenantId)`. Raw `supabaseAdmin` is allowed only for files listed in `DEBT_ALLOWLIST`; each entry carries a REPORT §9 phase label and must be removed in the same change that converts the file.
 - Never add a table to `TENANT_TABLES` until its migration and every call site are converted; otherwise gate R1/R2 fails.
-- Do not add `NEXT_PUBLIC_RESTO_*` reads for tenant identity or tenant data. The only sanctioned use is the P1 bridge in `src/lib/tenant.ts` (removed in P6). Per-tenant data lives in the `restaurants` row / `restaurant_settings_v2`, provisioned via `provision_tenant`.
+- Do not add `NEXT_PUBLIC_RESTO_*` reads for tenant identity or tenant data. Target allowlist (REPORT §R5): the tenant module (`src/lib/tenant.ts` bridge, removed in P6) and `src/lib/razorpayCredentials.ts` (P4 removes the env resolver). Known legacy reads remain in `license.ts` (env-keyed license), `validation.ts` (coordinates), `manifest.ts`/`terms`/`privacy` (branding), and `paymentSettingsActions`/`restaurantProfileActions` (`getDeploymentTenantId`) — they are P4/P5/P6 debt: do not extend them, do not "fix" them outside their phase. R5 is not enforced yet (the gate covers R1-R3, R9). Per-tenant data lives in the `restaurants` row / `restaurant_settings_v2`, provisioned via `provision_tenant`.
 - Migrations are restaurant-neutral. Per-tenant data goes through `provision_tenant`/onboarding, never `docs/archive/clone-config.sql` (legacy).
 - Tenant-scoped cache/rate-limit/storage keys: `<key>:t:<tenant-id>`, storage paths `<tenant-id>/...`.
-- `TEMPLATE-DRIFT` still guards brand literals; tenant branding is DB-driven, not env-driven.
+- `TEMPLATE-DRIFT` (unit test) still guards brand literals; tenant branding is DB-driven, not env-driven. `manifest.ts`, `terms` and `privacy` still read `NEXT_PUBLIC_RESTO_NAME/PHONE` until P6 — do not add new branding env reads.
 - `provisionRestaurant` in `onboardingActions.ts` is legacy and must not be extended; onboarding is platform-operator-only (REPORT decision 7).
 - Never claim RLS protects server actions: `supabaseAdmin` bypasses RLS. Isolation = `tenantDb` + static gate + A-vs-B tests.
 
@@ -93,6 +94,8 @@ Proof, not claims. Run smallest tier that proves the change.
 | 4 — Pre-deploy | Release / push main | `npm run verify:static && npm run verify:predeploy` (+ `npm run test:integration` if test DB configured) or `python .opencode/scripts/checklist.py` | ~30 min |
 
 E2E: `npm run test:e2e:smoke` = 6 critical specs / 15 tests (~5 min) — cart, COD happy+cancel, blocked-order, owner-rider, Razorpay CSP — PR gate. Full `npx playwright test` = 97 tests / 33 files, nightly/pre-deploy; needs `e2e-serial-global` (shared DB state). Flake? Rerun single spec `--workers=1`.
+
+Tier 3 deliberately excludes `npm run test:integration`. VC-9's integration half is a separate gate and is currently **NOT MET** (P2 plan, Session 4).
 
 **"Done" = tier above passed, no regressions. Skipping tiers silently = only sin; full suite not needed for a 5-line change.
 
