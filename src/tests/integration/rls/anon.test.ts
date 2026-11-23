@@ -136,11 +136,12 @@ describe.skipIf(!isDBConfigured)('RLS lockdown: anon client', () => {
       throw new Error(`seed location: ${locationError?.message}`);
     seededLocationId = location.id as string;
 
-    // Canary: the anon client itself must be alive (valid key). A dead key
-    // errors on EVERY call, which would false-pass every denial assertion
-    // below. Fail the whole file loudly instead.
+    // Canary: the anon key must be alive. A permission-denied response also
+    // proves liveness (a dead key answers 401 "Invalid API key"), whether the
+    // DB is at the pre-M8 catalog-read posture or the M8 lockdown. Only
+    // non-privilege failures abort the suite.
     const canary = await anon.from('menu_items').select('id').limit(1);
-    if (canary.error)
+    if (canary.error && canary.error.code !== '42501')
       throw new Error(`anon client not usable (canary failed): ${canary.error.message}`);
 
     const { data: batch, error: batchError } = await admin

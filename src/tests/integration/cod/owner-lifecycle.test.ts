@@ -43,6 +43,15 @@ vi.mock('next/headers', () => ({
   }),
 }));
 
+// Routing is not under test here — the owner/rider lifecycle is. Stub the
+// Routes action at the module boundary (same pattern as
+// license/trial-lifecycle.drill.test.ts) so the suite does not depend on a
+// billable Google Routes key being enabled for the environment.
+vi.mock('@/app/actions/distanceActions', () => ({
+  getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
+  getGoogleMapsRouteDataForAddress: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
+}));
+
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));

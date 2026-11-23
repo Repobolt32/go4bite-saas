@@ -52,6 +52,15 @@ vi.mock('next/headers', () => ({
   }),
 }));
 
+// Routing is not under test here — the end-to-end order lifecycle is. Stub the
+// Routes action at the module boundary (same pattern as
+// license/trial-lifecycle.drill.test.ts) so the suite does not depend on a
+// billable Google Routes key being enabled for the environment.
+vi.mock('@/app/actions/distanceActions', () => ({
+  getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
+  getGoogleMapsRouteDataForAddress: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
+}));
+
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
@@ -283,7 +292,10 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     const code = read.data?.otp as string;
     expect(code).toBeTruthy();
     expect(otpRow?.otp_code).toMatch(/^[0-9a-f]{64}$/); // VC-2.4a: DB remains hash-only
-    expect(otpRow?.otp_code).not.toMatch(/^\d/);
+    // A SHA-256 hex digest can legitimately start with a digit, so `/^\d/` was
+    // flaky (it failed whenever the hash began 0-9). Assert the stored value is
+    // not the plaintext OTP the rider received instead.
+    expect(otpRow?.otp_code).not.toBe(code);
 
     const { data: beforeVerify } = await supabase
       .from('orders')

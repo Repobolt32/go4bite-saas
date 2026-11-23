@@ -58,6 +58,15 @@ vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
 
+// Routing is not under test here — the fee/quote DB wiring is. Stub the Routes
+// action at the module boundary (same pattern as
+// license/trial-lifecycle.drill.test.ts) with the 2.5 km the VC-1 fixture
+// encodes, so the suite does not depend on a billable Google Routes key.
+vi.mock('@/app/actions/distanceActions', () => ({
+  getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
+  getGoogleMapsRouteDataForAddress: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
+}));
+
 const DEFAULT_FEES = {
   delivery_fee_upto_2_km: '30',
   delivery_fee_upto_3_km: '35',

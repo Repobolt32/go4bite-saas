@@ -104,10 +104,12 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
     if (orderError || !order) throw new Error(`seed order: ${orderError?.message}`);
     orderId = order.id as string;
 
-    // Canary: same rationale as anon.test.ts — a dead client key would
-    // false-pass every denial assertion in this file.
+    // Canary: the anon key must be alive. A permission-denied response also
+    // proves liveness (a dead key answers 401 "Invalid API key"), whether the
+    // DB is at the pre-M8 catalog-read posture or the M8 lockdown. Only
+    // non-privilege failures abort the suite.
     const canary = await anon.from('menu_items').select('id').limit(1);
-    if (canary.error)
+    if (canary.error && canary.error.code !== '42501')
       throw new Error(`anon client not usable (canary failed): ${canary.error.message}`);
   });
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import {
   DRILL_ID,
+  isCentralLicenseConfigured,
   tomorrow,
   yesterday,
   seedCentralRow,
@@ -84,7 +85,13 @@ import { createOrder } from '@/app/actions/orderActions';
 import { login } from '@/app/actions/authActions';
 import { getMonthlyUsage } from '@/app/actions/usageActions';
 
-describe('license happy path (live central DB)', () => {
+if (!isCentralLicenseConfigured) {
+  console.warn(
+    '[integration] license happy path SKIPPED — set NEXT_PUBLIC_LICENSE_URL, NEXT_PUBLIC_LICENSE_ANON_KEY and CENTRAL_SUPABASE_SERVICE_ROLE_KEY to run it'
+  );
+}
+
+describe.skipIf(!isCentralLicenseConfigured)('license happy path (live central DB)', () => {
   let currentTable = '';
   const originalEnv: Record<string, string | undefined> = {};
   let liveMonthOrders = 0;

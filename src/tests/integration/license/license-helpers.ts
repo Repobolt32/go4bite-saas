@@ -9,6 +9,17 @@ dotenv.config();
 
 export const DRILL_ID = 'test-drill-resto';
 
+/**
+ * Live central-license suites need all three values. When absent (local box,
+ * CI without the license secrets) the suites skip explicitly instead of
+ * failing in beforeEach — same contract as trial-lifecycle.drill.test.ts.
+ */
+export const isCentralLicenseConfigured = Boolean(
+  process.env.NEXT_PUBLIC_LICENSE_URL &&
+    process.env.NEXT_PUBLIC_LICENSE_ANON_KEY &&
+    process.env.CENTRAL_SUPABASE_SERVICE_ROLE_KEY
+);
+
 export interface SeedRow {
   active: boolean;
   plan_expiry: string | null;

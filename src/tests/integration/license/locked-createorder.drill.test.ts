@@ -133,7 +133,21 @@ const validCodInput: OrderInput = {
   lng: 85.01,
 } as unknown as OrderInput;
 
-describe('locked createOrder gate (live license drill)', () => {
+// The drill needs the live central license project; skip explicitly when the
+// env is absent (same contract as trial-lifecycle.drill.test.ts).
+const isCentralLicenseConfigured = Boolean(
+  process.env.NEXT_PUBLIC_LICENSE_URL &&
+    process.env.NEXT_PUBLIC_LICENSE_ANON_KEY &&
+    process.env.CENTRAL_SUPABASE_SERVICE_ROLE_KEY
+);
+
+if (!isCentralLicenseConfigured) {
+  console.warn(
+    '[integration] locked createOrder drill SKIPPED — set NEXT_PUBLIC_LICENSE_URL, NEXT_PUBLIC_LICENSE_ANON_KEY and CENTRAL_SUPABASE_SERVICE_ROLE_KEY to run it'
+  );
+}
+
+describe.skipIf(!isCentralLicenseConfigured)('locked createOrder gate (live license drill)', () => {
   let currentTable = '';
   const originalEnv: Record<string, string | undefined> = {};
   const chain = {

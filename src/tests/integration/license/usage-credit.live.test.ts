@@ -21,7 +21,22 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 
 const DRILL_ID = 'test-drill-resto';
 
-describe('live credit system core logic (real central DB)', () => {
+// Live central-license suite: needs the real license project + its service key
+// (the drill row must be readable/seeded). Skip explicitly when absent, same
+// contract as trial-lifecycle.drill.test.ts.
+const isCentralLicenseConfigured = Boolean(
+  process.env.NEXT_PUBLIC_LICENSE_URL &&
+    process.env.NEXT_PUBLIC_LICENSE_ANON_KEY &&
+    process.env.CENTRAL_SUPABASE_SERVICE_ROLE_KEY
+);
+
+if (!isCentralLicenseConfigured) {
+  console.warn(
+    '[integration] live credit-system suite SKIPPED — set NEXT_PUBLIC_LICENSE_URL, NEXT_PUBLIC_LICENSE_ANON_KEY and CENTRAL_SUPABASE_SERVICE_ROLE_KEY to run it'
+  );
+}
+
+describe.skipIf(!isCentralLicenseConfigured)('live credit system core logic (real central DB)', () => {
   const originalRestoId = process.env.NEXT_PUBLIC_RESTO_ID;
 
   beforeEach(() => {
