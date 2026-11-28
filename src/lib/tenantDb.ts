@@ -27,7 +27,7 @@ type TenantFilter<T extends TenantTable> = PostgrestFilterBuilder<
   'GET'
 >;
 
-type TenantRpcResult = { data: string | null; error: PostgrestError | null };
+type TenantRpcResult<T> = { data: T | null; error: PostgrestError | null };
 
 export type TenantTable =
   | 'addon_groups'
@@ -48,7 +48,11 @@ export type TenantTable =
   | 'orders'
   | 'payments'
   | 'restaurant_settings_v2'
+  | 'rider_join_codes'
+  | 'rider_locations'
+  | 'rider_memberships'
   | 'rider_offer_rejections'
+  | 'rider_settlements'
   | 'taxes'
   | 'variations';
 
@@ -71,7 +75,11 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'orders',
   'payments',
   'restaurant_settings_v2',
+  'rider_join_codes',
+  'rider_locations',
+  'rider_memberships',
   'rider_offer_rejections',
+  'rider_settlements',
   'taxes',
   'variations',
 ]);
@@ -80,7 +88,16 @@ export type TenantInsert<T extends TenantTable> = Tables[T]['Insert'];
 export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 
 // Tenant RPCs must be called through tenantDb so p_restaurant_id is injected.
-const TENANT_RPCS: ReadonlySet<string> = new Set<string>(['create_order_with_items']);
+const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
+  'create_order_with_items',
+  'deliver_order',
+  'disconnect_rider_membership',
+  'join_batch',
+  'join_batch_held_pair',
+  'record_rider_location',
+  'redeem_rider_join_code',
+  'settle_rider_week',
+]);
 
 function assertTenantTable(table: string): asserts table is TenantTable {
   if (!TENANT_TABLES.has(table as TenantTable)) {
@@ -169,12 +186,15 @@ export function tenantDb(tenantId: string) {
         .eq('restaurant_id', tenantId) as unknown as TenantFilter<T>;
     },
 
-    async rpc(name: string, args: Record<string, unknown> = {}): Promise<TenantRpcResult> {
+    async rpc<T = string>(
+      name: string,
+      args: Record<string, unknown> = {}
+    ): Promise<TenantRpcResult<T>> {
       if (!TENANT_RPCS.has(name)) {
         throw new Error(`tenantDb: RPC "${name}" is not tenant-scoped`);
       }
       const { data, error } = await db.rpc(name, { ...args, p_restaurant_id: tenantId });
-      return { data: typeof data === 'string' ? data : null, error };
+      return { data: (data ?? null) as T | null, error };
     },
   };
 }

@@ -112,7 +112,58 @@ describe('tenantDb', () => {
   });
 
   it('rejects rpc calls outside the tenant allowlist', async () => {
-    await expect(tenantDb(TENANT).rpc('deliver_order')).rejects.toThrow('not tenant-scoped');
+    await expect(tenantDb(TENANT).rpc('not_a_tenant_rpc')).rejects.toThrow('not tenant-scoped');
+  });
+
+  it('accepts the rider tables in the tenant set', () => {
+    const db = tenantDb(TENANT);
+    for (const table of [
+      'rider_memberships',
+      'rider_join_codes',
+      'rider_settlements',
+      'rider_locations',
+    ] as const) {
+      db.select(table);
+      expect(mocks.mockFrom).toHaveBeenLastCalledWith(table);
+      expect(mocks.mockEq).toHaveBeenLastCalledWith('restaurant_id', TENANT);
+    }
+  });
+
+  it('injects p_restaurant_id into every rider RPC', async () => {
+    mocks.mockRpc.mockResolvedValue({ data: null, error: null });
+    const db = tenantDb(TENANT);
+    const rpcs = [
+      'deliver_order',
+      'record_rider_location',
+      'settle_rider_week',
+      'join_batch',
+      'join_batch_held_pair',
+      'redeem_rider_join_code',
+      'disconnect_rider_membership',
+    ] as const;
+    for (const name of rpcs) {
+      await db.rpc(name, { p_rider_id: 'rider-1' });
+      expect(mocks.mockRpc).toHaveBeenLastCalledWith(name, {
+        p_rider_id: 'rider-1',
+        p_restaurant_id: TENANT,
+      });
+    }
+  });
+
+  it('overwrites a caller-supplied p_restaurant_id with the resolved tenant', async () => {
+    mocks.mockRpc.mockResolvedValue({ data: null, error: null });
+    await tenantDb(TENANT).rpc('settle_rider_week', { p_restaurant_id: 'other' });
+    expect(mocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', {
+      p_restaurant_id: TENANT,
+    });
+  });
+
+  it('preserves numeric RPC returns through the generic', async () => {
+    mocks.mockRpc.mockResolvedValue({ data: 10, error: null });
+    await expect(tenantDb(TENANT).rpc<number>('settle_rider_week')).resolves.toEqual({
+      data: 10,
+      error: null,
+    });
   });
 
   it('rejects an empty tenant id', () => {
