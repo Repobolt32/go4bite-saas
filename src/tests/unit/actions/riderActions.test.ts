@@ -90,10 +90,79 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
-    from: mocks.mockFrom,
+    from: tenantAwareFrom,
     rpc: mocks.mockRpc,
   },
 }));
+
+// tenantDb prepends `.eq('restaurant_id', …)` to every tenant-table query. The
+// per-test mock chains below are written without it, so swallow that first eq
+// on the builder returned by select/update/upsert/delete.
+const TENANT_TABLES_UNDER_TEST = new Set([
+  'orders',
+  'order_returns',
+  'order_pickup_otps',
+  'order_return_otps',
+  'rider_offer_rejections',
+  'rider_locations',
+  'rider_settlements',
+  'batches',
+  'payments',
+]);
+
+function swallowTenantEq<T>(result: T): T {
+  if (result instanceof Promise) {
+    const proxy: unknown = new Proxy(result, {
+      get(target, prop) {
+        if (prop === 'eq') return () => proxy;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return proxy as T;
+  }
+  if (!result || typeof result !== 'object') return result;
+  let swallowed = false;
+  const proxy: unknown = new Proxy(result as object, {
+    get(target, prop) {
+      if (prop === 'eq' && !swallowed) {
+        swallowed = true;
+        return () => proxy;
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return proxy as T;
+}
+
+function tenantAwareFrom(table: string) {
+  // The pending-return gate is covered end-to-end in riderReturnGate.test.ts;
+  // everywhere else it reads an empty list.
+  if (table === 'order_returns') {
+    const empty: Record<string, unknown> = {};
+    for (const method of ['select', 'eq', 'in', 'not', 'order', 'limit']) {
+      empty[method] = () => empty;
+    }
+    (empty as { then: (resolve: (value: { data: unknown[]; error: null }) => void) => void }).then =
+      (resolve) => resolve({ data: [], error: null });
+    return empty;
+  }
+  const query = mocks.mockFrom(table);
+  if (!TENANT_TABLES_UNDER_TEST.has(table) || !query || typeof query !== 'object') {
+    return query;
+  }
+  return new Proxy(query, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      if (['select', 'update', 'upsert', 'delete', 'insert'].includes(String(prop))) {
+        return (...args: unknown[]) => swallowTenantEq(value.apply(target, args));
+      }
+      return value.bind(target);
+    },
+  });
+}
 
 const tenantMocks = vi.hoisted(() => ({
   getTenantSlugFromHeaders: vi.fn(),
@@ -114,6 +183,11 @@ vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: validationMocks.getRestoCoordinates,
   isValidUUID: validationMocks.isValidUUID,
   isValidLatLng: validationMocks.isValidLatLng,
+}));
+
+vi.mock('@/lib/restoLocation', () => ({
+  getTenantCoordinates: vi.fn(async () => ({ lat: 24.79, lng: 85.01 })),
+  getRestoCoordinatesFromDb: vi.fn(async () => ({ lat: 24.79, lng: 85.01 })),
 }));
 
 vi.mock('next/cache', () => ({
@@ -1510,6 +1584,7 @@ describe('riderActions', () => {
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
+        p_restaurant_id: 'tenant-a',
         p_rider_earning: 650,
       });
     });
@@ -1543,6 +1618,7 @@ describe('riderActions', () => {
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
+        p_restaurant_id: 'tenant-a',
         p_rider_earning: 60,
       });
     });
@@ -1642,6 +1718,7 @@ describe('riderActions', () => {
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
         p_order_id: orderId2,
         p_rider_id: VALID_RIDER_ID,
+        p_restaurant_id: 'tenant-a',
         p_rider_earning: 60,
       });
     });
@@ -1783,7 +1860,10 @@ describe('riderActions', () => {
         data: { total_deliveries: 42, total_earnings: 25000 },
         error: null,
       });
-      mocks.mockGte.mockResolvedValueOnce({ count: 3, error: null });
+      mocks.mockGte.mockResolvedValueOnce({
+        data: [{ id: 'o1' }, { id: 'o2' }, { id: 'o3' }],
+        error: null,
+      });
       mocks.mockGte.mockResolvedValueOnce({
         data: [
           { rider_earning: 550, distance_km: 5.0 },
@@ -1804,9 +1884,9 @@ describe('riderActions', () => {
     it('should handle null rider data gracefully', async () => {
       mockRiderExists();
       mocks.mockSingle.mockResolvedValueOnce({ data: null, error: null });
-      mocks.mockGte.mockResolvedValueOnce({ count: 0, error: null });
       mocks.mockGte.mockResolvedValueOnce({ data: [], error: null });
-      mocks.mockGte.mockResolvedValueOnce({ count: 0, error: null });
+      mocks.mockGte.mockResolvedValueOnce({ data: [], error: null });
+      mocks.mockGte.mockResolvedValueOnce({ data: [], error: null });
       mocks.mockGte.mockResolvedValueOnce({ data: [], error: null });
 
       const result = await getRiderStats(VALID_RIDER_ID, 'valid_token');
@@ -1823,7 +1903,10 @@ describe('riderActions', () => {
         data: { total_deliveries: 2, total_earnings: 94 },
         error: null,
       });
-      mocks.mockGte.mockResolvedValueOnce({ count: 2, error: null });
+      mocks.mockGte.mockResolvedValueOnce({
+        data: [{ id: 'o1' }, { id: 'o2' }],
+        error: null,
+      });
       mocks.mockGte.mockResolvedValueOnce({
         data: [
           { rider_earning: 53, distance_km: 3.5, batch_id: 'batch-xyz' },

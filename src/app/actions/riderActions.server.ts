@@ -7,11 +7,13 @@ import { revalidatePath } from 'next/cache';
 import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
 import { cookies } from 'next/headers';
 import { verifyRiderToken, verifyRiderSession, signRiderSession, refreshRiderToken as _refreshRiderToken, verifyAdminSession } from '@/lib/auth';
-import { getTenantSlugFromHeaders, resolveTenantBySlug, resolveRiderTenantId } from '@/lib/tenant';
+import { getTenantSlugFromHeaders, resolveTenantBySlug, resolveRiderTenantId, requireTenantId } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
+import { getTenantCoordinates } from '@/lib/restoLocation';
 
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
-import { getRestoCoordinates, isValidUUID, isValidLatLng } from '@/lib/validation';
+import { isValidUUID, isValidLatLng } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { estimateRoadRoute, estimateTripRoute, isDelayBatchable, prepRemainingMinutes, PROMISE_BUFFER_MIN, suggestStops, haversineKm } from '@/lib/batch';
 import { isOrderStale } from '@/lib/orderStaleness';
@@ -31,6 +33,28 @@ const OFFER_REJECT_COOLDOWN_SECONDS = 300;
 // delivery address (self-reported GPS is corroborated by the velocity cap in
 // VC-5.3) and the pickup code was verified at handover.
 const DELIVERY_ARRIVAL_TOLERANCE_KM = 0.2;
+
+interface RiderScope {
+  riderId: string;
+  tenantId: string;
+  db: ReturnType<typeof tenantDb>;
+}
+
+/**
+ * Resolve the rider + tenant for a token-based action. The tenant comes from
+ * the verified JWT membership (or the proxy header when it matches it); never
+ * from the request body.
+ */
+async function riderScope(sessionToken: string): Promise<RiderScope> {
+  const session = await verifyRiderToken(sessionToken);
+  if (!session.success || !session.session) throw new Error(session.error ?? 'Unauthorized');
+  const tenantId = await resolveRiderTenantId(session.session.restaurantId);
+  return { riderId: session.session.id, tenantId, db: tenantDb(tenantId) };
+}
+
+function scopeError(err: unknown): string {
+  return err instanceof Error ? err.message : 'Unauthorized';
+}
 
 
 export async function verifyRiderExists(riderId: string, sessionToken?: string): Promise<{ success: boolean; error?: string }> {
@@ -57,32 +81,25 @@ export async function verifyRiderExists(riderId: string, sessionToken?: string):
   return { success: true };
 }
 
-/**
- * Part C: true when the rider row (fetched with an `order_returns(id, status)`
- * embed) carries a pending handback. Embedding keeps the gate to the single
- * rider fetch already made by the caller — no extra round trip per poll.
- */
-function riderHasPendingReturn(rider: unknown): boolean {
-  const returns = (rider as { order_returns?: { status?: string | null }[] | null } | null)?.order_returns;
-  return Array.isArray(returns) && returns.some((r) => r?.status === 'pending');
-}
-
 /** Part C: pending return legs assigned to the rider (for the return UI). */
 export async function getRiderPendingReturns(
   sessionToken: string
 ): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success || !session.session?.id) return [];
-  return fetchPendingReturns(session.session.id);
+  try {
+    const scope = await riderScope(sessionToken);
+    return await fetchPendingReturns(scope.riderId, scope.db);
+  } catch {
+    return [];
+  }
 }
 
 /** Post-auth read of pending returns (extracted so the dashboard verifies once). */
 async function fetchPendingReturns(
-  riderId: string
+  riderId: string,
+  db: ReturnType<typeof tenantDb>
 ): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
-  const { data, error } = await supabaseAdmin
-    .from('order_returns')
-    .select('id, order_id, created_at')
+  const { data, error } = await db
+    .select('order_returns', 'id, order_id, created_at')
     .eq('rider_id', riderId)
     .eq('status', 'pending');
   if (error || !data) return [];
@@ -319,9 +336,13 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     return { success: false, error: 'Invalid order or rider ID' };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
 
@@ -329,19 +350,15 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   if (!riderCheck.success) return riderCheck;
 
   // Early race condition check: fetch order first to verify rider_id is null and not booked for Rapido
-  const { data: existingOrder, error: existingError } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, rapido_booked_at')
+  const { data: existingOrder, error: existingError } = await scope.db
+    .select('orders', 'rider_id, rapido_booked_at')
     .eq('id', orderId)
     .single();
 
   if (existingError || !existingOrder) {
     return { success: false, error: 'Order not found' };
   }
-  if (
-    existingOrder.rider_id !== null ||
-    (existingOrder as { rapido_booked_at?: string | null }).rapido_booked_at != null
-  ) {
+  if (existingOrder.rider_id !== null || existingOrder.rapido_booked_at != null) {
     return { success: false, error: 'Order already taken or no longer available' };
   }
 
@@ -351,9 +368,8 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
 
   const payoutConfig = await getRiderPayoutConfig();
 
-  const { data: order, error: orderError } = await supabaseAdmin
-    .from('orders')
-    .select('distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning')
+  const { data: order, error: orderError } = await scope.db
+    .select('orders', 'distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning')
     .eq('id', orderId)
     .single();
 
@@ -368,14 +384,15 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     return { success: false, error: 'Order is stale and can no longer be accepted' };
   }
 
+  const resto = await getTenantCoordinates(scope.tenantId);
+
   if (order.distance_km != null && order.duration_seconds != null) {
     distanceKm = order.distance_km;
     durationSeconds = order.duration_seconds;
     earning = calculateRiderPayout(distanceKm, payoutConfig);
   } else if (order.lat != null && order.lng != null) {
     // BUG-060: estimate, never a blocking Google call.
-    const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
-    const est = estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat: order.lat, lng: order.lng });
+    const est = estimateRoadRoute(resto, { lat: order.lat, lng: order.lng });
     distanceKm = est.distanceKm;
     durationSeconds = est.durationSeconds;
     earning = calculateRiderPayout(distanceKm, payoutConfig);
@@ -394,7 +411,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
 
   const { data: rider } = await supabaseAdmin
     .from('riders')
-    .select('phone, is_online, order_returns(id, status)')
+    .select('phone, is_online')
     .eq('id', riderId)
     .single();
 
@@ -403,15 +420,15 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   }
 
   // Part C: block new accepts while a food-return handback is pending.
-  if (riderHasPendingReturn(rider)) {
+  const pendingReturns = await fetchPendingReturns(riderId, scope.db);
+  if (pendingReturns.length > 0) {
     return { success: false, error: 'Returning an order - finish the handback first' };
   }
 
   // Solo-only FCFS: enforce the 2-active-order cap. No batch creation here —
   // batching is owner-decided (combineAndDispatch, Phase 2). See batch_todo.md §9.3.
-  const { data: activeOrders } = await supabaseAdmin
-    .from('orders')
-    .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status')
+  const { data: activeOrders } = await scope.db
+    .select('orders', 'id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status')
     .eq('rider_id', riderId)
     .not('order_status', 'in', '("delivered","cancelled")');
 
@@ -435,9 +452,6 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     if (existingActive.order_status === 'out_for_delivery') {
       return { success: false, error: 'Finish your current delivery first — new orders unlock right after' };
     }
-
-    const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
-    const resto = { lat: restoLat, lng: restoLng };
 
     let distA: number | null = existingActive.distance_km;
     let soloSecA: number | null = existingActive.duration_seconds;
@@ -547,10 +561,9 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     updateData.rider_earning = earning;
   }
 
-  // Final FCFS update with double-gate
-  const { data: updatedRows, error } = await supabaseAdmin
-    .from('orders')
-    .update(updateData)
+  // Final FCFS update with double-gate (tenantDb adds restaurant_id).
+  const { data: updatedRows, error } = await scope.db
+    .update('orders', updateData)
     .eq('id', orderId)
     .is('rider_id', null)
     .is('rapido_booked_at', null)
@@ -573,18 +586,21 @@ export async function startRiding(sessionToken: string, orderId: string, riderId
     return { success: false, error: 'Invalid order or rider ID' };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
 
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
 
-  const { data: order } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, order_status')
+  const { data: order } = await scope.db
+    .select('orders', 'rider_id, order_status')
     .eq('id', orderId)
     .single();
 
@@ -609,34 +625,32 @@ export async function markArrivedAtRestaurant(sessionToken: string, orderId: str
     return { success: false, error: 'Invalid order or rider ID' };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
 
   try {
-    const { data: order } = await supabaseAdmin
-      .from('orders')
-      .select('rider_id, order_status, batch_id, restaurant_id')
+    const { data: order } = await scope.db
+      .select('orders', 'rider_id, order_status, batch_id')
       .eq('id', orderId)
       .single();
 
     if (order?.rider_id !== riderId) return { success: false, error: 'Not your order' };
     if (order?.order_status === 'awaiting_pickup_otp') {
-      const { data: existingOtp } = await supabaseAdmin
-        .from('order_pickup_otps')
-        .select('order_id')
+      const { data: existingOtp } = await scope.db
+        .select('order_pickup_otps', 'order_id')
         .eq('order_id', orderId)
         .maybeSingle();
       if (!existingOtp) {
-        if (!order.restaurant_id) {
-          logger.error('[markArrivedAtRestaurant] order has no tenant');
-          return { success: false, error: 'Failed to issue pickup code' };
-        }
-        const otpRes = await issuePickupOtpForOrder(order.restaurant_id, orderId);
+        const otpRes = await issuePickupOtpForOrder(scope.tenantId, orderId);
         if (!otpRes.success) {
           logger.error('[markArrivedAtRestaurant] OTP self-heal failed:', otpRes.error);
           return { success: false, error: 'Failed to issue pickup code' };
@@ -651,16 +665,14 @@ export async function markArrivedAtRestaurant(sessionToken: string, orderId: str
     const nowIso = new Date().toISOString();
     let stopIds: string[] = [orderId];
     if (order.batch_id) {
-      const { data: siblings } = await supabaseAdmin
-        .from('orders')
-        .select('id')
+      const { data: siblings } = await scope.db
+        .select('orders', 'id')
         .eq('batch_id', order.batch_id);
       stopIds = (siblings ?? [{ id: orderId }]).map((r) => r.id);
     }
 
-    const { data: arrived, error } = await supabaseAdmin
-      .from('orders')
-      .update({ order_status: 'awaiting_pickup_otp', awaiting_pickup_otp_at: nowIso, manual_dispatch: true })
+    const { data: arrived, error } = await scope.db
+      .update('orders', { order_status: 'awaiting_pickup_otp', awaiting_pickup_otp_at: nowIso, manual_dispatch: true })
       .eq('rider_id', riderId)
       .in('id', stopIds)
       .eq('order_status', 'ready')
@@ -671,13 +683,8 @@ export async function markArrivedAtRestaurant(sessionToken: string, orderId: str
       return { success: false, error: 'Order no longer eligible to arrive (state diverged)' };
     }
 
-    const orderTenantId = order?.restaurant_id;
-    if (!orderTenantId) {
-      logger.error('[markArrivedAtRestaurant] order has no tenant');
-      return { success: false, error: 'Failed to issue pickup code' };
-    }
     for (const id of stopIds) {
-      const otpRes = await issuePickupOtpForOrder(orderTenantId, id);
+      const otpRes = await issuePickupOtpForOrder(scope.tenantId, id);
       if (!otpRes.success) {
         logger.error('[markArrivedAtRestaurant] OTP upsert failed:', otpRes.error);
         return { success: false, error: 'Failed to issue pickup code' };
@@ -699,15 +706,16 @@ interface VerifyCoreOpts {
 }
 
 async function verifyPickupCodeForOrder(
+  tenantId: string,
   orderId: string,
   code: string,
   riderId: string,
   opts: VerifyCoreOpts,
 ) {
   try {
-    const { data: order } = await supabaseAdmin
-      .from('orders')
-      .select('rider_id, order_status, batch_id, restaurant_id')
+    const db = tenantDb(tenantId);
+    const { data: order } = await db
+      .select('orders', 'rider_id, order_status, batch_id')
       .eq('id', orderId)
       .single();
 
@@ -721,9 +729,8 @@ async function verifyPickupCodeForOrder(
       return { success: false, error: 'Order is not awaiting a pickup code' };
     }
 
-    const { data: otp } = await supabaseAdmin
-      .from('order_pickup_otps')
-      .select('otp_code, attempts, expires_at, locked_until')
+    const { data: otp } = await db
+      .select('order_pickup_otps', 'otp_code, attempts, expires_at, locked_until')
       .eq('order_id', orderId)
       .single();
     if (!otp) return { success: false, error: 'No pickup code issued. Tap Arrived again.' };
@@ -735,7 +742,7 @@ async function verifyPickupCodeForOrder(
 
     if (isOtpExpired(otp.expires_at, nowMs)) {
       const refreshedCode = generateOtpCode();
-      await supabaseAdmin.from('order_pickup_otps').upsert({
+      await db.upsert('order_pickup_otps', {
         order_id: orderId,
         otp_code: hashPickupOtp(refreshedCode, orderId),
         otp_code_enc: encryptPickupOtp(refreshedCode),
@@ -743,7 +750,7 @@ async function verifyPickupCodeForOrder(
         expires_at: otpExpiresAt(nowMs),
         locked_until: null,
         updated_at: new Date(nowMs).toISOString(),
-      }, { onConflict: 'order_id' });
+      }, 'order_id');
       return { success: false, error: 'Code expired and was refreshed. Ask the restaurant for the new code.' };
     }
 
@@ -754,7 +761,7 @@ async function verifyPickupCodeForOrder(
     if (!codeOk) {
       const attempts = (otp.attempts ?? 0) + 1;
       const maxed = attempts >= PICKUP_OTP_MAX_ATTEMPTS;
-      await supabaseAdmin.from('order_pickup_otps').update({
+      await db.update('order_pickup_otps', {
         attempts,
         locked_until: maxed ? lockoutUntil(nowMs) : null,
         updated_at: new Date(nowMs).toISOString(),
@@ -768,19 +775,22 @@ async function verifyPickupCodeForOrder(
 
     let stopIds: string[] = [orderId];
     if (order.batch_id) {
-      const { data: siblings } = await supabaseAdmin.from('orders').select('id').eq('batch_id', order.batch_id);
+      const { data: siblings } = await db.select('orders', 'id').eq('batch_id', order.batch_id);
       stopIds = (siblings ?? [{ id: orderId }]).map((r) => r.id);
     }
 
-    const startedPayload: Record<string, unknown> = {
+    const startedPayload: {
+      order_status: string;
+      pickup_otp_verified_at: string;
+      rider_started_at?: string;
+    } = {
       order_status: 'out_for_delivery',
       pickup_otp_verified_at: new Date(nowMs).toISOString(),
     };
     if (opts.setRiderStartedAt) startedPayload.rider_started_at = new Date(nowMs).toISOString();
 
-    const { data: started, error } = await supabaseAdmin
-      .from('orders')
-      .update(startedPayload)
+    const { data: started, error } = await db
+      .update('orders', startedPayload)
       .eq('rider_id', effectiveRiderId)
       .in('id', stopIds)
       .eq('order_status', 'awaiting_pickup_otp')
@@ -791,11 +801,8 @@ async function verifyPickupCodeForOrder(
       return { success: false, error: 'Order no longer awaiting pickup (state diverged)' };
     }
 
-    await supabaseAdmin.from('order_pickup_otps').delete().in('order_id', stopIds);
-    const routeTenantId = order.restaurant_id;
-    if (routeTenantId) {
-      for (const id of stopIds) await ensureOrderRoutePolyline(routeTenantId, id);
-    }
+    await db.delete('order_pickup_otps').in('order_id', stopIds);
+    for (const id of stopIds) await ensureOrderRoutePolyline(tenantId, id);
 
     revalidatePath('/admin/orders');
     revalidatePath('/admin/reports');
@@ -814,9 +821,13 @@ export async function verifyPickupOtp(sessionToken: string, orderId: string, rid
   if (!code || !/^[0-9]+$/.test(code.trim())) {
     return { success: false, error: 'Enter the code shown to the restaurant' };
   }
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
   const orderLimit = rateLimit(`pickup_otp_order_${orderId}`, 10);
@@ -826,7 +837,7 @@ export async function verifyPickupOtp(sessionToken: string, orderId: string, rid
   }
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
-  return verifyPickupCodeForOrder(orderId, code.trim(), riderId, { requireOwnership: true, setRiderStartedAt: true });
+  return verifyPickupCodeForOrder(scope.tenantId, orderId, code.trim(), riderId, { requireOwnership: true, setRiderStartedAt: true });
 }
 
 export async function verifyPickupOtpByOwner(orderId: string, code: string) {
@@ -838,20 +849,30 @@ export async function verifyPickupOtpByOwner(orderId: string, code: string) {
   if (!code || !/^[0-9]+$/.test(code.trim())) {
     return { success: false, error: 'Enter the code the rider shows you' };
   }
+  let tenantId: string;
+  try {
+    tenantId = await requireTenantId();
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
   const orderLimit = rateLimit(`pickup_otp_order_${orderId}`, 10);
   if (!orderLimit.allowed) {
     return { success: false, error: 'Too many pickup code attempts. Try again shortly.', remainingAttempts: 0 };
   }
-  return verifyPickupCodeForOrder(orderId, code.trim(), '', { requireOwnership: false, setRiderStartedAt: false });
+  return verifyPickupCodeForOrder(tenantId, orderId, code.trim(), '', { requireOwnership: false, setRiderStartedAt: false });
 }
 
 export async function getRiderPickupOtp(sessionToken: string, orderId: string, riderId: string) {
   if (!isValidUUID(orderId) || !isValidUUID(riderId)) {
     return { success: false, error: 'Invalid order or rider ID' };
   }
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
   const readLimit = rateLimit(`pickup_otp_read_${orderId}_${riderId}`, 20);
@@ -859,9 +880,8 @@ export async function getRiderPickupOtp(sessionToken: string, orderId: string, r
     return { success: false, error: 'Too many requests — slow down.' };
   }
 
-  const { data: order } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, order_status')
+  const { data: order } = await scope.db
+    .select('orders', 'rider_id, order_status')
     .eq('id', orderId)
     .single();
   if (order?.rider_id !== riderId) return { success: false, error: 'Not your order' };
@@ -869,9 +889,8 @@ export async function getRiderPickupOtp(sessionToken: string, orderId: string, r
     return { success: false, error: 'Order is not awaiting a pickup code' };
   }
 
-  const { data, error: otpErr } = await supabaseAdmin
-    .from('order_pickup_otps')
-    .select('otp_code, otp_code_enc, expires_at')
+  const { data, error: otpErr } = await scope.db
+    .select('order_pickup_otps', 'otp_code, otp_code_enc, expires_at')
     .eq('order_id', orderId)
     .single();
   if (otpErr && otpErr.code === 'PGRST116') {
@@ -890,18 +909,21 @@ export async function markOrderAsDeliveredRider(sessionToken: string, orderId: s
     return { success: false, error: 'Invalid order or rider ID' };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
 
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
 
-  const { data: order } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, order_status, rider_earning, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at')
+  const { data: order } = await scope.db
+    .select('orders', 'rider_id, order_status, rider_earning, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at')
     .eq('id', orderId)
     .single();
 
@@ -956,9 +978,8 @@ export async function markOrderAsDeliveredRider(sessionToken: string, orderId: s
 
   if (order && order.batch_id && order.batch_index === 2) {
     try {
-      const { data: firstStop } = await supabaseAdmin
-        .from('orders')
-        .select('order_status')
+      const { data: firstStop } = await scope.db
+        .select('orders', 'order_status')
         .eq('batch_id', order.batch_id)
         .eq('batch_index', 1)
         .single();
@@ -980,7 +1001,7 @@ export async function markOrderAsDeliveredRider(sessionToken: string, orderId: s
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
 
-  const { error } = await supabaseAdmin.rpc('deliver_order', {
+  const { error } = await scope.db.rpc<null>('deliver_order', {
     p_order_id: orderId,
     p_rider_id: riderId,
     p_rider_earning: deliveryEarning,
@@ -1012,9 +1033,13 @@ export async function updateLocation(sessionToken: string, riderId: string, lat:
     return { success: false, error: 'Invalid coordinates' };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
 
@@ -1026,14 +1051,7 @@ export async function updateLocation(sessionToken: string, riderId: string, lat:
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
 
-  let tenantId: string;
-  try {
-    tenantId = await resolveRiderTenantId(session.session.restaurantId);
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : 'Unauthorized' };
-  }
-
-  const writeResult = await recordRiderLocation(tenantId, riderId, lat, lng);
+  const writeResult = await recordRiderLocation(scope.tenantId, riderId, lat, lng);
   if (!writeResult.success) {
     return { success: false, error: writeResult.error || 'Location write failed' };
   }
@@ -1046,9 +1064,13 @@ export async function setRiderOnline(sessionToken: string, riderId: string, isOn
     return { success: false, error: 'Invalid rider ID' };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err) };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
 
@@ -1074,8 +1096,15 @@ export async function getRiderStats(riderId: string, sessionToken?: string) {
     };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success || session.session?.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch {
+    return {
+      totalDeliveries: 0, totalEarnings: 0, todayDeliveries: 0, todayEarnings: 0, todayDistanceKm: 0,
+    };
+  }
+  if (scope.riderId !== riderId) {
     return {
       totalDeliveries: 0, totalEarnings: 0, todayDeliveries: 0, todayEarnings: 0, todayDistanceKm: 0,
     };
@@ -1088,11 +1117,11 @@ export async function getRiderStats(riderId: string, sessionToken?: string) {
     };
   }
 
-  return computeRiderStats(riderId);
+  return computeRiderStats(riderId, scope.db);
 }
 
 /** Post-auth stats computation (extracted so getRiderDashboardData can reuse it). */
-async function computeRiderStats(riderId: string) {
+async function computeRiderStats(riderId: string, db: ReturnType<typeof tenantDb>) {
   const { data: rider } = await supabaseAdmin
     .from('riders')
     .select('total_deliveries, total_earnings')
@@ -1107,16 +1136,15 @@ async function computeRiderStats(riderId: string) {
   const dd = String(indiaTime.getUTCDate()).padStart(2, '0');
   const todayIso = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`).toISOString();
 
-  const { count: todayDeliveries } = await supabaseAdmin
-    .from('orders')
-    .select('*', { count: 'exact', head: true })
+  const { data: todayRows } = await db
+    .select('orders', 'id')
     .eq('rider_id', riderId)
     .eq('order_status', 'delivered')
     .gte('delivered_at', todayIso);
+  const todayDeliveries = todayRows?.length ?? 0;
 
-  const { data: todayAgg } = await supabaseAdmin
-    .from('orders')
-    .select('rider_earning, distance_km, batch_id')
+  const { data: todayAgg } = await db
+    .select('orders', 'rider_earning, distance_km, batch_id')
     .eq('rider_id', riderId)
     .eq('order_status', 'delivered')
     .gte('delivered_at', todayIso);
@@ -1132,16 +1160,18 @@ async function computeRiderStats(riderId: string) {
   return {
     totalDeliveries: rider?.total_deliveries || 0,
     totalEarnings: rider?.total_earnings || 0,
-    todayDeliveries: todayDeliveries || 0,
+    todayDeliveries,
     todayEarnings,
     todayDistanceKm: Math.round(todayDistance * 10) / 10,
   };
 }
 
-async function fetchActiveOrders(riderId: string): Promise<Record<string, unknown>[]> {
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('*')
+async function fetchActiveOrders(
+  riderId: string,
+  db: ReturnType<typeof tenantDb>
+): Promise<Record<string, unknown>[]> {
+  const { data, error } = await db
+    .select('orders', '*')
     .eq('rider_id', riderId)
     .not('order_status', 'in', '("delivered","cancelled")')
     .order('rider_accepted_at', { ascending: true })
@@ -1151,14 +1181,19 @@ async function fetchActiveOrders(riderId: string): Promise<Record<string, unknow
     logger.error('Failed to fetch rider active orders:', error);
     return [];
   }
-  return data || [];
+  return (data as Record<string, unknown>[] | null) || [];
 }
 
 export async function getRiderActiveOrders(riderId: string, sessionToken?: string): Promise<{ data: Record<string, unknown>[]; authExpired?: boolean }> {
   if (!isValidUUID(riderId) || !sessionToken) return { data: [], authExpired: false };
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success || session.session?.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch {
+    return { data: [], authExpired: true };
+  }
+  if (scope.riderId !== riderId) {
     return { data: [], authExpired: true };
   }
 
@@ -1167,7 +1202,7 @@ export async function getRiderActiveOrders(riderId: string, sessionToken?: strin
   const active = await verifyRiderExists(riderId, sessionToken);
   if (!active.success) return { data: [], authExpired: true };
 
-  return { data: await fetchActiveOrders(riderId) };
+  return { data: await fetchActiveOrders(riderId, scope.db) };
 }
 
 /**
@@ -1186,14 +1221,19 @@ export async function getRiderDashboardData(sessionToken: string, riderId: strin
   if (!isValidUUID(riderId) || !sessionToken) {
     return { success: false, authExpired: true };
   }
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success || session.session?.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch {
+    return { success: false, authExpired: true };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, authExpired: true };
   }
   const [stats, activeOrders, pendingReturns] = await Promise.all([
-    computeRiderStats(riderId),
-    fetchActiveOrders(riderId),
-    fetchPendingReturns(riderId),
+    computeRiderStats(riderId, scope.db),
+    fetchActiveOrders(riderId, scope.db),
+    fetchPendingReturns(riderId, scope.db),
   ]);
   return { success: true, authExpired: false, stats, activeOrders, pendingReturns };
 }
@@ -1201,16 +1241,20 @@ export async function getRiderDashboardData(sessionToken: string, riderId: strin
 export async function getRiderActiveOrder(riderId: string, sessionToken?: string) {
   if (!isValidUUID(riderId) || !sessionToken) return null;
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success || session.session?.id !== riderId) return null;
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch {
+    return null;
+  }
+  if (scope.riderId !== riderId) return null;
 
   // BUG-011: every rider-authenticated read enforces is_active.
   const active = await verifyRiderExists(riderId, sessionToken);
   if (!active.success) return null;
 
-  const { data } = await supabaseAdmin
-    .from('orders')
-    .select('*')
+  const { data } = await scope.db
+    .select('orders', '*')
     .eq('rider_id', riderId)
     .not('order_status', 'in', '("delivered","cancelled")')
     .limit(2);
@@ -1223,19 +1267,12 @@ export async function getOffersForRider(
   sessionToken: string
 ): Promise<{ success: boolean; data?: OrderRecord[]; error?: string }> {
   try {
-    const session = await verifyRiderToken(sessionToken);
-    if (!session.success || !session.session?.id) {
-      return { success: false, error: 'Invalid session' };
-    }
-    const riderId = session.session.id;
+    const scope = await riderScope(sessionToken);
+    const riderId = scope.riderId;
 
-    const { data: riderRow, error: riderErr } = await (supabaseAdmin as unknown as {
-      from: (t: string) => {
-        select: (cols: string) => { eq: (c: string, v: string) => { single: () => Promise<{ data: { is_online?: boolean | null; order_returns?: { status?: string | null }[] | null } | null; error: unknown }> } };
-      };
-    })
+    const { data: riderRow, error: riderErr } = await supabaseAdmin
       .from('riders')
-      .select('is_online, order_returns(id, status)')
+      .select('is_online')
       .eq('id', riderId)
       .single();
 
@@ -1244,18 +1281,18 @@ export async function getOffersForRider(
       return { success: false, error: 'Invalid session' };
     }
 
-    if (riderRow && (riderRow as { is_online?: boolean | null }).is_online === false) {
+    if (riderRow?.is_online === false) {
       return { success: true, data: [] };
     }
 
     // Part C: no new offers while a food-return handback is pending.
-    if (riderHasPendingReturn(riderRow)) {
+    const pendingReturns = await fetchPendingReturns(riderId, scope.db);
+    if (pendingReturns.length > 0) {
       return { success: true, data: [] };
     }
 
-    const { data: activeOrders, error: activeErr } = await supabaseAdmin
-      .from('orders')
-      .select('id, lat, lng, distance_km, duration_seconds, order_status, prep_deadline, created_at')
+    const { data: activeOrders, error: activeErr } = await scope.db
+      .select('orders', 'id, lat, lng, distance_km, duration_seconds, order_status, prep_deadline, created_at')
       .eq('rider_id', riderId)
       .not('order_status', 'in', '("delivered","cancelled")')
       .limit(2);
@@ -1275,9 +1312,8 @@ export async function getOffersForRider(
       return { success: true, data: [] };
     }
 
-    const { data: candidatesRaw, error: candErr } = await supabaseAdmin
-      .from('orders')
-      .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at')
+    const { data: candidatesRaw, error: candErr } = await scope.db
+      .select('orders', 'id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at')
       .is('rider_id', null)
       .is('rapido_booked_at', null)
       .in('order_status', ['preparing', 'ready'])
@@ -1308,13 +1344,8 @@ export async function getOffersForRider(
     candidates = candidates.filter(o => (o as unknown as { lat: number | null; lng: number | null }).lat != null && (o as unknown as { lat: number | null; lng: number | null }).lng != null);
     candidates = candidates.filter(o => (o as unknown as { rapido_booked_at?: string | null }).rapido_booked_at == null);
 
-    const { data: rejections } = await (supabaseAdmin as unknown as {
-      from: (t: string) => {
-        select: (cols: string) => { eq: (c: string, v: string) => Promise<{ data: { order_id: string; rejected_at: string }[] | null; error: unknown }> };
-      };
-    })
-      .from('rider_offer_rejections')
-      .select('order_id, rejected_at')
+    const { data: rejections } = await scope.db
+      .select('rider_offer_rejections', 'order_id, rejected_at')
       .eq('rider_id', riderId);
 
     if (rejections && Array.isArray(rejections) && rejections.length > 0) {
@@ -1337,8 +1368,7 @@ export async function getOffersForRider(
     }
 
     const orderA = active[0];
-    const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
-    const resto = { lat: restoLat, lng: restoLng };
+    const resto = await getTenantCoordinates(scope.tenantId);
 
     if (orderA.lat == null || orderA.lng == null) {
       return { success: true, data: [] };
@@ -1376,7 +1406,7 @@ export async function getOffersForRider(
     }
 
     const verdicts = await resolveBatchGate(
-      `rider:${riderId}`,
+      `rider:t:${scope.tenantId}:${riderId}`,
       resto,
       pairs,
       estimateOnlyMatrixFetch,
@@ -1401,22 +1431,17 @@ export async function getUnassignedOrders(sessionToken: string) {
 
 export async function rejectOffer(sessionToken: string, orderId: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const session = await verifyRiderToken(sessionToken);
-    if (!session.success || !session.session?.id) {
-      return { success: false, error: 'Invalid session' };
-    }
+    const scope = await riderScope(sessionToken);
     if (!isValidUUID(orderId)) {
       return { success: false, error: 'Invalid order ID' };
     }
-    const riderId = session.session.id;
+    const riderId = scope.riderId;
     const nowIso = new Date().toISOString();
-    const { error: upsertError } = await (supabaseAdmin as unknown as {
-      from: (t: string) => {
-        upsert: (payload: Record<string, unknown>, opts: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
-      };
-    })
-      .from('rider_offer_rejections')
-      .upsert({ rider_id: riderId, order_id: orderId, rejected_at: nowIso }, { onConflict: 'rider_id,order_id' });
+    const { error: upsertError } = await scope.db.upsert('rider_offer_rejections', {
+      rider_id: riderId,
+      order_id: orderId,
+      rejected_at: nowIso,
+    }, 'rider_id,order_id');
 
     if (upsertError) {
       return { success: false, error: upsertError.message };
@@ -1424,12 +1449,7 @@ export async function rejectOffer(sessionToken: string, orderId: string): Promis
 
     try {
       const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      await (supabaseAdmin as unknown as {
-        from: (t: string) => { delete: () => { lt: (col: string, val: string) => Promise<unknown> } };
-      })
-        .from('rider_offer_rejections')
-        .delete()
-        .lt('rejected_at', cutoff);
+      await scope.db.delete('rider_offer_rejections').lt('rejected_at', cutoff);
     } catch {
       // best-effort
     }
@@ -1446,8 +1466,13 @@ export async function getRiderEarningHistory(riderId: string, sessionToken?: str
     return { weekly: [], weekTotal: { deliveries: 0, earnings: 0, total: 0 } };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success || session.session?.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch {
+    return { weekly: [], weekTotal: { deliveries: 0, earnings: 0, total: 0 } };
+  }
+  if (scope.riderId !== riderId) {
     return { weekly: [], weekTotal: { deliveries: 0, earnings: 0, total: 0 } };
   }
 
@@ -1468,9 +1493,8 @@ export async function getRiderEarningHistory(riderId: string, sessionToken?: str
   const mondayDd = String(mondayIndia.getUTCDate()).padStart(2, '0');
   const mondayIso = new Date(`${mondayYyyy}-${mondayMm}-${mondayDd}T00:00:00+05:30`).toISOString();
 
-  const { data: orders } = await supabaseAdmin
-    .from('orders')
-    .select('rider_earning, distance_km, delivered_at, batch_id')
+  const { data: orders } = await scope.db
+    .select('orders', 'rider_earning, distance_km, delivered_at, batch_id')
     .eq('rider_id', riderId)
     .eq('order_status', 'delivered')
     .gte('delivered_at', mondayIso)
@@ -1525,9 +1549,13 @@ export async function getRider24HHistory(sessionToken: string, riderId: string) 
     return { success: false, error: 'Invalid rider ID', data: [] };
   }
 
-  const session = await verifyRiderToken(sessionToken);
-  if (!session.success) return { success: false, error: session.error, data: [] };
-  if (!session.session || session.session.id !== riderId) {
+  let scope: RiderScope;
+  try {
+    scope = await riderScope(sessionToken);
+  } catch (err) {
+    return { success: false, error: scopeError(err), data: [] };
+  }
+  if (scope.riderId !== riderId) {
     return { success: false, error: 'Unauthorized: rider session does not match', data: [] };
   }
 
@@ -1536,9 +1564,8 @@ export async function getRider24HHistory(sessionToken: string, riderId: string) 
 
   const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at')
+  const { data, error } = await scope.db
+    .select('orders', 'id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at')
     .eq('rider_id', riderId)
     .eq('order_status', 'delivered')
     .gte('delivered_at', twentyFourHoursAgo)

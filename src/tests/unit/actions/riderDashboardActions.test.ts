@@ -24,6 +24,12 @@ function chainable(result: unknown) {
 const fromMock = vi.fn();
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: fromMock } }));
 vi.mock('@/lib/logger', () => ({ logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => 'test-resto'),
+  resolveTenantBySlug: vi.fn(async () => ({ id: 'tenant-1' })),
+  resolveRiderTenantId: vi.fn(async () => 'tenant-1'),
+  requireTenantId: vi.fn(async () => 'tenant-1'),
+}));
 
 const RIDER = '00000000-0000-0000-0000-000000000001';
 const statsRow = { data: { total_deliveries: 50, total_earnings: 30000 } };

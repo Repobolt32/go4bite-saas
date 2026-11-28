@@ -15,6 +15,15 @@ vi.mock('@/lib/validation', () => ({
   isValidLatLng: () => true,
   getRestoCoordinates: () => ({ lat: 24.79, lng: 79.35 }),
 }));
+vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => 'test-resto'),
+  resolveTenantBySlug: vi.fn(async () => ({ id: 'tenant-1' })),
+  resolveRiderTenantId: vi.fn(async () => 'tenant-1'),
+  requireTenantId: vi.fn(async () => 'tenant-1'),
+}));
+vi.mock('@/lib/restoLocation', () => ({
+  getTenantCoordinates: vi.fn(async () => ({ lat: 24.79, lng: 79.35 })),
+}));
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));

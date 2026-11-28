@@ -570,11 +570,11 @@ Deviation: `redeemRiderJoinCode` rejects a token already scoped to a tenant befo
 - Modify: `src/lib/restoLocation.ts`
 - Test: `src/tests/unit/actions/riderActions.test.ts`, `riderAcceptOrder.test.ts`, `riderDashboardActions.test.ts`, `riderReturnGate.test.ts`, `riderTokenEpoch.test.ts`
 
-- [ ] **Step 1: Add `getTenantCoordinates(tenantId)` to `restoLocation.ts`**
+- [x] **Step 1: Add `getTenantCoordinates(tenantId)` to `restoLocation.ts`**
 
 Read `restaurants.latitude/longitude` by id; return `{ lat, lng }` when valid and non-zero, otherwise fall back to `getRestoCoordinatesFromDb()` only for the legacy apex bridge. Every rider action passes its resolved tenant. Do not read `app_settings` for a tenant request.
 
-- [ ] **Step 2: Add a per-action scope helper**
+- [x] **Step 2: Add a per-action scope helper**
 
 Inside `riderActions.server.ts`:
 
@@ -589,25 +589,25 @@ async function riderScope(sessionToken: string): Promise<{ riderId: string; tena
 
 Actions that must return an `ActionResult` map the thrown `TenantResolutionError`/`Unauthorized` to `{ success:false, error }`.
 
-- [ ] **Step 3: Convert every order/return/OTP/offer read and write**
+- [x] **Step 3: Convert every order/return/OTP/offer read and write**
 
 Use `tenantDb(tenantId)` for `orders`, `order_returns`, `order_pickup_otps`, `order_return_otps`, `rider_offer_rejections`. Keep raw `supabaseAdmin` only for the global `riders` identity and `push_subscriptions` (not tenant tables). Functions to convert:
 
 `verifyRiderExists` (identity check stays global; callers already verified membership), `getRiderPendingReturns`/`fetchPendingReturns`, `getRiderByPhone` (global riders, own phone only), `acceptOrder`, `startRiding`, `markArrivedAtRestaurant`, `verifyPickupCodeForOrder`, `verifyPickupOtp`, `verifyPickupOtpByOwner` (admin path resolves tenant), `getRiderPickupOtp`, `markOrderAsDeliveredRider`, `updateLocation`, `setRiderOnline` (global rider update + membership assert), `getRiderStats`/`computeRiderStats`, `fetchActiveOrders`, `getRiderActiveOrders`, `getRiderDashboardData`, `getRiderActiveOrder`, `getOffersForRider`, `getUnassignedOrders`, `rejectOffer`, `getRiderEarningHistory`, `getRider24HHistory`.
 
-- [ ] **Step 4: Fix `acceptOrder`'s tenant-sensitive math**
+- [x] **Step 4: Fix `acceptOrder`'s tenant-sensitive math**
 
 Use `getTenantCoordinates(tenantId)` for both the payout estimate and the batch-delay estimate. The final FCFS update must include `.eq('restaurant_id', tenantId)` (tenantDb does this) in addition to `rider_id IS NULL`, `rapido_booked_at IS NULL`, and `order_status IN ('preparing','ready')`. In `getOffersForRider`, change the batch-gate cache key from `rider:${riderId}` to `rider:t:${tenantId}:${riderId}` so a membership change cannot reuse another tenant's verdicts.
 
-- [ ] **Step 5: Route `deliver_order` through `tenantDb`**
+- [x] **Step 5: Route `deliver_order` through `tenantDb`**
 
 `markOrderAsDeliveredRider` calls `db.rpc<null>('deliver_order', { p_order_id, p_rider_id, p_rider_earning })`; the wrapper injects `p_restaurant_id`. Preserve the retry-safe `delivered` early return and the pickup-OTP/arrival guards.
 
-- [ ] **Step 6: Keep revalidation behavior unchanged**
+- [x] **Step 6: Keep revalidation behavior unchanged**
 
 Leave `revalidatePath('/admin/orders')` etc. as-is. Tenant-scoped cache tags are P5/P6; changing them here would expand scope without improving isolation.
 
-- [ ] **Step 7: Targeted tests**
+- [x] **Step 7: Targeted tests**
 
 ```bash
 npx vitest run src/tests/unit/actions/riderActions.test.ts src/tests/unit/actions/riderAcceptOrder.test.ts src/tests/unit/actions/riderDashboardActions.test.ts src/tests/unit/actions/riderReturnGate.test.ts src/tests/unit/lib/riderTokenEpoch.test.ts
