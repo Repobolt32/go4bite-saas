@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Truck,
@@ -140,18 +140,22 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
     }
   };
 
-  const handleToggleActive = async (riderId: string, currentStatus: boolean | null) => {
+  const handleToggleMembership = async (riderId: string, currentStatus: string) => {
     setToggleLoadingId(riderId);
-    const newStatus = !currentStatus;
+    const nextActive = currentStatus !== 'active';
 
     try {
-      const result = await toggleRiderStatus(riderId, newStatus);
+      const result = await toggleRiderStatus(riderId, nextActive);
       if (result.success) {
         setRiders((prev) =>
-          prev.map((r) => (r.id === riderId ? { ...r, is_active: newStatus } : r))
+          prev.map((r) =>
+            r.id === riderId
+              ? { ...r, membership_status: nextActive ? 'active' : 'disconnected' }
+              : r
+          )
         );
       } else {
-        push('Failed to update rider status: ' + result.error, 'error');
+        push('Failed to update rider membership: ' + result.error, 'error');
       }
     } catch (err) {
       const error = err as Error;
@@ -162,6 +166,10 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
   };
 
   const handleDisconnect = async (rider: Rider) => {
+    if (!confirm(`Disconnect ${rider.name} from this restaurant? They will need a new join code to return.`)) {
+      return;
+    }
+
     setDisconnectLoadingId(rider.id);
     try {
       const result = await disconnectRiderFromRestaurant(rider.id);
@@ -183,6 +191,9 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
 
   const handleGenerateJoinCode = async () => {
     setJoinCodeError(null);
+    // Never keep showing a code once rotation starts: the server revokes it,
+    // so a failed rotate must not leave dead digits on screen.
+    setJoinCode(null);
     setJoinCodeLoading(true);
     try {
       const result = await createRiderJoinCode();
@@ -201,10 +212,23 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
 
   const openJoinCodeModal = () => {
     setIsJoinCodeModalOpen(true);
-    setJoinCode(null);
     setJoinCodeError(null);
-    void handleGenerateJoinCode();
+    // Reopening must not rotate (and revoke) a still-live code. Only generate
+    // when there is no code, or the one in state has passed its expiry.
+    const hasLiveCode = joinCode !== null && new Date(joinCode.expiresAt).getTime() > Date.now();
+    if (!hasLiveCode) {
+      void handleGenerateJoinCode();
+    }
   };
+
+  useEffect(() => {
+    if (!isJoinCodeModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsJoinCodeModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isJoinCodeModalOpen]);
 
   const handlePasswordResetSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -249,7 +273,7 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
     setIsPasswordModalOpen(true);
   };
 
-  const activeRidersCount = riders.filter((r) => r.is_active).length;
+  const activeRidersCount = riders.filter((r) => r.membership_status === 'active').length;
 
   return (
     <div className="space-y-6 pb-24">
@@ -393,19 +417,19 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
                           </button>
                         )}
 
-                        {/* Toggle Status switch */}
+                        {/* Membership switch (rider_memberships.status, not riders.is_active) */}
                         <div className="flex items-center gap-2">
                           <button
                             disabled={toggleLoadingId === rider.id}
-                            onClick={() => handleToggleActive(rider.id, rider.is_active)}
+                            onClick={() => handleToggleMembership(rider.id, rider.membership_status)}
                             className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out outline-none ${
-                              rider.is_active ? 'bg-green-500' : 'bg-slate-200'
+                              rider.membership_status === 'active' ? 'bg-green-500' : 'bg-slate-200'
                             } ${toggleLoadingId === rider.id ? 'opacity-50 cursor-not-allowed' : ''}`}
-                            title={rider.is_active ? 'Deactivate Rider' : 'Activate Rider'}
+                            title={rider.membership_status === 'active' ? 'Disconnect membership' : 'Reactivate membership'}
                           >
                             <span
                               className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                                rider.is_active ? 'translate-x-5' : 'translate-x-0'
+                                rider.membership_status === 'active' ? 'translate-x-5' : 'translate-x-0'
                               }`}
                             />
                           </button>
@@ -670,16 +694,20 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
               initial={{ scale: 0.95, opacity: 0, y: 10 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.95, opacity: 0, y: 10 }}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="join-code-title"
               className="bg-white w-full max-w-md rounded-[2.5rem] shadow-2xl relative z-10 overflow-hidden"
             >
               <div className="p-8">
                 <div className="flex items-center justify-between mb-6">
                   <div>
-                    <h2 className="font-heading text-2xl font-bold text-slate-900">Rider Join Code</h2>
+                    <h2 id="join-code-title" className="font-heading text-2xl font-bold text-slate-900">Rider Join Code</h2>
                     <p className="text-slate-500 text-xs mt-0.5">Share this code with a rider to join your restaurant</p>
                   </div>
                   <button
                     onClick={() => setIsJoinCodeModalOpen(false)}
+                    aria-label="Close join code dialog"
                     className="p-2 bg-slate-50 text-slate-400 hover:text-slate-600 rounded-full transition-colors"
                   >
                     <X size={20} />

@@ -185,8 +185,14 @@ export async function loginRider(phone: string, password: string) {
         return { success: false, error: 'Restaurant unavailable' };
       }
       membership = activeMemberships.find((row) => row.restaurant_id === tenant.id);
-      if (!membership) {
-        return { success: false, error: 'You are not a member of this restaurant' };
+      // Zero active memberships anywhere: mint an identity-only session so the
+      // dashboard can show this path tenant's join-code form. Riders active in
+      // a different tenant must disconnect there first.
+      if (!membership && activeMemberships.length > 0) {
+        return {
+          success: false,
+          error: 'You are already active with another restaurant — disconnect there first',
+        };
       }
     } else {
       membership = activeMemberships[0];
@@ -311,8 +317,10 @@ export async function getRiderSession(): Promise<{
       const tenant = await resolveTenantBySlug(slug);
       pathTenantId = tenant?.id ?? null;
     }
-  } catch {
-    // A missing/foreign header must not break session hydration.
+  } catch (err) {
+    // Log, don't swallow: an unresolved path tenant silently disables the
+    // dashboard join gate, which makes the UI look like the route is unknown.
+    logger.warn('getRiderSession path tenant resolution failed:', err);
   }
 
   return {

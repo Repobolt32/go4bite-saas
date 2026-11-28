@@ -46,6 +46,14 @@ function hasTenantMismatch(rider: RiderSession): boolean {
   );
 }
 
+function joinCodeErrorMessage(error?: string): string {
+  if (!error) return 'Could not join this restaurant';
+  if (/no tenant in request path|unknown restaurant|restaurant unavailable/i.test(error)) {
+    return "Open this restaurant's rider link and enter the code there.";
+  }
+  return error;
+}
+
 interface RiderStats {
   totalDeliveries: number;
   totalEarnings: number;
@@ -381,7 +389,7 @@ export default function RiderDashboardPage() {
     try {
       const result = await redeemRiderJoinCode(code);
       if (!result.success) {
-        setJoinError(result.error || 'Could not join this restaurant');
+        setJoinError(joinCodeErrorMessage(result.error));
         return;
       }
 
@@ -563,17 +571,19 @@ export default function RiderDashboardPage() {
                 then open this restaurant&apos;s rider link again and enter its join code.
               </p>
             </>
-          ) : (
+          ) : rider.pathTenantId ? (
             <>
               <h2 className="font-heading text-xl font-bold tracking-tight">Join this restaurant</h2>
               <p className="text-[#9C9C9C] text-sm mt-3 leading-relaxed">
-                {rider.pathTenantId
-                  ? 'Enter the six-digit join code from the restaurant owner. Codes expire after 10 minutes.'
-                  : 'Open the rider link for this restaurant, then enter the six-digit join code shown by its owner.'}
+                Enter the six-digit join code from the restaurant owner. Codes expire after 10 minutes.
               </p>
 
               {joinError && (
-                <div className="mt-5 p-4 bg-[#E23744]/10 border border-[#E23744]/20 rounded-xl text-[#E23744] text-xs font-medium">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mt-5 p-4 bg-[#E23744]/10 border border-[#E23744]/20 rounded-xl text-[#E23744] text-xs font-medium"
+                >
                   {joinError}
                 </div>
               )}
@@ -585,6 +595,7 @@ export default function RiderDashboardPage() {
                   autoComplete="one-time-code"
                   maxLength={6}
                   placeholder="000000"
+                  aria-label="Six-digit join code"
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   disabled={joinLoading}
@@ -598,6 +609,14 @@ export default function RiderDashboardPage() {
                   {joinLoading ? 'Joining...' : 'Join Restaurant'}
                 </button>
               </form>
+            </>
+          ) : (
+            <>
+              <h2 className="font-heading text-xl font-bold tracking-tight">Open your restaurant&apos;s rider link</h2>
+              <p className="text-[#9C9C9C] text-sm mt-3 leading-relaxed">
+                This page is not linked to a restaurant. Open the rider link your restaurant shared with you,
+                then enter the six-digit join code there.
+              </p>
             </>
           )}
         </div>

@@ -420,7 +420,7 @@ describe('riderActions', () => {
       );
     });
 
-    it('rejects a path tenant the rider is not a member of', async () => {
+    it('rejects a path tenant when the rider is active with a different restaurant', async () => {
       const mockRider = {
         id: VALID_RIDER_ID,
         phone: '9999999999',
@@ -437,8 +437,32 @@ describe('riderActions', () => {
       const result = await loginRider('9999999999', 'hashed_pw_123');
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('You are not a member of this restaurant');
+      expect(result.error).toBe('You are already active with another restaurant — disconnect there first');
       expect(authMocks.signRiderSession).not.toHaveBeenCalled();
+    });
+
+    it('mints an identity-only session for a path tenant when the rider has zero memberships', async () => {
+      const mockRider = {
+        id: VALID_RIDER_ID,
+        phone: '9999999999',
+        name: 'Test Rider',
+        password_hash: 'hashed_pw_123',
+        rider_memberships: [],
+      };
+      mocks.mockSingle.mockResolvedValueOnce({ data: mockRider, error: null });
+      tenantMocks.getTenantSlugFromHeaders.mockResolvedValueOnce('tenant-a');
+      tenantMocks.resolveTenantBySlug.mockResolvedValueOnce({ id: 'tenant-a', status: 'active' });
+
+      const result = await loginRider('9999999999', 'hashed_pw_123');
+
+      expect(result.success).toBe(true);
+      expect(result.restaurantId).toBeNull();
+      expect(result.requiresMembership).toBe(true);
+      expect(authMocks.signRiderSession).toHaveBeenCalledWith(
+        { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: null },
+        0,
+        null
+      );
     });
 
     it('should return error on invalid credentials', async () => {
