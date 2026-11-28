@@ -30,7 +30,16 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
   }),
 }));
 
-import { settleWeeklyPayout } from '@/app/actions/settlementActions';
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => 'tenant-a'),
+  resolveRiderTenantId: vi.fn(async (claim: string | null) => {
+    if (claim !== 'tenant-a') throw new Error('Session does not match this restaurant');
+    return claim;
+  }),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+import { settleWeeklyPayout, getRiderWeekSettlementStatus } from '@/app/actions/settlementActions';
 
 const VALID_RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
@@ -155,6 +164,7 @@ describe('settleWeeklyPayout', () => {
     // nightly bonus under slab payout).
     expect(supabaseMocks.mockRpc).toHaveBeenCalledTimes(1);
     expect(supabaseMocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', {
+      p_restaurant_id: 'tenant-a',
       p_rider_id: VALID_RIDER_ID,
       p_week_start: '2026-06-15',
       p_week_end: '2026-06-21',
@@ -217,6 +227,7 @@ describe('settleWeeklyPayout', () => {
     // = 12 x 5 = 60. Total 101, no bonus.
     expect(supabaseMocks.mockRpc).toHaveBeenCalledTimes(1);
     expect(supabaseMocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', {
+      p_restaurant_id: 'tenant-a',
       p_rider_id: VALID_RIDER_ID,
       p_week_start: '2026-06-15',
       p_week_end: '2026-06-21',
@@ -474,5 +485,44 @@ describe('settleWeeklyPayout window validation (F5)', () => {
     const result = await settleWeeklyPayout({ riderId: VALID_RIDER_ID, weekStart: '2026-09-28', weekEnd: '2026-10-04' });
     expect(result.success).toBe(true);
     expect(supabaseMocks.mockRpc).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('getRiderWeekSettlementStatus tenancy', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.mockVerifyRiderSession.mockResolvedValue({
+      success: true,
+      session: { id: VALID_RIDER_ID, restaurantId: 'tenant-a' },
+    });
+  });
+
+  it('rejects a rider session whose tenant claim does not match the path tenant', async () => {
+    mocks.mockVerifyRiderSession.mockResolvedValueOnce({
+      success: true,
+      session: { id: VALID_RIDER_ID, restaurantId: 'tenant-b' },
+    });
+
+    const result = await getRiderWeekSettlementStatus(VALID_RIDER_ID, '2026-06-15');
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/does not match/i);
+    expect(supabaseMocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('reads the settlement through the rider tenant scope', async () => {
+    const settlementChain = {
+      select: () => settlementChain,
+      eq: () => settlementChain,
+      maybeSingle: () => Promise.resolve({ data: null, error: null }),
+    };
+    supabaseMocks.mockFrom.mockReturnValue(settlementChain as never);
+
+    const result = await getRiderWeekSettlementStatus(VALID_RIDER_ID, '2026-06-15');
+
+    expect(result).toEqual({ success: true, data: null });
+    expect(settlementChain.eq).toBeTruthy();
+    expect(supabaseMocks.mockFrom).toHaveBeenCalledWith('rider_settlements');
   });
 });

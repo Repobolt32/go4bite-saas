@@ -1769,11 +1769,19 @@ export type Database = {
       }
       auto_reject_expired_orders: { Args: never; Returns: undefined }
       db_now: { Args: Record<PropertyKey, never>; Returns: string }
+      disconnect_rider_membership: {
+        Args: {
+          p_restaurant_id: string
+          p_rider_id: string
+        }
+        Returns: number
+      }
       record_rider_location: {
         Args: {
           p_lat: number
           p_lng: number
           p_order_stamps?: Json
+          p_restaurant_id: string
           p_rider_id: string
         }
         Returns: undefined
@@ -1781,21 +1789,48 @@ export type Database = {
       deliver_order: {
         Args: {
           p_order_id: string
+          p_restaurant_id: string
           p_rider_earning: number
           p_rider_id: string
         }
         Returns: undefined
       }
+      redeem_rider_join_code: {
+        Args: {
+          p_code_hash: string
+          p_restaurant_id: string
+          p_rider_id: string
+        }
+        Returns: Json
+      }
+      settle_rider_week: {
+        Args: {
+          p_notes?: string
+          p_restaurant_id: string
+          p_rider_id: string
+          p_total_amount?: number
+          p_total_bonus?: number
+          p_total_deliveries?: number
+          p_total_earnings?: number
+          p_week_end?: string
+          p_week_start: string
+        }
+        Returns: number
+      }
       join_batch: {
         Args: {
           p_batch_id: string
+          p_batched_eta_min_stop2: number
           p_created_by: string
           p_earning_a: number
           p_earning_b: number
           p_order_a_id: string
           p_order_b_id: string
+          p_promise_min_stop2: number
+          p_restaurant_id: string
           p_rider_id: string
           p_rider_phone: string
+          p_solo_eta_min_stop2: number
           p_stop_order: Json
           p_trip_dead_miles: number
           p_trip_km: number
@@ -1805,13 +1840,17 @@ export type Database = {
       join_batch_held_pair: {
         Args: {
           p_batch_id: string
+          p_batched_eta_min_stop2: number
           p_created_by: string
           p_earning_a: number
           p_earning_b: number
           p_order_a_id: string
           p_order_b_id: string
+          p_promise_min_stop2: number
+          p_restaurant_id: string
           p_rider_id: string
           p_rider_phone: string
+          p_solo_eta_min_stop2: number
           p_stop_order: Json
           p_trip_dead_miles: number
           p_trip_km: number

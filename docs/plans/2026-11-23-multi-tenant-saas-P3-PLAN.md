@@ -384,11 +384,12 @@ Include Row/Insert/Update and the two FK relationships for each table. Match the
 
 Row/Insert/Update; keep the existing `riders` relationships.
 
-- [ ] **Step 3: Update the Functions block**
+- [x] **Step 3: Update the Functions block**
 
 Add `p_restaurant_id` to `deliver_order`, `record_rider_location`, `settle_rider_week`, `join_batch`, `join_batch_held_pair`; add `redeem_rider_join_code`, `disconnect_rider_membership`, `bump_rider_token_version`, `bump_rider_membership_version`.
 
 > Execution note: deferred until Tasks 7/8/10 convert the four raw `supabaseAdmin.rpc` call sites. Adding the required `p_restaurant_id` here makes `tsc` red at `ownerActions.ts` (3 sites), `riderActions.server.ts` (1) and `riderLocationWrite.ts` (1), contradicting Step 4. The table/column types landed first (`e528ae2`); the Functions block is added in the same change as those conversions.
+> Completed 2026-11-28: Functions block now matches `20261123000001_rider_tenant_rpcs.sql` (all `p_restaurant_id` args, 15-arg batch RPCs, `settle_rider_week`, `redeem_rider_join_code`, `disconnect_rider_membership`, `bump_*`); `npx tsc --noEmit` exit 0.
 
 - [x] **Step 4: Typecheck**
 
@@ -729,27 +730,27 @@ Expected: all PASS, including: only A members receive A's push; B's subscription
 - Modify: `src/app/actions/ownerActions.ts` (`getWeeklyRiderPayouts`)
 - Test: `src/tests/unit/actions/settlementActions.test.ts`, `src/tests/integration/settlement-atomic.test.ts`
 
-- [ ] **Step 1: Resolve the tenant at the top of every settlement action**
+- [x] **Step 1: Resolve the tenant at the top of every settlement action**
 
 Admin actions use `requireTenantId()`. Rider status uses `verifyRiderSession()` + `resolveRiderTenantId(session.restaurantId)`. Reject when the rider claim does not match the path tenant.
 
-- [ ] **Step 2: Scope every query**
+- [x] **Step 2: Scope every query**
 
 `rider_settlements`, `orders`, `order_returns` through `tenantDb(tenantId)`. The overlap check, delivered-order query, active-order check, cancelled-after-pickup query and return-leg query all include the tenant filter via tenantDb.
 
-- [ ] **Step 3: Re-key the in-flight map**
+- [x] **Step 3: Re-key the in-flight map**
 
 `const flightKey = `${tenantId}:${riderId}:${weekStart}`;`
 
-- [ ] **Step 4: Call the 9-arg RPC**
+- [x] **Step 4: Call the 9-arg RPC**
 
 `tenantDb(tenantId).rpc<number>('settle_rider_week', { p_rider_id, p_week_start, p_week_end, p_total_deliveries, p_total_earnings, p_total_bonus, p_total_amount, p_notes })`; the wrapper injects `p_restaurant_id`. Remove the `as any` cast.
 
-- [ ] **Step 5: Convert `getWeeklyRiderPayouts`**
+- [x] **Step 5: Convert `getWeeklyRiderPayouts`**
 
 Orders and `rider_settlements` through `tenantDb(tenantId)`; rider names from global `riders`. The week calculation stays unchanged.
 
-- [ ] **Step 6: Targeted tests**
+- [x] **Step 6: Targeted tests**
 
 ```bash
 npx vitest run src/tests/unit/actions/settlementActions.test.ts
