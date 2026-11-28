@@ -13,6 +13,10 @@ export async function savePushSubscription(input: SavePushSubscriptionInput): Pr
     if (!session.success || !session.rider) {
       return { success: false, error: session.error || 'Unauthorized' };
     }
+    // P3: push alerts are tenant-filtered, so registration requires a tenant claim.
+    if (!(session.rider as { restaurantId?: string | null }).restaurantId) {
+      return { success: false, error: 'No active restaurant membership' };
+    }
 
     const token = typeof input?.token === 'string' ? input.token.trim() : '';
     if (token.length < 16 || token.length > 4096) {
@@ -68,6 +72,10 @@ export async function deletePushSubscription(token: string): Promise<ActionResul
     const session = await getRiderSession();
     if (!session.success || !session.rider) {
       return { success: false, error: session.error || 'Unauthorized' };
+    }
+    // P3: push alerts are tenant-filtered, so registration requires a tenant claim.
+    if (!(session.rider as { restaurantId?: string | null }).restaurantId) {
+      return { success: false, error: 'No active restaurant membership' };
     }
 
     const { error } = await supabaseAdmin

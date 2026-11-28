@@ -49,6 +49,7 @@ const DEBT_ALLOWLIST = new Map([
   ['src/app/api/cron/recover-refunds/route.ts', 'P5 (cron fan-out)'],
   ['src/app/api/webhook/razorpay/route.ts', 'P4 (webhook path cutover)'],
   ['src/lib/orderRoute.ts', 'P3 (rider dispatch)'],
+  ['src/lib/refundRecovery.ts', 'P5 (cron fan-out)'],
   ['src/lib/riderLocationWrite.ts', 'P3 (rider memberships)'],
   ['src/lib/riderPush.ts', 'P3 (rider memberships)'],
   ['src/lib/tenantDb.ts', 'gatekeeper itself'],

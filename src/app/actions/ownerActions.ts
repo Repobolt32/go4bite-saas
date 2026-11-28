@@ -22,19 +22,36 @@ import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
 import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
-import { executeRefund, loadRazorpayClient } from '@/lib/refundExecution';
-import { resolveRefundAmountPaise } from '@/lib/refundAmount';
+import { executeRefund } from '@/lib/refundExecution';
+import { recoverStuckRefunds as recoverStuckRefundsCore, runRefundRecovery as runRefundRecoveryCore } from '@/lib/refundRecovery';
 import { notifyRidersOfOrder } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { Database } from '@/types/database.types';
 import { issuePickupOtpForOrder } from '@/lib/otpIssuer';
 import { requireTenantId, TenantResolutionError } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyPickupOtpByOwner as verifyPickupOtpByOwnerCore } from './riderActions.server';
 
 
 
+
+/**
+ * Resolve the request tenant for an owner action. The proxy stamps the slug on
+ * every admin request; a missing/unknown tenant is an error, never a fallback.
+ */
+async function ownerTenantId(): Promise<string | null> {
+  try {
+    return await requireTenantId();
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      logger.error('[ownerActions] tenant resolution failed:', err.message);
+      return null;
+    }
+    throw err;
+  }
+}
 
 export async function getRestaurantSettings() {
   const auth = await verifyAdminSession();
@@ -84,10 +101,13 @@ export async function acceptOrder(orderId: string) {
     return { success: false, error: 'Invalid order ID' };
   }
 
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
+
   // Fetch order
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, lat, lng, total_amount, distance_km, duration_seconds')
+  const { data: order, error: fetchError } = await db
+    .select('orders', 'id, order_status, lat, lng, total_amount, distance_km, duration_seconds')
     .eq('id', orderId)
     .single();
 
@@ -126,9 +146,8 @@ export async function acceptOrder(orderId: string) {
     return { success: false, error: 'Could not determine delivery distance — refresh and try again' };
   }
 
-  const { data: updated, error: updateError } = await supabaseAdmin
-    .from('orders')
-    .update({
+  const { data: updated, error: updateError } = await db
+    .update('orders', {
       order_status: 'preparing',
       accepted_at: now.toISOString(),
       prep_deadline: prepDeadline.toISOString(),
@@ -147,7 +166,7 @@ export async function acceptOrder(orderId: string) {
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
-  void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+  void notifyRidersOfOrder(tenantId, orderId).catch((err) => logger.error('rider push failed:', err));
   return { success: true, data: updated };
 }
 
@@ -159,9 +178,12 @@ export async function markFoodReady(orderId: string) {
     return { success: false, error: 'Invalid order ID' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status')
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
+
+  const { data: order, error: fetchError } = await db
+    .select('orders', 'id, order_status')
     .eq('id', orderId)
     .single();
 
@@ -170,9 +192,8 @@ export async function markFoodReady(orderId: string) {
     return { success: false, error: 'Can only mark preparing orders as ready' };
   }
 
-  const { data: updated, error: updateError } = await supabaseAdmin
-    .from('orders')
-    .update({
+  const { data: updated, error: updateError } = await db
+    .update('orders', {
       order_status: 'ready',
       food_ready_at: new Date().toISOString(),
     })
@@ -189,7 +210,7 @@ export async function markFoodReady(orderId: string) {
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
-  void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+  void notifyRidersOfOrder(tenantId, orderId).catch((err) => logger.error('rider push failed:', err));
   return { success: true, data: updated };
 }
 
@@ -201,9 +222,12 @@ export async function dispatchOrder(orderId: string) {
     return { success: false, error: 'Invalid order ID' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, batch_id, lat, lng, duration_seconds, restaurant_id')
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
+
+  const { data: order, error: fetchError } = await db
+    .select('orders', 'id, order_status, rider_id, batch_id, lat, lng, duration_seconds, restaurant_id')
     .eq('id', orderId)
     .single();
 
@@ -218,9 +242,8 @@ export async function dispatchOrder(orderId: string) {
   // audited manual_dispatch_note — never a silent bypass.
   if (!order.rider_id) {
     const now = new Date().toISOString();
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .update({
+    const { data, error } = await db
+      .update('orders', {
         order_status: 'out_for_delivery',
         manual_dispatch: true,
         pickup_otp_verified_at: now,
@@ -242,9 +265,7 @@ export async function dispatchOrder(orderId: string) {
     revalidatePath(`/track/order/${orderId}`);
     // Manual dispatch must also fetch the road route: without it the customer
     // map shows a straight line and live ETAs have no route to measure along.
-    if (order.restaurant_id) {
-      await ensureOrderRoutePolyline(order.restaurant_id, orderId);
-    }
+    await ensureOrderRoutePolyline(tenantId, orderId);
     return { success: true, dispatchedVia: 'owner' as const };
   }
 
@@ -270,9 +291,23 @@ export async function dispatchOrder(orderId: string) {
       };
     }
 
-    const { data: sibling } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status')
+    // P3: the rider must still hold an active membership in this tenant.
+    const { data: membership } = await db
+      .select('rider_memberships', 'id')
+      .eq('rider_id', order.rider_id)
+      .eq('status', 'active')
+      .maybeSingle();
+    if (!membership) {
+      return {
+        success: false,
+        error: 'Rider is no longer a member of this restaurant — trip not dispatched',
+        code: 'RIDER_NOT_MEMBER',
+        riderName: rider.name || null,
+      };
+    }
+
+    const { data: sibling } = await db
+      .select('orders', 'id, order_status')
       .eq('batch_id', order.batch_id)
       .neq('id', orderId)
       .single();
@@ -295,9 +330,8 @@ export async function dispatchOrder(orderId: string) {
   const idsToDispatch = siblingId ? [orderId, siblingId] : [orderId];
   const expected = idsToDispatch.length;
 
-  const { data: updatedRows, error: dispatchError } = await supabaseAdmin
-    .from('orders')
-    .update(updateData)
+  const { data: updatedRows, error: dispatchError } = await db
+    .update('orders', updateData)
     .in('id', idsToDispatch)
     .eq('order_status', 'ready')
     .select();
@@ -309,9 +343,8 @@ export async function dispatchOrder(orderId: string) {
         `[BUG-015] Batch sibling dispatch failed (order ${orderId}, sibling ${siblingId}):`,
         dispatchError,
       );
-      const { error: revertError } = await supabaseAdmin
-        .from('orders')
-        .update({
+      const { error: revertError } = await db
+        .update('orders', {
           order_status: 'ready',
           manual_dispatch: false,
           rider_started_at: null,
@@ -351,13 +384,10 @@ export async function dispatchOrder(orderId: string) {
   // R-7: rider-assigned manual dispatch must go through the OTP handshake.
   // Issue a pickup OTP per dispatched stop; failure is logged and owner panel
   // shows retry — the rider verifies via existing verifyPickupOtp.
-  const dispatchTenantId = order.restaurant_id;
-  if (dispatchTenantId) {
-    for (const id of idsToDispatch) {
-      const otpRes = await issuePickupOtpForOrder(dispatchTenantId, id);
-      if (!otpRes.success) {
-        logger.error('[dispatchOrder] OTP issue failed for', id, otpRes.error);
-      }
+  for (const id of idsToDispatch) {
+    const otpRes = await issuePickupOtpForOrder(tenantId, id);
+    if (!otpRes.success) {
+      logger.error('[dispatchOrder] OTP issue failed for', id, otpRes.error);
     }
   }
 
@@ -369,9 +399,7 @@ export async function dispatchOrder(orderId: string) {
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
   // Same straight-line fix for the rider branch (batched or solo).
-  if (dispatchTenantId) {
-    await Promise.all(idsToDispatch.map((id) => ensureOrderRoutePolyline(dispatchTenantId, id)));
-  }
+  await Promise.all(idsToDispatch.map((id) => ensureOrderRoutePolyline(tenantId, id)));
   const mainRow = (updatedRows as Array<{ id: string } & typeof updateData>).find(
     (r) => r.id === orderId,
   ) ?? updatedRows[0];
@@ -390,9 +418,12 @@ export async function markDeliveredByOwner(orderId: string) {
     return { success: false, error: 'Invalid order ID' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, payment_method, payment_status')
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
+
+  const { data: order, error: fetchError } = await db
+    .select('orders', 'id, order_status, rider_id, payment_method, payment_status')
     .eq('id', orderId)
     .single();
 
@@ -411,9 +442,8 @@ export async function markDeliveredByOwner(orderId: string) {
   }
 
   const now = new Date().toISOString();
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .update({
+  const { data, error } = await db
+    .update('orders', {
       order_status: 'delivered' as const,
       delivered_at: now,
       payment_status: order.payment_method === 'cod' ? 'paid' : order.payment_status,
@@ -447,9 +477,12 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
     return { success: false, error: 'Give a short reason (3–500 characters) for the audit trail.' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method')
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
+
+  const { data: order, error: fetchError } = await db
+    .select('orders', 'id, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method')
     .eq('id', orderId)
     .single();
 
@@ -457,9 +490,8 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   if (order.order_status === 'delivered') {
     if (order.delivery_override_at) return { success: true };
     // Settled in an earlier attempt but the audit stamp write failed/crashed.
-    const { error: stampError } = await supabaseAdmin
-      .from('orders')
-      .update({
+    const { error: stampError } = await db
+      .update('orders', {
         delivery_override_at: new Date().toISOString(),
         delivery_override_reason: trimmedReason,
         delivery_override_by: 'owner',
@@ -484,9 +516,8 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   }
 
   if (order.batch_id && order.batch_index === 2) {
-    const { data: firstStop } = await supabaseAdmin
-      .from('orders')
-      .select('order_status')
+    const { data: firstStop } = await db
+      .select('orders', 'order_status')
       .eq('batch_id', order.batch_id)
       .eq('batch_index', 1)
       .single();
@@ -505,7 +536,7 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   }
 
   // Same settlement RPC as the rider path — credits move exactly once.
-  const { error: deliverError } = await supabaseAdmin.rpc('deliver_order', {
+  const { error: deliverError } = await db.rpc('deliver_order', {
     p_order_id: orderId,
     p_rider_id: order.rider_id,
     p_rider_earning: deliveryEarning,
@@ -521,9 +552,8 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
     };
   }
 
-  const { error: stampErr } = await supabaseAdmin
-    .from('orders')
-    .update({
+  const { error: stampErr } = await db
+    .update('orders', {
       delivery_override_at: new Date().toISOString(),
       delivery_override_reason: trimmedReason,
       delivery_override_by: 'owner',
@@ -547,9 +577,12 @@ export async function bookForRapido(orderId: string) {
 
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, rapido_booked_at')
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
+
+  const { data: order, error: fetchError } = await db
+    .select('orders', 'id, order_status, rider_id, rapido_booked_at')
     .eq('id', orderId)
     .single();
 
@@ -564,9 +597,8 @@ export async function bookForRapido(orderId: string) {
     return { success: false, error: 'Can only book Rapido for orders in preparing or ready state' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .update({ rapido_booked_at: new Date().toISOString() })
+  const { data, error } = await db
+    .update('orders', { rapido_booked_at: new Date().toISOString() })
     .eq('id', orderId)
     .is('rider_id', null)
     .is('rapido_booked_at', null)
@@ -587,9 +619,12 @@ export async function unbookRapido(orderId: string) {
 
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rapido_booked_at')
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
+
+  const { data: order, error: fetchError } = await db
+    .select('orders', 'id, order_status, rapido_booked_at')
     .eq('id', orderId)
     .single();
 
@@ -600,9 +635,8 @@ export async function unbookRapido(orderId: string) {
     return { success: false, error: 'Cannot unbook: order is already dispatched' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .update({ rapido_booked_at: null })
+  const { data, error } = await db
+    .update('orders', { rapido_booked_at: null })
     .eq('id', orderId)
     .not('order_status', 'in', '("out_for_delivery","delivered","cancelled")')
     .select()
@@ -671,6 +705,10 @@ export async function getBatchRecommendations(): Promise<{
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const db = tenantDb(tenantId);
+
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -678,9 +716,8 @@ export async function getBatchRecommendations(): Promise<{
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    const { data: candidates, error: candError } = await supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS)
+    const { data: candidates, error: candError } = await db
+      .select('orders', BATCH_ORDER_COLS)
       .eq('order_status', 'ready')
       .is('rider_id', null)
       .is('rapido_booked_at', null)
@@ -690,9 +727,8 @@ export async function getBatchRecommendations(): Promise<{
     if (candError) return { success: false, error: candError.message };
     if (!candidates || candidates.length === 0) return { success: true, data: [] };
 
-    const { data: anchorRows, error: anchorError } = await supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS)
+    const { data: anchorRows, error: anchorError } = await db
+      .select('orders', BATCH_ORDER_COLS)
       .in('order_status', ['preparing', 'ready'])
       .not('rider_id', 'is', null)
       .is('batch_id', null)
@@ -716,10 +752,17 @@ export async function getBatchRecommendations(): Promise<{
 
     if (riderError) return { success: false, error: riderError.message };
 
+    // P3: only riders with an active membership in THIS tenant can anchor work.
+    const { data: memberRows } = await db
+      .select('rider_memberships', 'rider_id')
+      .in('rider_id', riderIds)
+      .eq('status', 'active');
+    const memberIds = new Set((memberRows ?? []).map((m) => m.rider_id));
+
     // Only online + active riders can anchor a batch (E4: offline rider ⇒ no offer).
     const riderLookup = new Map(
       (riderRows || [])
-        .filter((r) => r.is_online === true && r.is_active !== false)
+        .filter((r) => r.is_online === true && r.is_active !== false && memberIds.has(r.id))
         .map((r) => [r.id, r.name || ''] as const)
     );
 
@@ -826,6 +869,10 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       return { success: false, error: 'Cannot batch an order with itself' };
     }
 
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const db = tenantDb(tenantId);
+
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -833,17 +880,15 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    const { data: orderA } = await supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS)
+    const { data: orderA } = await db
+      .select('orders', BATCH_ORDER_COLS)
       .eq('id', orderAId)
       .single();
 
     if (!orderA) return { success: false, error: 'Order A not found' };
 
-    const { data: orderB } = await supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS)
+    const { data: orderB } = await db
+      .select('orders', BATCH_ORDER_COLS)
       .eq('id', orderBId)
       .single();
 
@@ -859,6 +904,13 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     if (!rider || rider.is_online !== true || rider.is_active === false) {
       return { success: false, error: 'Rider is offline or inactive' };
     }
+
+    const { data: membership } = await db
+      .select('rider_memberships', 'id')
+      .eq('rider_id', rider.id)
+      .eq('status', 'active')
+      .maybeSingle();
+    if (!membership) return { success: false, error: 'Rider is not a member of this restaurant' };
 
     const batchableA = toBatchableOrder(orderA);
     const batchableB = toBatchableOrder(orderB);
@@ -951,7 +1003,7 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     const ownerSaving = 0;
 
     const batchId = randomUUID();
-    const { error: rpcError } = await supabaseAdmin.rpc('join_batch', {
+    const { error: rpcError } = await db.rpc('join_batch', {
       p_batch_id: batchId,
       p_order_a_id: orderAIdFinal,
       p_order_b_id: orderBIdFinal,
@@ -975,12 +1027,8 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     // here the full batched trip + buffer so the number is honest when F8 adds
     // prep wait).
     try {
-      const { error: etaError } = await supabaseAdmin
-        .from('orders')
-        .update(
-          { duration_seconds: tripRoute.durationSeconds, eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) },
-          { count: 'exact' },
-        )
+      const { error: etaError } = await db
+        .update('orders', { duration_seconds: tripRoute.durationSeconds, eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) })
         .eq('id', secondId)
         .in('order_status', ['preparing', 'ready']);
       if (etaError) {
@@ -1039,6 +1087,10 @@ export async function getLostBatchAlerts(): Promise<{
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const db = tenantDb(tenantId);
+
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -1046,9 +1098,8 @@ export async function getLostBatchAlerts(): Promise<{
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    const { data: heldRows, error: heldError } = await supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS)
+    const { data: heldRows, error: heldError } = await db
+      .select('orders', BATCH_ORDER_COLS)
       .in('order_status', ['preparing', 'ready'])
       .not('rider_id', 'is', null)
       .is('rapido_booked_at', null)
@@ -1073,10 +1124,15 @@ export async function getLostBatchAlerts(): Promise<{
 
     if (riderError) return { success: false, error: riderError.message };
 
-    // Inactive riders excluded; online ignored per G1 (stops already held).
+    // P3: inactive riders and riders without an active membership are excluded.
+    const { data: memberRows } = await db
+      .select('rider_memberships', 'rider_id')
+      .in('rider_id', riderIds)
+      .eq('status', 'active');
+    const memberIds = new Set((memberRows ?? []).map((m) => m.rider_id));
     const riderLookup = new Map(
       (riderRows || [])
-        .filter((r) => r.is_active !== false)
+        .filter((r) => r.is_active !== false && memberIds.has(r.id))
         .map((r) => [r.id, r.name || ''])
     );
 
@@ -1160,10 +1216,11 @@ export async function getAutoCompletedOrders(): Promise<AutoCompletedOrder[]> {
   try {
     const auth = await verifyAdminSession();
     if (!auth.success) return [];
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return [];
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .select('id, auto_completed_at')
+    const { data, error } = await tenantDb(tenantId)
+      .select('orders', 'id, auto_completed_at')
       .not('auto_completed_at', 'is', null)
       .gte('auto_completed_at', since)
       .order('auto_completed_at', { ascending: false })
@@ -1195,6 +1252,10 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       return { success: false, error: 'Cannot batch an order with itself' };
     }
 
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const db = tenantDb(tenantId);
+
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -1202,17 +1263,15 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    const { data: orderA } = await supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS)
+    const { data: orderA } = await db
+      .select('orders', BATCH_ORDER_COLS)
       .eq('id', orderAId)
       .single();
 
     if (!orderA) return { success: false, error: 'Order A not found' };
 
-    const { data: orderB } = await supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS)
+    const { data: orderB } = await db
+      .select('orders', BATCH_ORDER_COLS)
       .eq('id', orderBId)
       .single();
 
@@ -1230,6 +1289,13 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     if (!rider || rider.is_active === false) {
       return { success: false, error: 'Rider is inactive' };
     }
+
+    const { data: membership } = await db
+      .select('rider_memberships', 'id')
+      .eq('rider_id', rider.id)
+      .eq('status', 'active')
+      .maybeSingle();
+    if (!membership) return { success: false, error: 'Rider is not a member of this restaurant' };
 
     const batchableA = toBatchableOrder(orderA);
     const batchableB = toBatchableOrder(orderB);
@@ -1321,7 +1387,7 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     const ownerSaving = 0;
 
     const batchId = randomUUID();
-    const { error: rpcError } = await supabaseAdmin.rpc('join_batch_held_pair', {
+    const { error: rpcError } = await db.rpc('join_batch_held_pair', {
       p_batch_id: batchId,
       p_order_a_id: orderAIdFinal,
       p_order_b_id: orderBIdFinal,
@@ -1345,12 +1411,8 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     // here the full batched trip + buffer so the number is honest when F8 adds
     // prep wait).
     try {
-      const { error: etaError } = await supabaseAdmin
-        .from('orders')
-        .update(
-          { duration_seconds: tripRoute.durationSeconds, eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) },
-          { count: 'exact' },
-        )
+      const { error: etaError } = await db
+        .update('orders', { duration_seconds: tripRoute.durationSeconds, eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) })
         .eq('id', secondId)
         .in('order_status', ['preparing', 'ready']);
       if (etaError) {
@@ -1397,350 +1459,15 @@ export async function initiateRefund(orderId: string, amountOverride?: number) {
   }
 }
 
-/** Orders flagged requires_refund younger than this are left for the owner UI to act on. */
-const REQUIRES_REFUND_GRACE_MINUTES = 30;
-
-export async function recoverStuckRefunds(): Promise<{ success: boolean; error?: string; recovered?: number; reverted?: number; autoRefunded?: number; failed?: number }> {
-  const auth = await verifyAdminSession();
-  if (!auth.success) return { success: false, error: auth.error };
-  return runRefundRecovery();
+// Thin wrappers so the admin button and `/api/cron/recover-refunds` keep importing
+// from this module; the sweep itself is the only owner-side cross-tenant fan-out
+// and lives in `src/lib/refundRecovery.ts` (P5 cron fan-out).
+export async function recoverStuckRefunds() {
+  return recoverStuckRefundsCore();
 }
 
-function isVerifiedWrite(res: { error: { message?: string } | null; count?: number | null }): boolean {
-  return !res.error && (res.count ?? 0) > 0;
-}
-
-/**
- * HUNT-015a: session-free core so a secret-guarded cron route
- * (`/api/cron/recover-refunds`) can sweep production without an admin cookie.
- */
-export async function runRefundRecovery(): Promise<{ success: boolean; error?: string; recovered?: number; reverted?: number; autoRefunded?: number; held?: number; failed?: number }> {
-  const { data: stuckOrders, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount')
-    .eq('payment_status', 'refund_processing');
-
-  if (fetchError) return { success: false, error: fetchError.message };
-
-  let recovered = 0;
-  let reverted = 0;
-  let held = 0;
-  let failed = 0;
-
-  if (!process.env.RAZORPAY_KEY_ID) {
-    // Env not set — fall back to owner-saved dashboard credentials.
-    let dashboardConfigured = false;
-    try {
-      const creds = await import('@/lib/razorpayCredentials');
-      dashboardConfigured =
-        typeof creds.isRazorpayConfigured === 'function' && (await creds.isRazorpayConfigured());
-    } catch {
-      dashboardConfigured = false;
-    }
-    if (!dashboardConfigured) {
-      return { success: false, error: 'Payment provider is not configured' };
-    }
-  }
-
-  for (const order of stuckOrders ?? []) {
-    if (!order.razorpay_payment_id) {
-      // P11: a cancelled order must never be restored to paid. With no
-      // provider payment there is nothing to refund, so keep it flagged for
-      // the owner instead of silently closing the money story.
-      if (order.order_status === 'cancelled') {
-        const heldRes = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'requires_refund' }, { count: 'exact' })
-          .eq('id', order.id);
-        if (isVerifiedWrite(heldRes)) held++;
-        else failed++;
-      } else {
-        const revertedRes = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'paid' }, { count: 'exact' })
-          .eq('id', order.id);
-        if (isVerifiedWrite(revertedRes)) reverted++;
-        else failed++;
-      }
-      continue;
-    }
-    const razorpay = await loadRazorpayClient(order.restaurant_id ?? null);
-    if (!razorpay) {
-      logger.error(`[recoverStuckRefunds] skipping order ${order.id}: tenant unresolvable`);
-      continue;
-    }
-
-    try {
-      const payment = await razorpay.payments.fetch(order.razorpay_payment_id);
-      // BUG-3: entitlement-aware close-out. A partial provider refund must not
-      // be marked fully refunded (P5) — compare `amount_refunded` against the
-      // stored entitlement (full residual for legacy rows). A remainder keeps
-      // the row retryable so the stale sweep tops it up via
-      // `resolveRefundAmountPaise` subtraction.
-      const amountRefundedPaise = Number(payment.amount_refunded ?? 0);
-      const paymentAmountPaise = Number(payment.amount);
-      const entitlementPaise = resolveRefundAmountPaise({
-        storedRefundRupees: order.cancellation_refund_amount,
-        paymentAmountPaise: Number.isFinite(paymentAmountPaise) ? paymentAmountPaise : 0,
-        alreadyRefundedPaise: 0,
-      });
-      if (amountRefundedPaise > 0 && amountRefundedPaise >= entitlementPaise) {
-        const recoveredRes = await supabaseAdmin
-          .from('orders')
-          .update(
-            {
-              payment_status: 'refunded',
-              refund_status: 'refunded',
-              refunded_amount: Number(amountRefundedPaise) / 100,
-            } as unknown as Record<string, unknown>,
-            { count: 'exact' },
-          )
-          .eq('id', order.id);
-        if (isVerifiedWrite(recoveredRes)) recovered++;
-        else failed++;
-      } else if (order.order_status === 'cancelled') {
-        // The claim was made but no money moved yet (or only part of it).
-        // Re-queue for the stale sweep instead of resurrecting a cancelled
-        // order as paid.
-        const heldRes2 = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'requires_refund' }, { count: 'exact' })
-          .eq('id', order.id);
-        if (isVerifiedWrite(heldRes2)) held++;
-        else failed++;
-      } else {
-        const revertedRes2 = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'paid' }, { count: 'exact' })
-          .eq('id', order.id);
-        if (isVerifiedWrite(revertedRes2)) reverted++;
-        else failed++;
-      }
-    } catch (err) {
-      // HUNT-014: provider unreachable is NOT proof of no-refund. Keep
-      // refund_processing so the next sweep retries — never revert to paid,
-      // which would silently drop a refund that may already exist.
-      logger.error(`[recoverStuckRefunds] Provider fetch failed for order ${order.id} — keeping refund_processing:`, err);
-    }
-  }
-
-  // Sweep stale requires_refund orders: money is captured but the order was
-  // cancelled (or a revive was refused) and no one has refunded yet. After the
-  // grace window, auto-initiate the Razorpay refund so the money doesn't sit.
-  let autoRefunded = 0;
-  const graceCutoff = new Date(Date.now() - REQUIRES_REFUND_GRACE_MINUTES * 60 * 1000).toISOString();
-
-  const { data: staleFlagged, error: staleError } = await supabaseAdmin
-    .from('orders')
-    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount')
-    .eq('payment_status', 'requires_refund')
-    .lt('updated_at', graceCutoff);
-
-  if (staleError) {
-    logger.error('[recoverStuckRefunds] Stale requires_refund select failed:', staleError);
-    return { success: false, error: staleError.message, recovered, reverted, autoRefunded, held, failed };
-  }
-  if (staleFlagged && staleFlagged.length > 0) {
-    for (const order of staleFlagged) {
-      // P4: never auto-refund a delivered (or otherwise non-cancelled) order.
-      // Those require manual review; only cancelled, undelivered orders are
-      // safe to refund automatically.
-      if (order.order_status !== 'cancelled' || order.delivered_at) {
-        logger.warn(`[recoverStuckRefunds] leaving ${order.id} flagged: order is ${order.order_status} (delivered_at=${order.delivered_at ?? 'null'})`);
-        held++;
-        continue;
-      }
-      if (!order.razorpay_payment_id) continue;
-      const razorpay = await loadRazorpayClient(order.restaurant_id ?? null);
-      if (!razorpay) {
-        logger.error(`[recoverStuckRefunds] skipping stale order ${order.id}: tenant unresolvable`);
-        continue;
-      }
-
-      // Atomic claim: first writer flips requires_refund -> refund_processing
-      // and owns the refund; losers see 0 rows and skip (no double-refund).
-      const { data: claimed, error: claimError } = await supabaseAdmin
-        .from('orders')
-        .update({ payment_status: 'refund_processing' })
-        .eq('id', order.id)
-        .eq('payment_status', 'requires_refund')
-        .select()
-        .single();
-
-      if (claimError || !claimed || (Array.isArray(claimed) && claimed.length === 0)) continue;
-
-      // Hoist these so the catch block can read them for post-failure provider verify (F2).
-      let alreadyRefundedPaise = 0;
-      let refundAmount = 0;
-
-      try {
-        const payment = await razorpay.payments.fetch(order.razorpay_payment_id);
-        const paymentAmountPaise = Number(payment.amount);
-        alreadyRefundedPaise = Number(payment.amount_refunded ?? 0);
-        if (
-          !Number.isFinite(paymentAmountPaise) ||
-          paymentAmountPaise <= 0 ||
-          !Number.isFinite(alreadyRefundedPaise)
-        ) {
-          throw new Error('Invalid captured amount from Razorpay');
-        }
-
-        refundAmount = resolveRefundAmountPaise({
-          storedRefundRupees: order.cancellation_refund_amount,
-          paymentAmountPaise,
-          alreadyRefundedPaise,
-        });
-
-        if (refundAmount <= 0) {
-          // The entitlement is already fully refunded (or there is no residual).
-          const autoRes = await supabaseAdmin
-            .from('orders')
-            .update(
-              {
-                payment_status: 'refunded',
-                refund_status: 'refunded',
-                refunded_amount: Number(alreadyRefundedPaise) / 100,
-              } as unknown as Record<string, unknown>,
-              { count: 'exact' },
-            )
-            .eq('id', order.id);
-          if (isVerifiedWrite(autoRes)) autoRefunded++;
-          else failed++;
-          continue;
-        }
-
-        await razorpay.payments.refund(order.razorpay_payment_id, {
-          amount: refundAmount,
-          speed: 'normal',
-        });
-
-        const autoRes2 = await supabaseAdmin
-          .from('orders')
-          .update(
-            {
-              payment_status: 'refunded',
-              refund_status: 'refunded',
-              refunded_amount: Number(alreadyRefundedPaise + refundAmount) / 100,
-            } as unknown as Record<string, unknown>,
-            { count: 'exact' },
-          )
-          .eq('id', order.id);
-        if (isVerifiedWrite(autoRes2)) autoRefunded++;
-        else failed++;
-      } catch (err) {
-        // F2/BUG-2: Razorpay unreachable OR the call succeeded but the response
-        // was lost. A thrown refund() is NOT proof of no-refund — verify
-        // provider state before rolling back (same pattern as executeRefund
-        // L146-196). Rolling back without checking risks a double-refund on
-        // the next sweep when Razorpay delayed the ack but the money moved.
-        logger.error(`[recoverStuckRefunds] Auto-refund call threw for order ${order.id}:`, err);
-        if (refundAmount <= 0) {
-          // BUG-2: the first fetch failed before an amount was resolved, so
-          // `refundAmount` is an un-hoisted 0 — provider state is unknown and
-          // a verify of `0 >= 0` would falsely confirm. Keep refund_processing
-          // so the next sweep re-fetches and reconciles (HUNT-014).
-          logger.error(`[recoverStuckRefunds] No resolved refund amount for order ${order.id} (initial fetch failed) — keeping refund_processing for the next sweep.`);
-          continue;
-        }
-        let resolvedByProvider = false;
-        let verifySucceeded = false;
-        try {
-          const verifyPayment = await razorpay.payments.fetch(order.razorpay_payment_id);
-          verifySucceeded = true;
-          const newlyRefunded = Math.max(
-            0,
-            Number(verifyPayment.amount_refunded ?? 0) - alreadyRefundedPaise,
-          );
-          if (newlyRefunded >= refundAmount) {
-            // Provider accepted the refund despite the thrown error — close it.
-            const closeRes = await supabaseAdmin
-              .from('orders')
-              .update(
-                {
-                  payment_status: 'refunded',
-                  refund_status: 'refunded',
-                  refunded_amount: Number(verifyPayment.amount_refunded ?? 0) / 100,
-                } as unknown as Record<string, unknown>,
-                { count: 'exact' },
-              )
-              .eq('id', order.id);
-            if (isVerifiedWrite(closeRes)) {
-              logger.log(`[recoverStuckRefunds] Provider confirmed ${newlyRefunded} paise refunded for order ${order.id} — marking refunded.`);
-              autoRefunded++;
-              resolvedByProvider = true;
-            } else {
-              logger.error(`[recoverStuckRefunds] Provider confirmed refund but DB update failed for order ${order.id}.`);
-            }
-          } else {
-            // A failed gross refund is NOT proof that the amount is
-            // unrefundable (BUG-10 corrected): Razorpay rejected the gross
-            // amount while the merchant balance was low, then accepted the last
-            // paise once the balance recovered. Fees are not a refund cap, so
-            // keep the row retryable. Only an external/partial refund landing
-            // between fetch and failure leaves a legitimately smaller residual:
-            // refund it and close once the provider has paid the entitlement.
-            const amountRefundedTotal = Number(verifyPayment.amount_refunded ?? 0);
-            const providerRemaining = Math.max(0, Math.round(Number(verifyPayment.amount)) - amountRefundedTotal);
-            if (refundAmount > providerRemaining) {
-              let closed = providerRemaining <= 0;
-              if (!closed) {
-                try {
-                  await razorpay.payments.refund(order.razorpay_payment_id, {
-                    amount: providerRemaining,
-                    speed: 'normal',
-                  });
-                  closed = true;
-                } catch (topUpErr) {
-                  // Next sweep re-reads amount_refunded, so a lost top-up
-                  // response self-heals instead of double-refunding.
-                  logger.error(`[recoverStuckRefunds] Residual top-up refund failed for order ${order.id}:`, topUpErr);
-                }
-              }
-              if (closed) {
-                const alreadyCoveredPaise = Math.max(0, refundAmount - providerRemaining);
-                const closeRes = await supabaseAdmin
-                  .from('orders')
-                  .update(
-                    {
-                      payment_status: 'refunded',
-                      refund_status: 'refunded',
-                      refunded_amount: Number(verifyPayment.amount_refunded ?? 0) / 100 + providerRemaining / 100,
-                    } as unknown as Record<string, unknown>,
-                    { count: 'exact' },
-                  )
-                  .eq('id', order.id);
-                if (isVerifiedWrite(closeRes)) {
-                  logger.warn(
-                    `[recoverStuckRefunds] order ${order.id}: refund closed — refunded the ${providerRemaining}p provider residual; ${alreadyCoveredPaise}p had already been refunded by the provider.`,
-                  );
-                  autoRefunded++;
-                  resolvedByProvider = true;
-                } else {
-                  logger.error(`[recoverStuckRefunds] Residual close-out DB update failed for order ${order.id}.`);
-                }
-              }
-            }
-          }
-        } catch (verifyErr) {
-          // BUG-9: verify fetch failed — provider state unknown. Keep
-          // refund_processing until next sweep; do not roll back.
-          logger.error(`[recoverStuckRefunds] Verify fetch failed for order ${order.id} — keeping refund_processing:`, verifyErr);
-        }
-        if (!resolvedByProvider && verifySucceeded) {
-          // Verify SUCCEEDED and confirmed the refund did not land — release
-          // the claim so the next sweep retries the remainder.
-          const rollbackRes = await supabaseAdmin
-            .from('orders')
-            .update({ payment_status: 'requires_refund' }, { count: 'exact' })
-            .eq('id', order.id);
-          if (!isVerifiedWrite(rollbackRes)) failed++;
-        }
-      }
-
-    }
-  }
-
-  return { success: true, recovered, reverted, autoRefunded, held, failed };
+export async function runRefundRecovery() {
+  return runRefundRecoveryCore();
 }
 
 export async function updateAutoRejectMinutes(minutes: number) {
@@ -1820,9 +1547,11 @@ export async function getOrdersForOwner(statusFilter?: string, query?: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  let queryBuilder = supabaseAdmin
-    .from('orders')
-    .select('*')
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+
+  let queryBuilder = tenantDb(tenantId)
+    .select('orders')
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .limit(50);
@@ -1853,11 +1582,13 @@ export async function getConfirmedOrders() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+
   // Demo: 30-second grace period filter for confirmed orders (can be changed to 15s/30s later)
   const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString();
-  const { data } = await supabaseAdmin
-    .from('orders')
-    .select('*')
+  const { data } = await tenantDb(tenantId)
+    .select('orders')
     .is('deleted_at', null)
     .eq('order_status', 'confirmed')
     .lte('created_at', thirtySecondsAgo)
@@ -1869,6 +1600,10 @@ export async function getConfirmedOrders() {
 export async function getWeeklyRiderPayouts() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
+
+  const tenantId = await ownerTenantId();
+  if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+  const db = tenantDb(tenantId);
 
   // Calculate Monday 00:00 IST of current calendar week
   const now = new Date();
@@ -1882,9 +1617,8 @@ export async function getWeeklyRiderPayouts() {
   const mondayDd = String(mondayIndia.getUTCDate()).padStart(2, '0');
   const mondayIso = new Date(`${mondayYyyy}-${mondayMm}-${mondayDd}T00:00:00+05:30`).toISOString();
 
-  const { data: orders } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, rider_earning, distance_km, delivered_at, batch_id')
+  const { data: orders } = await db
+    .select('orders', 'rider_id, rider_earning, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .not('rider_id', 'is', null)
@@ -1925,9 +1659,8 @@ export async function getWeeklyRiderPayouts() {
   const riderLookup = new Map((riders || []).map(r => [r.id, r]));
 
   const weekStartDate = `${mondayYyyy}-${mondayMm}-${mondayDd}`;
-  const { data: settlements } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('rider_id, total_amount')
+  const { data: settlements } = await db
+    .select('rider_settlements', 'rider_id, total_amount')
     .eq('week_start', weekStartDate);
 
   const settledMap = new Map((settlements || []).map(s => [s.rider_id, s.total_amount]));
@@ -1982,9 +1715,10 @@ export async function getOrderPickupOtp(orderId: string) {
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_pickup_otps')
-      .select('expires_at, attempts, locked_until')
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const { data, error } = await tenantDb(tenantId)
+      .select('order_pickup_otps', 'expires_at, attempts, locked_until')
       .eq('order_id', orderId)
       .single();
     if (error && error.code !== 'PGRST116') return { success: false, error: error.message };
@@ -2012,9 +1746,10 @@ export async function getPendingReturnOrderIds(): Promise<{ success: boolean; da
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_returns')
-      .select('order_id')
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const { data, error } = await tenantDb(tenantId)
+      .select('order_returns', 'order_id')
       .eq('status', 'pending');
     if (error) return { success: false, error: error.message };
     return { success: true, data: (data ?? []).map((r) => r.order_id) };
@@ -2033,17 +1768,18 @@ export async function confirmFoodReturn(orderId: string) {
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_returns')
-      .select('id, status')
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const db = tenantDb(tenantId);
+    const { data, error } = await db
+      .select('order_returns', 'id, status')
       .eq('order_id', orderId)
       .single();
     if (error || !data) return { success: false, error: 'No return found for this order' };
     if (data.status !== 'pending') return { success: true };
 
-    const { error: updateError } = await supabaseAdmin
-      .from('order_returns')
-      .update({ status: 'returned', confirmed_by: 'owner', confirmed_at: new Date().toISOString() })
+    const { error: updateError } = await db
+      .update('order_returns', { status: 'returned', confirmed_by: 'owner', confirmed_at: new Date().toISOString() })
       .eq('order_id', orderId)
       .eq('status', 'pending');
     if (updateError) return { success: false, error: updateError.message };
@@ -2065,9 +1801,11 @@ export async function forceCloseReturn(orderId: string) {
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_returns')
-      .select('id, status, created_at')
+    const tenantId = await ownerTenantId();
+    if (!tenantId) return { success: false, error: 'Restaurant context missing' };
+    const db = tenantDb(tenantId);
+    const { data, error } = await db
+      .select('order_returns', 'id, status, created_at')
       .eq('order_id', orderId)
       .single();
     if (error || !data) return { success: false, error: 'No return found for this order' };
@@ -2079,9 +1817,8 @@ export async function forceCloseReturn(orderId: string) {
     }
 
     const nowIso = new Date().toISOString();
-    const { error: updateError } = await supabaseAdmin
-      .from('order_returns')
-      .update({ status: 'force_closed', confirmed_by: 'owner_force', confirmed_at: nowIso, force_closed_at: nowIso })
+    const { error: updateError } = await db
+      .update('order_returns', { status: 'force_closed', confirmed_by: 'owner_force', confirmed_at: nowIso, force_closed_at: nowIso })
       .eq('order_id', orderId)
       .eq('status', 'pending');
     if (updateError) return { success: false, error: updateError.message };

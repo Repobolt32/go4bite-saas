@@ -683,19 +683,19 @@ Expected: all PASS, including a rider from B cannot read or stamp A's return OTP
 - Modify: `src/app/actions/pushSubscriptionActions.ts`
 - Test: `src/tests/unit/actions/ownerDispatch*.test.ts`, `riderPush.test.ts`, `pushTriggers.test.ts`, `batchSurvivor.test.ts`
 
-- [ ] **Step 1: Extract refund recovery to its own P5-labelled file**
+- [x] **Step 1: Extract refund recovery to its own P5-labelled file**
 
 Move `runRefundRecovery` and its private helpers from `ownerActions.ts` to `src/lib/refundRecovery.ts`. Keep `recoverStuckRefunds` and `runRefundRecovery` as thin re-exports in `ownerActions.ts` so the cron route and tests keep working. The new file is the only owner-side cross-tenant fan-out; allowlist it as `P5 (cron fan-out)` in Task 13.
 
-- [ ] **Step 2: Convert owner rider/order surfaces**
+- [x] **Step 2: Convert owner rider/order surfaces**
 
 Use `requireTenantId()` at the top of each exported action and `tenantDb(tenantId)` for `orders`, `order_returns`, `order_pickup_otps`, `batches`, `rider_settlements`. Functions: `acceptOrder`, `markFoodReady`, `dispatchOrder`, `markDeliveredByOwner`, `ownerConfirmDelivery`, `bookForRapido`, `unbookRapido`, `getBatchRecommendations`, `combineAndDispatch`, `getLostBatchAlerts`, `getAutoCompletedOrders`, `combineHeldPair`, `getWeeklyRiderPayouts` (Task 11 may finish the settlement part). Keep `riders` reads raw (global identity), but assert the rider has an active membership in the current tenant before dispatching.
 
-- [ ] **Step 3: Update the batch RPC calls**
+- [x] **Step 3: Update the batch RPC calls**
 
 `combineAndDispatch` and `combineHeldPair` call `tenantDb(tenantId).rpc('join_batch' | 'join_batch_held_pair', { ... })`; the wrapper injects `p_restaurant_id`. Remove the `as any` cast around the RPC name.
 
-- [ ] **Step 4: Filter rider push by membership**
+- [x] **Step 4: Filter rider push by membership**
 
 `notifyRidersOfOrder(tenantId, orderId)`:
 
@@ -706,17 +706,19 @@ Use `requireTenantId()` at the top of each exported action and `tenantDb(tenantI
 
 Update both call sites (`ownerActions`, `adminActions`) to pass the tenant.
 
-- [ ] **Step 5: Require membership for push registration**
+- [x] **Step 5: Require membership for push registration**
 
 `savePushSubscription` / `deletePushSubscription` use `getRiderSession()`; reject when `session.rider.restaurantId` is null. Registration remains token-keyed; delivery is membership-filtered.
 
-- [ ] **Step 6: Targeted tests**
+- [x] **Step 6: Targeted tests**
 
 ```bash
 npx vitest run src/tests/unit/actions/ownerDispatchOtp.test.ts src/tests/unit/actions/ownerSearchDispatch.test.ts src/tests/unit/lib/riderPush.test.ts src/tests/unit/actions/pushTriggers.test.ts src/tests/unit/actions/batchSurvivor.test.ts
 ```
 
 Expected: all PASS, including: only A members receive A's push; B's subscription is never selected; a cross-tenant batch pair is rejected by the RPC.
+
+> **Task 10 deviations (2026-11-28):** `recoverStuckRefunds`/`runRefundRecovery` are thin wrapper functions rather than literal re-exports so the `'use server'` boundary keeps a valid action signature; `refundRecovery.ts` was added to `DEBT_ALLOWLIST` as `P5 (cron fan-out)` in this task because R1 cannot pass otherwise (Task 13 keeps that entry and removes the P3 ones). Additional owner actions that touch tenant tables (`getOrdersForOwner`, `getConfirmedOrders`, `getOrderPickupOtp`, `getPendingReturnOrderIds`, `confirmFoodReturn`, `forceCloseReturn`) were converted too, so Task 13 can drop the file from the allowlist. Unit tests prove A-only push delivery and B subscription exclusion; the cross-tenant batch-pair rejection is proved against the live RPC in the Task 14 tenancy suite.
 
 ---
 

@@ -67,7 +67,7 @@ describe('acceptOrder triggers rider push', () => {
 
     const res = await acceptOrder(ORDER_ID);
     expect(res.success).toBe(true);
-    expect(notifyRidersOfOrder).toHaveBeenCalledWith(ORDER_ID);
+    expect(notifyRidersOfOrder).toHaveBeenCalledWith('tenant-a', ORDER_ID);
     expect(notifyRidersOfOrder).toHaveBeenCalledTimes(1);
   });
 
@@ -93,7 +93,7 @@ describe('markFoodReady triggers rider push', () => {
 
     const res = await markFoodReady(ORDER_ID);
     expect(res.success).toBe(true);
-    expect(notifyRidersOfOrder).toHaveBeenCalledWith(ORDER_ID);
+    expect(notifyRidersOfOrder).toHaveBeenCalledWith('tenant-a', ORDER_ID);
   });
 
   it('does not notify when the order is not preparing', async () => {
@@ -115,7 +115,7 @@ describe('updateOrderStatus (admin) triggers rider push', () => {
 
     const res = await updateOrderStatus(ORDER_ID, 'preparing');
     expect(res.success).toBe(true);
-    expect(notifyRidersOfOrder).toHaveBeenCalledWith(ORDER_ID);
+    expect(notifyRidersOfOrder).toHaveBeenCalledWith('tenant-a', ORDER_ID);
   });
 
   it('does not notify for delivered transitions', async () => {

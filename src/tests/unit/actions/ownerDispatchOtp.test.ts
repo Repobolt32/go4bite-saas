@@ -49,6 +49,38 @@ vi.mock('@/app/actions/distanceActions', () => ({
 
 import { dispatchOrder } from '@/app/actions/ownerActions';
 
+/**
+ * Chainable PostgREST stand-in. `tenantDb` prefixes every select/update with
+ * `.eq('restaurant_id', …)`, so each filter must keep returning the chain.
+ */
+function chainable(result: { data?: unknown; error?: unknown } = { data: null, error: null }) {
+  const chain: Record<string, unknown> = {};
+  for (const method of ['eq', 'neq', 'in', 'is', 'limit', 'order', 'update', 'select']) {
+    chain[method] = () => chain;
+  }
+  chain.single = () => Promise.resolve(result);
+  chain.maybeSingle = () => Promise.resolve(result);
+  chain.then = (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve);
+  return { select: () => chain, update: () => chain };
+}
+
+function bulkUpdate(result: unknown[], capture: (payload: unknown) => void, onIds?: (ids: string[]) => void) {
+  return {
+    update: (payload: unknown) => {
+      capture(payload);
+      const chain: Record<string, unknown> = {};
+      chain.eq = () => chain;
+      chain.is = () => chain;
+      chain.in = (_col: string, ids: string[]) => {
+        onIds?.(ids);
+        return chain;
+      };
+      chain.select = () => Promise.resolve({ data: result, error: null });
+      return chain;
+    },
+  };
+}
+
 describe('dispatchOrder OTP handshake (R-7)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -72,38 +104,18 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
       if (table === 'orders') {
         callIdx += 1;
         if (callIdx === 1) {
-          // order fetch
-          return {
-            select: () => ({
-              eq: () => ({
-                single: () =>
-                  Promise.resolve({
-                    data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: null, restaurant_id: 'tenant-a' },
-                    error: null,
-                  }),
-              }),
-            }),
-          } as never;
+          return chainable({
+            data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: null, restaurant_id: 'tenant-a' },
+          }) as never;
         }
-        // bulk dispatch update
-        return {
-          update: (payload: unknown) => {
+        return bulkUpdate(
+          [{ id: ORDER_A, order_status: 'awaiting_pickup_otp' }],
+          (payload) => {
             capturedUpdate = payload as Record<string, unknown>;
-            return {
-              in: (_col: string, _ids: string[]) => ({
-                eq: () => ({
-                  select: () =>
-                    Promise.resolve({
-                      data: [{ id: ORDER_A, ...capturedUpdate }],
-                      error: null,
-                    }),
-                }),
-              }),
-            };
           },
-        } as never;
+        ) as never;
       }
-      return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as never;
+      return chainable({ data: { id: 'membership-1' } }) as never;
     });
 
     const res = await dispatchOrder(ORDER_A);
@@ -143,36 +155,19 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
       if (table === 'orders') {
         callIdx += 1;
         if (callIdx === 1) {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: () =>
-                  Promise.resolve({
-                    data: { id: ORDER_A, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'tenant-a' },
-                    error: null,
-                  }),
-              }),
-            }),
-          } as never;
+          return chainable({
+            data: { id: ORDER_A, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'tenant-a' },
+          }) as never;
         }
-        // riderless update uses eq+is+select
-        return {
-          update: (payload: unknown) => {
+        // riderless update uses eq+eq+is+select
+        return bulkUpdate(
+          [{ id: ORDER_A, order_status: 'out_for_delivery' }],
+          (payload) => {
             capturedUpdate = payload as Record<string, unknown>;
-            return {
-              eq: () => ({
-                eq: () => ({
-                  is: () => ({
-                    select: () =>
-                      Promise.resolve({ data: [{ id: ORDER_A, ...capturedUpdate }], error: null }),
-                  }),
-                }),
-              }),
-            };
           },
-        } as never;
+        ) as never;
       }
-      return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as never;
+      return chainable({ data: { id: 'membership-1' } }) as never;
     });
 
     const res = await dispatchOrder(ORDER_A);
@@ -208,69 +203,34 @@ describe('dispatchOrder OTP handshake (R-7)', () => {
       }
       if (table === 'riders' && !riderChecked) {
         riderChecked = true;
-        return {
-          select: () => ({
-            eq: () => ({
-              single: () =>
-                Promise.resolve({ data: { name: 'Rider X', is_online: true, is_active: true }, error: null }),
-            }),
-          }),
-        } as never;
+        return chainable({ data: { name: 'Rider X', is_online: true, is_active: true } }) as never;
       }
       if (table === 'orders') {
         ordersCallIdx += 1;
         if (ordersCallIdx === 1) {
-          // order fetch
-          return {
-            select: () => ({
-              eq: () => ({
-                single: () =>
-                  Promise.resolve({
-                    data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' },
-                    error: null,
-                  }),
-              }),
-            }),
-          } as never;
+          return chainable({
+            data: { id: ORDER_A, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' },
+          }) as never;
         }
         if (ordersCallIdx === 2) {
-          // sibling fetch
-          return {
-            select: () => ({
-              eq: () => ({
-                neq: () => ({
-                  single: () =>
-                    Promise.resolve({ data: { id: ORDER_B, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }),
-                }),
-              }),
-            }),
-          } as never;
+          return chainable({
+            data: { id: ORDER_B, order_status: 'ready', restaurant_id: 'tenant-a' },
+          }) as never;
         }
-        // bulk dispatch
-        return {
-          update: (payload: unknown) => {
+        return bulkUpdate(
+          [
+            { id: ORDER_A, order_status: 'awaiting_pickup_otp' },
+            { id: ORDER_B, order_status: 'awaiting_pickup_otp' },
+          ],
+          (payload) => {
             capturedUpdate = payload as Record<string, unknown>;
-            return {
-              in: (_col: string, ids: string[]) => {
-                capturedIds = ids;
-                return {
-                  eq: () => ({
-                    select: () =>
-                      Promise.resolve({
-                        data: [
-                          { id: ORDER_A, ...capturedUpdate },
-                          { id: ORDER_B, ...capturedUpdate },
-                        ],
-                        error: null,
-                      }),
-                  }),
-                };
-              },
-            };
           },
-        } as never;
+          (ids) => {
+            capturedIds = ids;
+          },
+        ) as never;
       }
-      return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as never;
+      return chainable({ data: { id: 'membership-1' } }) as never;
     });
 
     const res = await dispatchOrder(ORDER_A);

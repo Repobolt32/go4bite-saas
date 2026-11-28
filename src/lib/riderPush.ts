@@ -1,6 +1,7 @@
 import webpush from 'web-push';
 import { SignJWT, importPKCS8 } from 'jose';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import type { OrderPushContent, PushSubscriptionRow } from '@/types/push';
 
@@ -54,17 +55,31 @@ function buildContent(order: {
   return { orderId: order.id, title: 'New order available', body };
 }
 
-export async function notifyRidersOfOrder(orderId: string): Promise<void> {
+export async function notifyRidersOfOrder(tenantId: string, orderId: string): Promise<void> {
   try {
-    const { data: order } = await supabaseAdmin
-      .from('orders')
-      .select('id, payment_method, total_amount, distance_km')
+    const db = tenantDb(tenantId);
+    const { data: order } = await db
+      .select('orders', 'id, payment_method, total_amount, distance_km')
       .eq('id', orderId)
       .maybeSingle();
     if (!order) return;
 
+    // P3: only riders with an active membership in THIS tenant get its alerts.
+    const { data: memberships, error: memberError } = await db
+      .select('rider_memberships', 'rider_id')
+      .eq('status', 'active');
+    if (memberError) {
+      logger.error('rider_memberships select failed:', memberError);
+      return;
+    }
+    const riderIds = Array.from(new Set((memberships ?? []).map((m) => m.rider_id)));
+    if (riderIds.length === 0) return;
+
     const content = buildContent(order as { id: string; payment_method: string | null; distance_km: number | null });
-    const { data: subs, error } = await supabaseAdmin.from('push_subscriptions').select('*');
+    const { data: subs, error } = await supabaseAdmin
+      .from('push_subscriptions')
+      .select('*')
+      .in('rider_id', riderIds);
     if (error) {
       logger.error('push_subscriptions select failed:', error);
       return;

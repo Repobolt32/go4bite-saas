@@ -17,7 +17,16 @@ const fromMock = vi.mocked(supabaseAdmin.from);
 beforeEach(() => {
   fromMock.mockReset();
   getSession.mockReset();
-  getSession.mockResolvedValue({ success: true, rider: { id: '715b7303-df37-4d14-a005-fbc5131ddd76', name: 'akki', phone: '9876543210' }, token: 'tok' });
+  getSession.mockResolvedValue({
+    success: true,
+    rider: {
+      id: '715b7303-df37-4d14-a005-fbc5131ddd76',
+      name: 'akki',
+      phone: '9876543210',
+      restaurantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    },
+    token: 'tok',
+  });
 });
 
 describe('savePushSubscription', () => {
@@ -25,6 +34,18 @@ describe('savePushSubscription', () => {
     getSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
     const res = await savePushSubscription({ platform: 'web', token: 'https://push.example/1', p256dh: 'p', auth: 'a' });
     expect(res.success).toBe(false);
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a rider with no active tenant membership', async () => {
+    getSession.mockResolvedValueOnce({
+      success: true,
+      rider: { id: '715b7303-df37-4d14-a005-fbc5131ddd76', name: 'akki', phone: '9876543210', restaurantId: null },
+      token: 'tok',
+    });
+    const res = await savePushSubscription({ platform: 'web', token: 'https://push.example/1', p256dh: 'p', auth: 'a' });
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/no active restaurant membership/i);
     expect(fromMock).not.toHaveBeenCalled();
   });
 
@@ -103,6 +124,18 @@ describe('deletePushSubscription', () => {
     getSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
     const res = await deletePushSubscription('https://push.example/1');
     expect(res.success).toBe(false);
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a rider with no active tenant membership', async () => {
+    getSession.mockResolvedValueOnce({
+      success: true,
+      rider: { id: '715b7303-df37-4d14-a005-fbc5131ddd76', name: 'akki', phone: '9876543210', restaurantId: null },
+      token: 'tok',
+    });
+    const res = await deletePushSubscription('https://push.example/1');
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/no active restaurant membership/i);
     expect(fromMock).not.toHaveBeenCalled();
   });
 

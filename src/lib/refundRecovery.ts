@@ -1,0 +1,351 @@
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { verifyAdminSession } from '@/lib/auth';
+import { logger } from '@/lib/logger';
+import { loadRazorpayClient } from '@/lib/refundExecution';
+import { resolveRefundAmountPaise } from '@/lib/refundAmount';
+
+/** Orders flagged requires_refund younger than this are left for the owner UI to act on. */
+const REQUIRES_REFUND_GRACE_MINUTES = 30;
+
+export async function recoverStuckRefunds(): Promise<{ success: boolean; error?: string; recovered?: number; reverted?: number; autoRefunded?: number; failed?: number }> {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  return runRefundRecovery();
+}
+
+function isVerifiedWrite(res: { error: { message?: string } | null; count?: number | null }): boolean {
+  return !res.error && (res.count ?? 0) > 0;
+}
+
+/**
+ * HUNT-015a: session-free core so a secret-guarded cron route
+ * (`/api/cron/recover-refunds`) can sweep production without an admin cookie.
+ */
+export async function runRefundRecovery(): Promise<{ success: boolean; error?: string; recovered?: number; reverted?: number; autoRefunded?: number; held?: number; failed?: number }> {
+  const { data: stuckOrders, error: fetchError } = await supabaseAdmin
+    .from('orders')
+    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount')
+    .eq('payment_status', 'refund_processing');
+
+  if (fetchError) return { success: false, error: fetchError.message };
+
+  let recovered = 0;
+  let reverted = 0;
+  let held = 0;
+  let failed = 0;
+
+  if (!process.env.RAZORPAY_KEY_ID) {
+    // Env not set — fall back to owner-saved dashboard credentials.
+    let dashboardConfigured = false;
+    try {
+      const creds = await import('@/lib/razorpayCredentials');
+      dashboardConfigured =
+        typeof creds.isRazorpayConfigured === 'function' && (await creds.isRazorpayConfigured());
+    } catch {
+      dashboardConfigured = false;
+    }
+    if (!dashboardConfigured) {
+      return { success: false, error: 'Payment provider is not configured' };
+    }
+  }
+
+  for (const order of stuckOrders ?? []) {
+    if (!order.razorpay_payment_id) {
+      // P11: a cancelled order must never be restored to paid. With no
+      // provider payment there is nothing to refund, so keep it flagged for
+      // the owner instead of silently closing the money story.
+      if (order.order_status === 'cancelled') {
+        const heldRes = await supabaseAdmin
+          .from('orders')
+          .update({ payment_status: 'requires_refund' }, { count: 'exact' })
+          .eq('id', order.id);
+        if (isVerifiedWrite(heldRes)) held++;
+        else failed++;
+      } else {
+        const revertedRes = await supabaseAdmin
+          .from('orders')
+          .update({ payment_status: 'paid' }, { count: 'exact' })
+          .eq('id', order.id);
+        if (isVerifiedWrite(revertedRes)) reverted++;
+        else failed++;
+      }
+      continue;
+    }
+    const razorpay = await loadRazorpayClient(order.restaurant_id ?? null);
+    if (!razorpay) {
+      logger.error(`[recoverStuckRefunds] skipping order ${order.id}: tenant unresolvable`);
+      continue;
+    }
+
+    try {
+      const payment = await razorpay.payments.fetch(order.razorpay_payment_id);
+      // BUG-3: entitlement-aware close-out. A partial provider refund must not
+      // be marked fully refunded (P5) — compare `amount_refunded` against the
+      // stored entitlement (full residual for legacy rows). A remainder keeps
+      // the row retryable so the stale sweep tops it up via
+      // `resolveRefundAmountPaise` subtraction.
+      const amountRefundedPaise = Number(payment.amount_refunded ?? 0);
+      const paymentAmountPaise = Number(payment.amount);
+      const entitlementPaise = resolveRefundAmountPaise({
+        storedRefundRupees: order.cancellation_refund_amount,
+        paymentAmountPaise: Number.isFinite(paymentAmountPaise) ? paymentAmountPaise : 0,
+        alreadyRefundedPaise: 0,
+      });
+      if (amountRefundedPaise > 0 && amountRefundedPaise >= entitlementPaise) {
+        const recoveredRes = await supabaseAdmin
+          .from('orders')
+          .update(
+            {
+              payment_status: 'refunded',
+              refund_status: 'refunded',
+              refunded_amount: Number(amountRefundedPaise) / 100,
+            } as unknown as Record<string, unknown>,
+            { count: 'exact' },
+          )
+          .eq('id', order.id);
+        if (isVerifiedWrite(recoveredRes)) recovered++;
+        else failed++;
+      } else if (order.order_status === 'cancelled') {
+        // The claim was made but no money moved yet (or only part of it).
+        // Re-queue for the stale sweep instead of resurrecting a cancelled
+        // order as paid.
+        const heldRes2 = await supabaseAdmin
+          .from('orders')
+          .update({ payment_status: 'requires_refund' }, { count: 'exact' })
+          .eq('id', order.id);
+        if (isVerifiedWrite(heldRes2)) held++;
+        else failed++;
+      } else {
+        const revertedRes2 = await supabaseAdmin
+          .from('orders')
+          .update({ payment_status: 'paid' }, { count: 'exact' })
+          .eq('id', order.id);
+        if (isVerifiedWrite(revertedRes2)) reverted++;
+        else failed++;
+      }
+    } catch (err) {
+      // HUNT-014: provider unreachable is NOT proof of no-refund. Keep
+      // refund_processing so the next sweep retries — never revert to paid,
+      // which would silently drop a refund that may already exist.
+      logger.error(`[recoverStuckRefunds] Provider fetch failed for order ${order.id} — keeping refund_processing:`, err);
+    }
+  }
+
+  // Sweep stale requires_refund orders: money is captured but the order was
+  // cancelled (or a revive was refused) and no one has refunded yet. After the
+  // grace window, auto-initiate the Razorpay refund so the money doesn't sit.
+  let autoRefunded = 0;
+  const graceCutoff = new Date(Date.now() - REQUIRES_REFUND_GRACE_MINUTES * 60 * 1000).toISOString();
+
+  const { data: staleFlagged, error: staleError } = await supabaseAdmin
+    .from('orders')
+    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount')
+    .eq('payment_status', 'requires_refund')
+    .lt('updated_at', graceCutoff);
+
+  if (staleError) {
+    logger.error('[recoverStuckRefunds] Stale requires_refund select failed:', staleError);
+    return { success: false, error: staleError.message, recovered, reverted, autoRefunded, held, failed };
+  }
+  if (staleFlagged && staleFlagged.length > 0) {
+    for (const order of staleFlagged) {
+      // P4: never auto-refund a delivered (or otherwise non-cancelled) order.
+      // Those require manual review; only cancelled, undelivered orders are
+      // safe to refund automatically.
+      if (order.order_status !== 'cancelled' || order.delivered_at) {
+        logger.warn(`[recoverStuckRefunds] leaving ${order.id} flagged: order is ${order.order_status} (delivered_at=${order.delivered_at ?? 'null'})`);
+        held++;
+        continue;
+      }
+      if (!order.razorpay_payment_id) continue;
+      const razorpay = await loadRazorpayClient(order.restaurant_id ?? null);
+      if (!razorpay) {
+        logger.error(`[recoverStuckRefunds] skipping stale order ${order.id}: tenant unresolvable`);
+        continue;
+      }
+
+      // Atomic claim: first writer flips requires_refund -> refund_processing
+      // and owns the refund; losers see 0 rows and skip (no double-refund).
+      const { data: claimed, error: claimError } = await supabaseAdmin
+        .from('orders')
+        .update({ payment_status: 'refund_processing' })
+        .eq('id', order.id)
+        .eq('payment_status', 'requires_refund')
+        .select()
+        .single();
+
+      if (claimError || !claimed || (Array.isArray(claimed) && claimed.length === 0)) continue;
+
+      // Hoist these so the catch block can read them for post-failure provider verify (F2).
+      let alreadyRefundedPaise = 0;
+      let refundAmount = 0;
+
+      try {
+        const payment = await razorpay.payments.fetch(order.razorpay_payment_id);
+        const paymentAmountPaise = Number(payment.amount);
+        alreadyRefundedPaise = Number(payment.amount_refunded ?? 0);
+        if (
+          !Number.isFinite(paymentAmountPaise) ||
+          paymentAmountPaise <= 0 ||
+          !Number.isFinite(alreadyRefundedPaise)
+        ) {
+          throw new Error('Invalid captured amount from Razorpay');
+        }
+
+        refundAmount = resolveRefundAmountPaise({
+          storedRefundRupees: order.cancellation_refund_amount,
+          paymentAmountPaise,
+          alreadyRefundedPaise,
+        });
+
+        if (refundAmount <= 0) {
+          // The entitlement is already fully refunded (or there is no residual).
+          const autoRes = await supabaseAdmin
+            .from('orders')
+            .update(
+              {
+                payment_status: 'refunded',
+                refund_status: 'refunded',
+                refunded_amount: Number(alreadyRefundedPaise) / 100,
+              } as unknown as Record<string, unknown>,
+              { count: 'exact' },
+            )
+            .eq('id', order.id);
+          if (isVerifiedWrite(autoRes)) autoRefunded++;
+          else failed++;
+          continue;
+        }
+
+        await razorpay.payments.refund(order.razorpay_payment_id, {
+          amount: refundAmount,
+          speed: 'normal',
+        });
+
+        const autoRes2 = await supabaseAdmin
+          .from('orders')
+          .update(
+            {
+              payment_status: 'refunded',
+              refund_status: 'refunded',
+              refunded_amount: Number(alreadyRefundedPaise + refundAmount) / 100,
+            } as unknown as Record<string, unknown>,
+            { count: 'exact' },
+          )
+          .eq('id', order.id);
+        if (isVerifiedWrite(autoRes2)) autoRefunded++;
+        else failed++;
+      } catch (err) {
+        // F2/BUG-2: Razorpay unreachable OR the call succeeded but the response
+        // was lost. A thrown refund() is NOT proof of no-refund — verify
+        // provider state before rolling back (same pattern as executeRefund
+        // L146-196). Rolling back without checking risks a double-refund on
+        // the next sweep when Razorpay delayed the ack but the money moved.
+        logger.error(`[recoverStuckRefunds] Auto-refund call threw for order ${order.id}:`, err);
+        if (refundAmount <= 0) {
+          // BUG-2: the first fetch failed before an amount was resolved, so
+          // `refundAmount` is an un-hoisted 0 — provider state is unknown and
+          // a verify of `0 >= 0` would falsely confirm. Keep refund_processing
+          // so the next sweep re-fetches and reconciles (HUNT-014).
+          logger.error(`[recoverStuckRefunds] No resolved refund amount for order ${order.id} (initial fetch failed) — keeping refund_processing for the next sweep.`);
+          continue;
+        }
+        let resolvedByProvider = false;
+        let verifySucceeded = false;
+        try {
+          const verifyPayment = await razorpay.payments.fetch(order.razorpay_payment_id);
+          verifySucceeded = true;
+          const newlyRefunded = Math.max(
+            0,
+            Number(verifyPayment.amount_refunded ?? 0) - alreadyRefundedPaise,
+          );
+          if (newlyRefunded >= refundAmount) {
+            // Provider accepted the refund despite the thrown error — close it.
+            const closeRes = await supabaseAdmin
+              .from('orders')
+              .update(
+                {
+                  payment_status: 'refunded',
+                  refund_status: 'refunded',
+                  refunded_amount: Number(verifyPayment.amount_refunded ?? 0) / 100,
+                } as unknown as Record<string, unknown>,
+                { count: 'exact' },
+              )
+              .eq('id', order.id);
+            if (isVerifiedWrite(closeRes)) {
+              logger.log(`[recoverStuckRefunds] Provider confirmed ${newlyRefunded} paise refunded for order ${order.id} — marking refunded.`);
+              autoRefunded++;
+              resolvedByProvider = true;
+            } else {
+              logger.error(`[recoverStuckRefunds] Provider confirmed refund but DB update failed for order ${order.id}.`);
+            }
+          } else {
+            // A failed gross refund is NOT proof that the amount is
+            // unrefundable (BUG-10 corrected): Razorpay rejected the gross
+            // amount while the merchant balance was low, then accepted the last
+            // paise once the balance recovered. Fees are not a refund cap, so
+            // keep the row retryable. Only an external/partial refund landing
+            // between fetch and failure leaves a legitimately smaller residual:
+            // refund it and close once the provider has paid the entitlement.
+            const amountRefundedTotal = Number(verifyPayment.amount_refunded ?? 0);
+            const providerRemaining = Math.max(0, Math.round(Number(verifyPayment.amount)) - amountRefundedTotal);
+            if (refundAmount > providerRemaining) {
+              let closed = providerRemaining <= 0;
+              if (!closed) {
+                try {
+                  await razorpay.payments.refund(order.razorpay_payment_id, {
+                    amount: providerRemaining,
+                    speed: 'normal',
+                  });
+                  closed = true;
+                } catch (topUpErr) {
+                  // Next sweep re-reads amount_refunded, so a lost top-up
+                  // response self-heals instead of double-refunding.
+                  logger.error(`[recoverStuckRefunds] Residual top-up refund failed for order ${order.id}:`, topUpErr);
+                }
+              }
+              if (closed) {
+                const alreadyCoveredPaise = Math.max(0, refundAmount - providerRemaining);
+                const closeRes = await supabaseAdmin
+                  .from('orders')
+                  .update(
+                    {
+                      payment_status: 'refunded',
+                      refund_status: 'refunded',
+                      refunded_amount: Number(verifyPayment.amount_refunded ?? 0) / 100 + providerRemaining / 100,
+                    } as unknown as Record<string, unknown>,
+                    { count: 'exact' },
+                  )
+                  .eq('id', order.id);
+                if (isVerifiedWrite(closeRes)) {
+                  logger.warn(
+                    `[recoverStuckRefunds] order ${order.id}: refund closed — refunded the ${providerRemaining}p provider residual; ${alreadyCoveredPaise}p had already been refunded by the provider.`,
+                  );
+                  autoRefunded++;
+                  resolvedByProvider = true;
+                } else {
+                  logger.error(`[recoverStuckRefunds] Residual close-out DB update failed for order ${order.id}.`);
+                }
+              }
+            }
+          }
+        } catch (verifyErr) {
+          // BUG-9: verify fetch failed — provider state unknown. Keep
+          // refund_processing until next sweep; do not roll back.
+          logger.error(`[recoverStuckRefunds] Verify fetch failed for order ${order.id} — keeping refund_processing:`, verifyErr);
+        }
+        if (!resolvedByProvider && verifySucceeded) {
+          // Verify SUCCEEDED and confirmed the refund did not land — release
+          // the claim so the next sweep retries the remainder.
+          const rollbackRes = await supabaseAdmin
+            .from('orders')
+            .update({ payment_status: 'requires_refund' }, { count: 'exact' })
+            .eq('id', order.id);
+          if (!isVerifiedWrite(rollbackRes)) failed++;
+        }
+      }
+
+    }
+  }
+
+  return { success: true, recovered, reverted, autoRefunded, held, failed };
+}

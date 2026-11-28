@@ -316,7 +316,7 @@ export async function updateOrderStatus(
   }
 
   if (status === 'preparing' || status === 'ready') {
-    void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+    void notifyRidersOfOrder(tenantId, orderId).catch((err) => logger.error('rider push failed:', err));
   }
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockVerifyAdminSession: vi.fn(),
+  mockTenant: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -39,6 +40,58 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
 vi.mock('@/lib/tenant', () => ({
   requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
   TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+// Pass-through tenant gatekeeper: the tenant filter itself is covered by
+// tenantDb's own unit tests and the A-vs-B integration suite. Here we only
+// assert that every owner action resolves the request tenant.
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: (tenantId: string) => {
+    mocks.mockTenant(tenantId);
+    // Membership reads are answered by the fixture: a rider is a member unless a
+    // test overrides the chain.
+    const membershipChain = () => {
+      let riderId: string | null = null;
+      let riderIds: string[] = [];
+      const chain: Record<string, unknown> = {
+        select: () => chain,
+        eq: (col: string, val: unknown) => {
+          if (col === 'rider_id' && typeof val === 'string') riderId = val;
+          return chain;
+        },
+        in: (col: string, vals: unknown[]) => {
+          if (col === 'rider_id') riderIds = vals.filter((v): v is string => typeof v === 'string');
+          return chain;
+        },
+        maybeSingle: async () => ({
+          data: riderId ? { id: 'membership-1', rider_id: riderId } : null,
+          error: null,
+        }),
+        then: (resolve: (value: unknown) => unknown) =>
+          Promise.resolve({
+            data: (riderIds.length > 0 ? riderIds : riderId ? [riderId] : []).map((id) => ({
+              rider_id: id,
+            })),
+            error: null,
+          }).then(resolve),
+      };
+      return chain;
+    };
+    return {
+      select: (table: string, cols = '*') =>
+        table === 'rider_memberships'
+          ? membershipChain()
+          : mocks.mockFrom(table).select(cols),
+      selectById: (table: string, id: string, cols = '*') =>
+        mocks.mockFrom(table).select(cols).eq('id', id).maybeSingle(),
+      insert: (table: string, rows: unknown) => mocks.mockFrom(table).insert(rows),
+      upsert: (table: string, rows: unknown, opts: unknown) =>
+        mocks.mockFrom(table).upsert(rows, opts),
+      update: (table: string, patch: unknown) => mocks.mockFrom(table).update(patch),
+      delete: (table: string) => mocks.mockFrom(table).delete(),
+      rpc: (name: string, args: unknown) => mocks.mockRpc(name, args),
+    };
+  },
 }));
 
 vi.mock('next/cache', () => ({
@@ -86,14 +139,22 @@ vi.mock('@/lib/orderRoute', () => ({
 import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateAutoRejectMinutes, updateOperatingHours, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { calculateRiderPayout, DEFAULT_RIDER_PAYOUT } from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
+import { getRestoCoordinates } from '@/lib/validation';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 
 describe('ownerActions', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     clearTripRouteCaches();
     clearBatchMatrixCaches();
+    // resetAllMocks also drops factory-level implementations; restore defaults.
+    vi.mocked(getRestoCoordinates).mockReturnValue({ lat: 24.79, lng: 85.01 });
+    vi.mocked(getRiderPayoutConfig).mockResolvedValue({ upTo2Km: 30, upTo3_5Km: 40, perKmRate: 12 });
+    orderRouteMocks.ensureOrderRoutePolyline.mockResolvedValue(null);
+    tripMocks.getGoogleMapsRouteData.mockResolvedValue(null);
+    tripMocks.getGoogleMapsTripRouteData.mockResolvedValue(null);
     tripMocks.getGoogleMapsRouteMatrixData.mockResolvedValue(null);
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     rzpFactory.getRazorpayClient.mockResolvedValue(razorpayMocks);
@@ -1243,7 +1304,6 @@ describe('ownerActions', () => {
       await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         { duration_seconds: 1200, eta_minutes: 30 },
-        { count: 'exact' },
       );
     });
   });
@@ -1634,7 +1694,7 @@ describe('ownerActions', () => {
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('owner');
       // Manual dispatch must ensure the road-route polyline (straight-line + frozen-ETA fix)
-      expect(orderRouteMocks.ensureOrderRoutePolyline).toHaveBeenCalledWith('tenant-a', ORDER_ID);
+      expect(orderRouteMocks.ensureOrderRoutePolyline).toHaveBeenCalledWith('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', ORDER_ID);
     });
 
     it('should fail when guarded riderless update returns zero rows', async () => {
@@ -2039,52 +2099,38 @@ describe('ownerActions', () => {
     const orderRow = { id: ORDER_ID, payment_status: 'paid', razorpay_payment_id: 'pay_1' };
 
     function orderFetchChain(data: unknown, error: unknown = null) {
-      return {
-        select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              single: vi.fn().mockResolvedValue({ data, error }),
-            }),
-          }),
-        }),
+      const chain: Record<string, unknown> = {
+        eq: vi.fn(() => chain),
+        single: vi.fn().mockResolvedValue({ data, error }),
       };
+      return { select: vi.fn(() => chain) };
     }
 
     function claimChain(data: unknown, error: unknown = null) {
-      return {
-        update: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              in: vi.fn().mockReturnValue({
-                select: vi.fn().mockReturnValue({
-                  single: vi.fn().mockResolvedValue({ data, error }),
-                }),
-              }),
-            }),
-          }),
-        }),
+      const chain: Record<string, unknown> = {
+        eq: vi.fn(() => chain),
+        in: vi.fn(() => chain),
+        select: vi.fn(() => chain),
+        single: vi.fn().mockResolvedValue({ data, error }),
       };
+      return { update: vi.fn(() => chain) };
     }
 
     function refundedUpdateChain() {
-      const updateSpy = vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
-          }),
-        }),
-      });
+      const chain: Record<string, unknown> = {
+        eq: vi.fn(() => chain),
+        in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
+      };
+      const updateSpy = vi.fn(() => chain);
       return { update: updateSpy, spy: updateSpy };
     }
 
     function requiresRefundUpdateChain() {
-      const updateSpy = vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
-          }),
-        }),
-      });
+      const chain: Record<string, unknown> = {
+        eq: vi.fn(() => chain),
+        in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
+      };
+      const updateSpy = vi.fn(() => chain);
       return { update: updateSpy, spy: updateSpy };
     }
 

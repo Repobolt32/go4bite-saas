@@ -76,11 +76,13 @@ function listTerminal(captured: { orClause?: string; eqArgs: unknown[][] }) {
 }
 
 function singleRow(data: unknown) {
-  return {
-    select: () => ({
-      eq: () => ({ single: () => Promise.resolve({ data, error: null }) }),
-    }),
-  };
+  // tenantDb prefixes the query with .eq('restaurant_id', …): keep it chainable.
+  const chain: Record<string, unknown> = {};
+  chain.eq = () => chain;
+  chain.neq = () => chain;
+  chain.single = () => Promise.resolve({ data, error: null });
+  chain.maybeSingle = () => Promise.resolve({ data, error: null });
+  return { select: () => chain };
 }
 
 describe('getOrdersForOwner query filter', () => {
@@ -92,7 +94,7 @@ describe('getOrdersForOwner query filter', () => {
   it('should apply the sanitized .or() clause when a query is given', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({ eq: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }) }),
     });
 
     const result = await getOrdersForOwner(undefined, '999 ,(744');
@@ -106,7 +108,7 @@ describe('getOrdersForOwner query filter', () => {
   it('should not add any .or() clause without a query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({ eq: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }) }),
     });
 
     await getOrdersForOwner();
@@ -116,7 +118,7 @@ describe('getOrdersForOwner query filter', () => {
   it('should keep the status filter working alongside the query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({ eq: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }) }),
     });
 
     await getOrdersForOwner('ready', '999');
@@ -182,34 +184,22 @@ describe('dispatchOrder offline refusal', () => {
       if (table === 'orders') {
         orderCall++;
         if (orderCall === 1) {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: () =>
-                  Promise.resolve({
-                    data: {
-                      id: ORDER_ID,
-                      order_status: 'ready',
-                      rider_id: RIDER_ID,
-                      batch_id: null,
-                      restaurant_id: 'tenant-a',
-                    },
-                    error: null,
-                  }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
+          return singleRow({
+            id: ORDER_ID,
+            order_status: 'ready',
+            rider_id: RIDER_ID,
+            batch_id: null,
+            restaurant_id: 'tenant-a',
+          }) as unknown as ReturnType<typeof mocks.mockFrom>;
         }
         return {
           update: (payload: unknown) => {
             bulkPayload = payload as Record<string, unknown>;
-            return {
-              in: () => ({
-                eq: () => ({
-                  select: () => Promise.resolve({ data: [updated], error: null }),
-                }),
-              }),
-            };
+            const chain: Record<string, unknown> = {};
+            chain.eq = () => chain;
+            chain.in = () => chain;
+            chain.select = () => Promise.resolve({ data: [updated], error: null });
+            return chain;
           },
         } as unknown as ReturnType<typeof mocks.mockFrom>;
       }
