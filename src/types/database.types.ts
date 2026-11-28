@@ -1409,7 +1409,15 @@ export type Database = {
           token_version?: number
           username?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "rider_memberships_rider_id_fkey"
+            columns: ["id"]
+            isOneToOne: false
+            referencedRelation: "rider_memberships"
+            referencedColumns: ["rider_id"]
+          },
+        ]
       }
       rider_memberships: {
         Row: {
@@ -1733,6 +1741,19 @@ export type Database = {
     Functions: {
       bump_admin_session_version: {
         Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      bump_rider_membership_version: {
+        Args: {
+          p_restaurant_id: string
+          p_rider_id: string
+        }
+        Returns: number
+      }
+      bump_rider_token_version: {
+        Args: {
+          p_rider_id: string
+        }
         Returns: number
       }
       claim_webhook_event: {

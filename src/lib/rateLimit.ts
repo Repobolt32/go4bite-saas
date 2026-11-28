@@ -1,4 +1,4 @@
-const windowMs = 60_000; // 1 minute window
+const DEFAULT_WINDOW_MS = 60_000; // 1 minute window
 const store = new Map<string, { count: number; resetAt: number }>();
 
 // Test/ops visibility into the store (BUG-003 eviction is proven in CI).
@@ -49,10 +49,15 @@ function maybeSweep(now: number): void {
  * forced sweep) so the store stays bounded under sustained unique keys.
  *
  * @param key Unique key for rate limiting (e.g. IP address, phone number, rider ID)
- * @param maxRequests Maximum allowed requests in the 1-minute window
+ * @param maxRequests Maximum allowed requests in the window
+ * @param windowMs Window length in milliseconds (defaults to 1 minute)
  * @returns Object indicating whether the request is allowed and remaining request count
  */
-export function rateLimit(key: string, maxRequests: number): { allowed: boolean; remaining: number } {
+export function rateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number = DEFAULT_WINDOW_MS
+): { allowed: boolean; remaining: number } {
   const now = Date.now();
   maybeSweep(now);
   // HUNT-M02: Hard-cap store size under active key flood using FIFO eviction

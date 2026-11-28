@@ -95,6 +95,13 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  getTenantSlugFromHeaders: vi.fn(),
+  resolveTenantBySlug: vi.fn(),
+}));
+
+vi.mock('@/lib/tenant', () => tenantMocks);
+
 vi.mock('@/app/actions/distanceActions', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
   getGoogleMapsTripRouteData: distanceMocks.getGoogleMapsTripRouteData,
@@ -201,6 +208,9 @@ describe('riderActions', () => {
     authMocks.verifyRiderSession.mockReset();
     writeMocks.recordRiderLocation.mockReset();
     writeMocks.recordRiderLocation.mockResolvedValue({ success: true });
+    tenantMocks.getTenantSlugFromHeaders.mockReset();
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(null);
+    tenantMocks.resolveTenantBySlug.mockReset();
 
     // Default: admin session valid
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
@@ -304,7 +314,54 @@ describe('riderActions', () => {
         name: 'Test Rider',
         phone: '9999999999',
         restaurantId: null,
-      }, 0);
+      }, 0, null);
+      expect(result.requiresMembership).toBe(true);
+    });
+
+    it('uses the single active membership when no path tenant is present', async () => {
+      const mockRider = {
+        id: VALID_RIDER_ID,
+        phone: '9999999999',
+        name: 'Test Rider',
+        password_hash: 'hashed_pw_123',
+        token_version: 3,
+        rider_memberships: [
+          { id: 'mem-1', restaurant_id: 'tenant-a', status: 'active', token_version: 7 },
+        ],
+      };
+      mocks.mockSingle.mockResolvedValueOnce({ data: mockRider, error: null });
+
+      const result = await loginRider('9999999999', 'hashed_pw_123');
+
+      expect(result.success).toBe(true);
+      expect(result.requiresMembership).toBe(false);
+      expect(result.restaurantId).toBe('tenant-a');
+      expect(authMocks.signRiderSession).toHaveBeenCalledWith(
+        { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: 'tenant-a' },
+        3,
+        7
+      );
+    });
+
+    it('rejects a path tenant the rider is not a member of', async () => {
+      const mockRider = {
+        id: VALID_RIDER_ID,
+        phone: '9999999999',
+        name: 'Test Rider',
+        password_hash: 'hashed_pw_123',
+        rider_memberships: [
+          { id: 'mem-1', restaurant_id: 'tenant-b', status: 'active', token_version: 7 },
+        ],
+      };
+      mocks.mockSingle.mockResolvedValueOnce({ data: mockRider, error: null });
+      tenantMocks.getTenantSlugFromHeaders.mockResolvedValueOnce('tenant-a');
+      tenantMocks.resolveTenantBySlug.mockResolvedValueOnce({ id: 'tenant-a', status: 'active' });
+
+      const result = await loginRider('9999999999', 'hashed_pw_123');
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('You are not a member of this restaurant');
+      expect(authMocks.signRiderSession).not.toHaveBeenCalled();
     });
 
     it('should return error on invalid credentials', async () => {
@@ -376,14 +433,21 @@ describe('riderActions', () => {
       expect(result.success).toBe(true);
       expect(authMocks.signRiderSession).toHaveBeenCalledWith(
         { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: null },
-        42
+        42,
+        null
       );
     });
   });
 
-  // ─── logoutRider (BUG-011: server-side invalidation) ──────────────
+  // ─── logoutRider (D4: membership-scoped revocation) ───────────────
   describe('logoutRider', () => {
-    it('BUG-011: bumps the rider token_version so outstanding JWTs die', async () => {
+    it('bumps only the membership epoch, never the global rider epoch', async () => {
+      mocks.mockVerifyRiderToken.mockResolvedValueOnce({
+        success: true,
+        session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: 'tenant-a' },
+        membershipTokenVersion: 4,
+      });
+      mocks.mockRpc.mockResolvedValueOnce({ data: 5, error: null });
       mocks.mockUpdate.mockReturnValueOnce({
         eq: () => Promise.resolve({ error: null }),
       });
@@ -391,22 +455,39 @@ describe('riderActions', () => {
       const result = await logoutRider(VALID_RIDER_ID);
 
       expect(result.success).toBe(true);
-      expect(mocks.mockUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({ token_version: expect.any(Number), is_online: false })
+      expect(mocks.mockRpc).toHaveBeenCalledWith('bump_rider_membership_version', {
+        p_restaurant_id: 'tenant-a',
+        p_rider_id: VALID_RIDER_ID,
+      });
+      expect(mocks.mockUpdate).toHaveBeenCalledWith({ is_online: false });
+      expect(mocks.mockUpdate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ token_version: expect.anything() })
       );
     });
 
-    it('BUG-011: still returns success but skips the bump for invalid rider IDs', async () => {
+    it('rejects an invalid rider ID without any write', async () => {
       const result = await logoutRider('not-a-uuid');
       expect(result.success).toBe(false);
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
     });
 
-    it('BUG-011: clears the httpOnly rider_session cookie on logout', async () => {
-      mocks.mockUpdate.mockReturnValueOnce({
-        eq: () => Promise.resolve({ error: null }),
+    it('an identity-only token clears the cookie without any epoch write', async () => {
+      mocks.mockVerifyRiderToken.mockResolvedValueOnce({
+        success: true,
+        session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: null },
+        membershipTokenVersion: null,
       });
 
+      const result = await logoutRider(VALID_RIDER_ID);
+
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+      expect(cookiesMocks.set).toHaveBeenCalledWith('rider_session', '', expect.objectContaining({ httpOnly: true, maxAge: 0 }));
+    });
+
+    it('clears the httpOnly rider_session cookie on logout', async () => {
       const result = await logoutRider(VALID_RIDER_ID);
 
       expect(result.success).toBe(true);

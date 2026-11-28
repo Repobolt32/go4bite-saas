@@ -7,6 +7,7 @@ import { revalidatePath } from 'next/cache';
 import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
 import { cookies } from 'next/headers';
 import { verifyRiderToken, verifyRiderSession, signRiderSession, refreshRiderToken as _refreshRiderToken, verifyAdminSession } from '@/lib/auth';
+import { getTenantSlugFromHeaders, resolveTenantBySlug } from '@/lib/tenant';
 
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -102,6 +103,23 @@ export async function getRiderByPhone(sessionToken: string, phone: string) {
   return data;
 }
 
+interface RiderLoginMembership {
+  id: string;
+  restaurant_id: string;
+  status: string;
+  token_version: number;
+}
+
+interface RiderLoginRow {
+  id: string;
+  name: string | null;
+  phone: string | null;
+  password_hash: string | null;
+  is_active: boolean | null;
+  token_version: number | null;
+  rider_memberships?: RiderLoginMembership[] | null;
+}
+
 export async function loginRider(phone: string, password: string) {
   try {
     const cleanPhone = phone.trim();
@@ -114,9 +132,9 @@ export async function loginRider(phone: string, password: string) {
 
     const { data: rider, error } = await supabaseAdmin
       .from('riders')
-      .select('*')
+      .select('*, rider_memberships(id, restaurant_id, status, token_version)')
       .eq('phone', cleanPhone)
-      .single();
+      .single<RiderLoginRow>();
 
     if (error || !rider) {
       return { success: false, error: 'Invalid phone or password' };
@@ -135,12 +153,38 @@ export async function loginRider(phone: string, password: string) {
       return { success: false, error: 'Invalid phone or password' };
     }
 
-    const token = await signRiderSession({
-      id: rider.id,
-      name: rider.name || '',
-      phone: rider.phone || '',
-      restaurantId: null,
-    }, rider.token_version ?? 0);
+    // One active membership per rider is enforced by a partial unique index;
+    // the login lookup is identity-scoped because no tenant is known yet.
+    const activeMemberships = (rider.rider_memberships ?? []).filter(
+      (membership) => membership.status === 'active'
+    );
+
+    const pathSlug = await getTenantSlugFromHeaders();
+    let membership: RiderLoginMembership | undefined;
+
+    if (pathSlug) {
+      const tenant = await resolveTenantBySlug(pathSlug);
+      if (!tenant || tenant.status !== 'active') {
+        return { success: false, error: 'Restaurant unavailable' };
+      }
+      membership = activeMemberships.find((row) => row.restaurant_id === tenant.id);
+      if (!membership) {
+        return { success: false, error: 'You are not a member of this restaurant' };
+      }
+    } else {
+      membership = activeMemberships[0];
+    }
+
+    const token = await signRiderSession(
+      {
+        id: rider.id,
+        name: rider.name || '',
+        phone: rider.phone || '',
+        restaurantId: membership?.restaurant_id ?? null,
+      },
+      rider.token_version ?? 0,
+      membership?.token_version ?? null
+    );
 
     // BUG-011 (c): the JWT lives ONLY in an httpOnly cookie — never
     // localStorage. The client keeps the token in memory for the Bearer
@@ -155,7 +199,14 @@ export async function loginRider(phone: string, password: string) {
 
     const safeRider = { ...rider } as Record<string, unknown>;
     delete safeRider.password_hash;
-    return { success: true, rider: safeRider, token };
+    delete safeRider.rider_memberships;
+    return {
+      success: true,
+      rider: safeRider,
+      token,
+      restaurantId: membership?.restaurant_id ?? null,
+      requiresMembership: !membership,
+    };
   } catch (err) {
     logger.error('Error logging in rider:', err);
     return { success: false, error: 'Invalid phone or password' };
@@ -163,8 +214,8 @@ export async function loginRider(phone: string, password: string) {
 }
 
 export async function logoutRider(riderId: string, sessionToken?: string) {
-  // BUG-011: logout must invalidate server-side — bump the token epoch so any
-  // outstanding 7-day JWT stops verifying immediately.
+  // D4: logout bumps the membership epoch only — the global rider epoch would
+  // evict the rider from every other tenant.
   if (!isValidUUID(riderId)) return { success: false, error: 'Invalid rider ID' };
   // BUG-035: authenticate before bumping the epoch. The httpOnly cookie is the
   // persistence source; callers may also pass the in-memory Bearer token.
@@ -173,13 +224,25 @@ export async function logoutRider(riderId: string, sessionToken?: string) {
   if (!session.success || !session.session || session.session.id !== riderId) {
     return { success: false, error: 'Unauthorized' };
   }
-  const { error } = await supabaseAdmin
-    .from('riders')
-    .update({ token_version: Date.now(), is_online: false })
-    .eq('id', riderId);
-  if (error) {
-    logger.error('Failed to bump token_version on logout:', error);
-    return { success: false, error: error.message };
+
+  if (session.session.restaurantId && session.membershipTokenVersion != null) {
+    const { error } = await supabaseAdmin.rpc('bump_rider_membership_version', {
+      p_restaurant_id: session.session.restaurantId,
+      p_rider_id: riderId,
+    });
+    if (error) {
+      logger.error('Failed to bump membership version on logout:', error);
+      return { success: false, error: error.message };
+    }
+
+    const { error: onlineError } = await supabaseAdmin
+      .from('riders')
+      .update({ is_online: false })
+      .eq('id', riderId);
+    if (onlineError) {
+      logger.error('Failed to mark rider offline on logout:', onlineError);
+      return { success: false, error: onlineError.message };
+    }
   }
 
   // BUG-011 (c): clear the httpOnly cookie session.
