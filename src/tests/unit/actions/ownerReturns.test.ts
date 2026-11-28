@@ -15,6 +15,10 @@ vi.mock('@/app/actions/distanceActions', () => ({
 }));
 vi.mock('@/lib/orderRoute', () => ({ ensureOrderRoutePolyline: vi.fn() }));
 vi.mock('@/lib/razorpay', () => ({ getRazorpayClient: vi.fn() }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => '33333333-3333-4333-8333-333333333333'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from, rpc: vi.fn() },
 }));
@@ -23,15 +27,34 @@ import { confirmFoodReturn, forceCloseReturn } from '@/app/actions/ownerActions'
 
 const ORDER = '22222222-2222-4222-8222-222222222222';
 
-const readQuery = (data: unknown, error: unknown = null) => ({
-  select: () => ({ eq: () => ({ single: async () => ({ data, error }) }) }),
-});
+interface ReadChain {
+  eq: () => ReadChain;
+  single: () => Promise<{ data: unknown; error: unknown }>;
+}
+
+const readQuery = (data: unknown, error: unknown = null) => {
+  // tenantDb consumes the first .eq('restaurant_id', …).
+  const chain: ReadChain = {
+    eq: () => chain,
+    single: async () => ({ data, error }),
+  };
+  return { select: () => chain };
+};
+
+interface UpdateChain {
+  eq: () => UpdateChain;
+  then: (resolve: (value: { error: null }) => void) => void;
+}
 
 function updateQuery(captured: Record<string, unknown>[]) {
   return {
     update: (payload: Record<string, unknown>) => {
       captured.push(payload);
-      return { eq: () => ({ eq: async () => ({ error: null }) }) };
+      const chain: UpdateChain = {
+        eq: () => chain,
+        then: (resolve) => resolve({ error: null }),
+      };
+      return chain;
     },
   };
 }

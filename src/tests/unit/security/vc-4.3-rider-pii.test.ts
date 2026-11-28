@@ -10,11 +10,20 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+const TENANT = '33333333-3333-4333-8333-333333333333';
+
 vi.mock('@/lib/auth', () => ({
   verifyRiderToken: vi.fn().mockResolvedValue({
     success: true,
-    session: { id: 'rider-uuid-1', name: 'Test Rider', phone: '9999999999' },
+    session: { id: 'rider-uuid-1', name: 'Test Rider', phone: '9999999999', restaurantId: TENANT },
   }),
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => null),
+  resolveTenantBySlug: vi.fn(async () => null),
+  resolveRiderTenantId: vi.fn(async () => TENANT),
+  requireTenantId: vi.fn(async () => TENANT),
 }));
 
 vi.mock('@/lib/restoCoordinates', () => ({
@@ -60,12 +69,18 @@ describe('VC-4.3: Rider PII Over-collection in getOffersForRider', () => {
         });
         return orderChain;
       }
-      if (table === 'rider_offer_rejections') {
-        return {
-          select: () => ({
-            eq: () => Promise.resolve({ data: [], error: null }),
-          }),
-        };
+      if (table === 'rider_offer_rejections' || table === 'order_returns') {
+        // tenantDb prepends .eq('restaurant_id', …) before the action's filters.
+        const chain: Record<string, unknown> = {};
+        chain.select = () => chain;
+        chain.eq = () => chain;
+        chain.in = () => chain;
+        chain.not = () => chain;
+        chain.order = () => chain;
+        chain.limit = () => chain;
+        chain.then = (resolve: (v: unknown) => void) =>
+          Promise.resolve({ data: [], error: null }).then(resolve);
+        return chain;
       }
       if (table === 'riders') {
         return {

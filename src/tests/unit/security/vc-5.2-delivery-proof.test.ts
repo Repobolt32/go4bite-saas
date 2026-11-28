@@ -16,6 +16,15 @@ vi.mock('@/lib/auth', () => ({
   signRiderSession: vi.fn().mockResolvedValue('token'),
 }));
 
+const TENANT = '33333333-3333-4333-8333-333333333333';
+
+vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => null),
+  resolveTenantBySlug: vi.fn(async () => null),
+  resolveRiderTenantId: vi.fn(async () => TENANT),
+  requireTenantId: vi.fn(async () => TENANT),
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.mockFrom, rpc: mocks.mockRpc },
 }));
@@ -63,7 +72,7 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.verifyAdminSession.mockResolvedValue({ success: false });
-    mocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: RIDER_ID } });
+    mocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: RIDER_ID, restaurantId: TENANT } });
     mocks.mockRpc.mockResolvedValue({ error: null });
   });
 
@@ -167,6 +176,7 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
       p_order_id: ORDER_ID,
       p_rider_id: RIDER_ID,
       p_rider_earning: 41,
+      p_restaurant_id: TENANT,
     });
   });
 });

@@ -2,6 +2,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SignJWT } from 'jose';
 
+const { TENANT } = vi.hoisted(() => ({
+  TENANT: '33333333-3333-4333-8333-333333333333',
+}));
+
 const mocks = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockSingle: vi.fn(),
@@ -22,6 +26,13 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: vi.fn().mockReturnValue({ lat: 24.79, lng: 85.01 }),
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => null),
+  resolveTenantBySlug: vi.fn(async () => null),
+  resolveRiderTenantId: vi.fn(async () => TENANT),
+  requireTenantId: vi.fn(async () => TENANT),
 }));
 
 vi.mock('@/app/actions/distanceActions', () => ({
@@ -54,7 +65,7 @@ vi.mock('@/lib/auth', async (importOriginal) => {
   return {
     ...original,
     // Override signRiderSession to use our known secret
-    signRiderSession: async (payload: { id: string; name: string; phone: string }) => {
+    signRiderSession: async (payload: { id: string; name: string; phone: string; restaurantId: string | null }) => {
       return new SignJWT({ ...payload })
         .setProtectedHeader({ alg: 'HS256' })
         .setExpirationTime('7d')
@@ -74,6 +85,7 @@ vi.mock('@/lib/auth', async (importOriginal) => {
             id: payload.id as string,
             name: payload.name as string,
             phone: payload.phone as string,
+            restaurantId: (payload.restaurantId as string | null | undefined) ?? null,
           },
         };
       } catch {
@@ -122,6 +134,9 @@ describe('BUG-14 FIX: Real token round-trip — loginRider → acceptOrder', () 
       phone: '9999999999',
       name: 'Test Rider',
       password_hash: 'hashed_pw',
+      rider_memberships: [
+        { id: 'membership-1', restaurant_id: TENANT, status: 'active', token_version: 0 },
+      ],
     };
 
     // loginRider: rider lookup
@@ -144,11 +159,14 @@ describe('BUG-14 FIX: Real token round-trip — loginRider → acceptOrder', () 
     mocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
 
     mocks.mockUpdate.mockReturnValue({
+      // tenantDb consumes the first .eq('restaurant_id').
       eq: vi.fn().mockReturnValue({
-        is: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
           is: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              select: vi.fn().mockResolvedValue({ data: [{ id: ORDER_ID }], error: null }),
+            is: vi.fn().mockReturnValue({
+              in: vi.fn().mockReturnValue({
+                select: vi.fn().mockResolvedValue({ data: [{ id: ORDER_ID }], error: null }),
+              }),
             }),
           }),
         }),

@@ -17,9 +17,15 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/orderRoute', () => ({ ensureOrderRoutePolyline: vi.fn(async () => undefined) }));
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(async () => ({ success: true })),
-  verifyRiderToken: vi.fn(async () => ({ success: true, session: { id: RIDER } })),
+  verifyRiderToken: vi.fn(async () => ({ success: true, session: { id: RIDER, restaurantId: TENANT } })),
   verifyRiderSession: vi.fn(async () => ({ success: true })),
   signRiderSession: vi.fn(async () => 'tok'),
+}));
+vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => null),
+  resolveTenantBySlug: vi.fn(async () => null),
+  resolveRiderTenantId: vi.fn(async () => TENANT),
+  requireTenantId: vi.fn(async () => TENANT),
 }));
 vi.mock('@/lib/validation', () => ({
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
@@ -40,7 +46,15 @@ function installFromMock() {
     }
     if (table === 'orders') {
       return {
-        select: () => ({ eq: () => ({ single: mockOrdersSingle }) }),
+        select: () => {
+          // tenantDb prepends .eq('restaurant_id', …).
+          const chain = {
+            eq: () => chain,
+            in: () => chain,
+            single: mockOrdersSingle,
+          };
+          return chain;
+        },
         update: (payload: unknown) => {
           const chain = {
             eq: () => chain,
@@ -54,9 +68,27 @@ function installFromMock() {
     if (table === 'order_pickup_otps') {
       return {
         upsert: (row: unknown) => mockOtpsUpsert(row),
-        select: () => ({ eq: () => ({ single: mockOtpsSingle, maybeSingle: mockOtpsSingle }) }),
-        update: (p: unknown) => ({ eq: () => mockOtpsUpdateEq(p) }),
-        delete: () => ({ in: () => mockOtpsDeleteIn() }),
+        select: () => {
+          const chain = {
+            eq: () => chain,
+            single: mockOtpsSingle,
+            maybeSingle: mockOtpsSingle,
+          };
+          return chain;
+        },
+        update: (p: unknown) => {
+          // tenantDb consumes the first .eq; the action's .eq is awaited.
+          const chain = {
+            eq: () => chain,
+            then: (resolve: (v: unknown) => void, reject: (e: unknown) => void) =>
+              mockOtpsUpdateEq(p).then(resolve, reject),
+          };
+          return chain;
+        },
+        delete: () => {
+          const chain = { eq: () => chain, in: () => mockOtpsDeleteIn() };
+          return chain;
+        },
       } as never;
     }
     throw new Error(`unexpected table: ${table}`);

@@ -16,6 +16,11 @@ vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: () => ({ lat: 24.79, lng: 79.35 }),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => '33333333-3333-4333-8333-333333333333'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));

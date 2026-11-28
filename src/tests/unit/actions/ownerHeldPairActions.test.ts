@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   mockIn: vi.fn(),
   mockUpdate: vi.fn(),
   mockSingle: vi.fn(),
+  mockMaybeSingle: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
   mockVerifyAdminSession: vi.fn(),
@@ -41,6 +42,11 @@ vi.mock('next/cache', () => ({
 vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: vi.fn().mockReturnValue({ lat: 24.79, lng: 85.01 }),
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => '33333333-3333-4333-8333-333333333333'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
 }));
 
 const tripMocks = vi.hoisted(() => ({
@@ -100,14 +106,16 @@ const activeRiderRow = {
   is_active: true,
 };
 
-// held solos: select → in → not → is → is (promise)
+// held solos: tenantDb eq('restaurant_id') → in → not → is → is (promise)
 const heldChain = (data: unknown) => ({
   select: () => ({
-    in: () => ({
-      not: () => ({
-        is: () => ({
+    eq: () => ({
+      in: () => ({
+        not: () => ({
           is: () => ({
-            is: () => Promise.resolve({ data, error: null }),
+            is: () => ({
+              is: () => Promise.resolve({ data, error: null }),
+            }),
           }),
         }),
       }),
@@ -121,6 +129,17 @@ const ridersChain = (data: unknown) => ({
   }),
 });
 
+// rider_memberships: tenantDb eq → in → eq (promise)
+const membershipsChain = (data: unknown) => ({
+  select: () => ({
+    eq: () => ({
+      in: () => ({
+        eq: () => Promise.resolve({ data, error: null }),
+      }),
+    }),
+  }),
+});
+
 describe('getLostBatchAlerts', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -131,6 +150,8 @@ describe('getLostBatchAlerts', () => {
     clearTripRouteCaches();
     clearBatchMatrixCaches();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    // Default for the membership check that follows the held-orders/rider reads.
+    mocks.mockFrom.mockReturnValue(membershipsChain([{ rider_id: RIDER_ID }]));
   });
 
   it('should reject without admin session', async () => {
@@ -284,6 +305,7 @@ describe('combineHeldPair', () => {
       in: mocks.mockIn,
       update: mocks.mockUpdate,
       single: mocks.mockSingle,
+      maybeSingle: mocks.mockMaybeSingle,
     };
     mocks.mockFrom.mockReturnValue(chain);
     mocks.mockSelect.mockReturnValue(chain);
@@ -293,6 +315,7 @@ describe('combineHeldPair', () => {
     mocks.mockGte.mockReturnValue(chain);
     mocks.mockIn.mockReturnValue(chain);
     mocks.mockUpdate.mockReturnValue(chain);
+    mocks.mockMaybeSingle.mockResolvedValue({ data: { id: 'membership-1' }, error: null });
   });
 
   it('should reject invalid order IDs', async () => {

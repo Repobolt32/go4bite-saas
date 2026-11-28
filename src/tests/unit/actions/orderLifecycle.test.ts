@@ -56,16 +56,84 @@ vi.mock('@/lib/refundExecution', () => ({
 
 const tenantMocks = vi.hoisted(() => ({
   requireTenantId: vi.fn(),
+  resolveRiderTenantId: vi.fn(),
+  getTenantSlugFromHeaders: vi.fn(),
+  resolveTenantBySlug: vi.fn(),
 }));
 
 vi.mock('@/lib/tenant', () => ({
   requireTenantId: tenantMocks.requireTenantId,
+  resolveRiderTenantId: tenantMocks.resolveRiderTenantId,
+  getTenantSlugFromHeaders: tenantMocks.getTenantSlugFromHeaders,
+  resolveTenantBySlug: tenantMocks.resolveTenantBySlug,
   TenantResolutionError: class TenantResolutionError extends Error {},
 }));
 
+vi.mock('@/lib/restoLocation', () => ({
+  getTenantCoordinates: vi.fn(async () => ({ lat: 24.79, lng: 85.01 })),
+  getRestoCoordinatesFromDb: vi.fn(async () => ({ lat: 24.79, lng: 85.01 })),
+}));
+
+// tenantDb prepends `.eq('restaurant_id', …)` to every tenant-table query. The
+// per-test mock chains below are written without it, so swallow that first eq
+// on the builder returned by select/update/delete.
+const TENANT_TABLES_UNDER_TEST = new Set([
+  'orders',
+  'order_returns',
+  'order_pickup_otps',
+  'rider_memberships',
+  'rider_offer_rejections',
+  'rider_settlements',
+  'payments',
+  'batches',
+]);
+
+function swallowTenantEq<T>(result: T): T {
+  if (result instanceof Promise) {
+    const proxy: unknown = new Proxy(result, {
+      get(target, prop) {
+        if (prop === 'eq') return () => proxy;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return proxy as T;
+  }
+  if (!result || typeof result !== 'object') return result;
+  let swallowed = false;
+  const proxy: unknown = new Proxy(result as object, {
+    get(target, prop) {
+      if (prop === 'eq' && !swallowed) {
+        swallowed = true;
+        return () => proxy;
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return proxy as T;
+}
+
+function tenantAwareFrom(table: string) {
+  const query = mocks.mockFrom(table);
+  if (!TENANT_TABLES_UNDER_TEST.has(table) || !query || typeof query !== 'object') {
+    return query;
+  }
+  return new Proxy(query, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      if (['select', 'update', 'delete'].includes(String(prop))) {
+        return (...args: unknown[]) => swallowTenantEq(value.apply(target, args));
+      }
+      return value.bind(target);
+    },
+  });
+}
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
-    from: mocks.mockFrom,
+    from: tenantAwareFrom,
     rpc: mocks.mockRpc,
   },
 }));
@@ -146,6 +214,9 @@ describe('Order Lifecycle State Machine Tests', () => {
     vi.clearAllMocks();
     refundMocks.executeRefund.mockResolvedValue({ success: true, data: { status: 'refunded' } });
     tenantMocks.requireTenantId.mockResolvedValue(TENANT);
+    tenantMocks.resolveRiderTenantId.mockResolvedValue(TENANT);
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(null);
+    tenantMocks.resolveTenantBySlug.mockResolvedValue(null);
     distanceMocks.fetchRoutePolyline.mockReset();
     distanceMocks.fetchRoutePolyline.mockResolvedValue(null);
 
@@ -154,7 +225,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     mocks.mockVerifyCustomerSession.mockResolvedValue({ success: true, session: { phone: CUSTOMER_PHONE, orderIds: [VALID_ORDER_ID] } });
     mocks.mockVerifyRiderSession.mockResolvedValue({
       success: true,
-      session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999' },
+      session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: TENANT },
     });
 
     // Setup default chain return values
@@ -831,6 +902,9 @@ describe('Order Lifecycle State Machine Tests', () => {
           riderDone = true;
           return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
         }
+        if (table === 'rider_memberships') {
+          return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: 'membership-1' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+        }
         if (table === 'orders') {
           orderCall++;
           if (orderCall === 1) {
@@ -905,6 +979,9 @@ describe('Order Lifecycle State Machine Tests', () => {
           riderDone = true;
           return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
         }
+        if (table === 'rider_memberships') {
+          return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: 'membership-1' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+        }
         const fn = ordersQueue[ordersIdx++];
         return fn ? (fn() as ReturnType<typeof mocks.mockFrom>) : ({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>);
       });
@@ -942,6 +1019,9 @@ describe('Order Lifecycle State Machine Tests', () => {
           riderDone = true;
           return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
         }
+        if (table === 'rider_memberships') {
+          return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: 'membership-1' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+        }
         const fn = ordersQueue[ordersIdx++];
         return fn ? (fn() as ReturnType<typeof mocks.mockFrom>) : ({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>);
       });
@@ -956,6 +1036,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1' }, error: null })
         .mockResolvedValueOnce({ data: { is_online: true, is_active: true }, error: null })
         .mockResolvedValueOnce({ data: { id: 'sibling', order_status: 'preparing' }, error: null });
+      mocks.mockMaybeSingle.mockResolvedValueOnce({ data: { id: 'membership-1' }, error: null });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(false);
@@ -987,6 +1068,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) }) // early rider_id check
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) }) // order details
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) }) // rider phone
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }) }) // no pending returns
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: null, error: null }) }) }) }) }) // active orders check
         .mockReturnValueOnce({ // FCFS update
           update: () => ({
@@ -1121,6 +1203,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
         p_rider_earning: 150,
+        p_restaurant_id: TENANT,
       });
     });
 
@@ -1158,6 +1241,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
         p_rider_earning: 450, // earning preserved perfectly
+        p_restaurant_id: TENANT,
       });
     });
 

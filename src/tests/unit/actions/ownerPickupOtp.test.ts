@@ -14,6 +14,10 @@ vi.mock('@/app/actions/distanceActions', () => ({
 }));
 vi.mock('@/lib/orderRoute', () => ({ ensureOrderRoutePolyline: vi.fn() }));
 vi.mock('@/lib/razorpay', () => ({ getRazorpayClient: vi.fn() }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenantId: vi.fn(async () => '33333333-3333-4333-8333-333333333333'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
 
 const single = vi.fn();
 const select = vi.fn();
@@ -22,7 +26,13 @@ vi.mock('@/lib/supabaseAdmin', () => ({
     from: () => ({
       select: (columns: string) => {
         select(columns);
-        return { eq: () => ({ single }) };
+        // tenantDb consumes the first .eq('restaurant_id', …).
+        interface Chain {
+          eq: () => Chain;
+          single: typeof single;
+        }
+        const chain: Chain = { eq: () => chain, single };
+        return chain;
       },
     }),
     rpc: vi.fn(),

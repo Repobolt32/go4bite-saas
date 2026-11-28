@@ -82,7 +82,10 @@ vi.mock('@/lib/rateLimit', () => ({
 }));
 
 vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => null),
+  resolveTenantBySlug: vi.fn(async () => null),
   requireTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  resolveRiderTenantId: vi.fn(async () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
   TenantResolutionError: class TenantResolutionError extends Error {},
 }));
 
@@ -238,7 +241,7 @@ beforeEach(() => {
   auth.verifyRiderToken.mockReset();
   auth.verifyRiderToken.mockResolvedValue({
     success: true,
-    session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999' },
+    session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
   });
   // HUNT-022: verifyRiderExists now gates on admin-or-rider session. Default to
   // no-admin (production: no admin cookie) so rider-token flows pass the gate.

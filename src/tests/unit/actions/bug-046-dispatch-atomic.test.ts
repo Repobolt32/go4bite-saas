@@ -72,8 +72,8 @@ describe('BUG-046 atomic dispatch', () => {
     const otpUpserts: unknown[] = [];
 
     const ordersQueue: Array<() => unknown> = [
-      () => ({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' }, error: null }) }) }) }),
-      () => ({ select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }),
+      () => ({ select: () => ({ eq: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }),
+      () => ({ select: () => ({ eq: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }) }),
       () => ({
         update: (payload: unknown) => {
           bulkUpdateCalled++;
@@ -83,11 +83,13 @@ describe('BUG-046 atomic dispatch', () => {
           expect(p.awaiting_pickup_otp_at).toBeTruthy();
           expect(p.rider_started_at).toBeTruthy();
           return {
-            in: (col: string, ids: string[]) => {
-              expect(col).toBe('id');
-              bulkInIds = ids;
-              return { eq: () => ({ select: () => Promise.resolve({ data: [mainRow, sibRow], error: null }) }) };
-            },
+            eq: () => ({
+              in: (col: string, ids: string[]) => {
+                expect(col).toBe('id');
+                bulkInIds = ids;
+                return { eq: () => ({ select: () => Promise.resolve({ data: [mainRow, sibRow], error: null }) }) };
+              },
+            }),
           };
         },
       }),
@@ -106,6 +108,9 @@ describe('BUG-046 atomic dispatch', () => {
       if (table === 'riders' && !riderDone) {
         riderDone = true;
         return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { name: 'Rider X', is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+      }
+      if (table === 'rider_memberships') {
+        return { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: 'membership-1' }, error: null }) }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
       }
       const fn = ordersQueue[ordersIdx++];
       if (fn) return fn() as ReturnType<typeof mocks.mockFrom>;
@@ -128,8 +133,8 @@ describe('BUG-046 atomic dispatch', () => {
     expect(otpUpserts.length).toBe(2);
     expect(otpUpserts.map((r) => (r as { order_id: string }).order_id)).toEqual(expect.arrayContaining([ORDER_ID, SIBLING_ID]));
     // Route polyline is ensured once per dispatched order (straight-line fix)
-    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith(ORDER_ID);
-    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith(SIBLING_ID);
+    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith('tenant-a', ORDER_ID);
+    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith('tenant-a', SIBLING_ID);
   });
 
   it('should revert updated rows and return success:false when bulk returns fewer rows than expected', async () => {
@@ -139,18 +144,20 @@ describe('BUG-046 atomic dispatch', () => {
     let revertIds: string[] | null = null;
     let revertPayload: Record<string, unknown> | null = null;
     const ordersQueue: Array<() => unknown> = [
-      () => ({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' }, error: null }) }) }) }),
-      () => ({ select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }),
+      () => ({ select: () => ({ eq: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }),
+      () => ({ select: () => ({ eq: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }) }),
       () => ({
         update: () => ({
-          in: (col: string, ids: string[]) => {
-            bulkIds = ids;
-            return {
-              eq: () => ({
-                select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
-              }),
-            };
-          },
+          eq: () => ({
+            in: (col: string, ids: string[]) => {
+              bulkIds = ids;
+              return {
+                eq: () => ({
+                  select: () => Promise.resolve({ data: [{ id: ORDER_ID }], error: null }),
+                }),
+              };
+            },
+          }),
         }),
       }),
       () => ({
@@ -160,10 +167,12 @@ describe('BUG-046 atomic dispatch', () => {
           // R-7: revert now also clears awaiting_pickup_otp_at and targets awaiting_pickup_otp rows
           expect(revertPayload.awaiting_pickup_otp_at).toBeNull();
           return {
-            in: (col: string, ids: string[]) => {
-              revertIds = ids;
-              return { eq: () => Promise.resolve({ data: null, error: null }) };
-            },
+            eq: () => ({
+              in: (col: string, ids: string[]) => {
+                revertIds = ids;
+                return { eq: () => Promise.resolve({ data: null, error: null }) };
+              },
+            }),
           };
         },
       }),
@@ -177,6 +186,9 @@ describe('BUG-046 atomic dispatch', () => {
       if (table === 'riders' && !riderDone) {
         riderDone = true;
         return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { name: 'Rider X', is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+      }
+      if (table === 'rider_memberships') {
+        return { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: 'membership-1' }, error: null }) }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
       }
       const fn = ordersQueue[ordersIdx++];
       return fn ? (fn() as ReturnType<typeof mocks.mockFrom>) : ({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>);
@@ -196,13 +208,15 @@ describe('BUG-046 atomic dispatch', () => {
     // so no revert is attempted (nothing to roll back).
     let revertCalled = false;
     const ordersQueue: Array<() => unknown> = [
-      () => ({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' }, error: null }) }) }) }),
-      () => ({ select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }),
+      () => ({ select: () => ({ eq: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: 'batch-1', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }),
+      () => ({ select: () => ({ eq: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'tenant-a' }, error: null }) }) }) }) }) }),
       () => ({
         update: () => ({
-          in: () => ({
-            eq: () => ({
-              select: () => Promise.resolve({ data: [], error: null }),
+          eq: () => ({
+            in: () => ({
+              eq: () => ({
+                select: () => Promise.resolve({ data: [], error: null }),
+              }),
             }),
           }),
         }),
@@ -217,6 +231,9 @@ describe('BUG-046 atomic dispatch', () => {
       if (table === 'riders' && !riderDone) {
         riderDone = true;
         return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { name: 'Rider X', is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+      }
+      if (table === 'rider_memberships') {
+        return { select: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { id: 'membership-1' }, error: null }) }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
       }
       const fn = ordersQueue[ordersIdx++];
       if (fn) return fn() as ReturnType<typeof mocks.mockFrom>;
@@ -251,16 +268,18 @@ describe('BUG-046 atomic dispatch', () => {
       if (table === 'orders') {
         call++;
         if (call === 1) {
-          return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: null, restaurant_id: 'tenant-a' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+          return { select: () => ({ eq: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: null, restaurant_id: 'tenant-a' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
         }
         return {
           update: (payload: unknown) => {
             bulkPayload = payload as Record<string, unknown>;
             return {
-              in: (col: string, ids: string[]) => {
-                bulkIds = ids;
-                return { eq: () => ({ select: () => Promise.resolve({ data: [updated], error: null }) }) };
-              },
+              eq: () => ({
+                in: (col: string, ids: string[]) => {
+                  bulkIds = ids;
+                  return { eq: () => ({ select: () => Promise.resolve({ data: [updated], error: null }) }) };
+                },
+              }),
             };
           },
         } as unknown as ReturnType<typeof mocks.mockFrom>;
@@ -276,6 +295,6 @@ describe('BUG-046 atomic dispatch', () => {
     expect(result.data?.id).toBe(ORDER_ID);
     expect(otpUpserts.length).toBe(1);
     expect((otpUpserts[0] as { order_id: string }).order_id).toBe(ORDER_ID);
-    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith(ORDER_ID);
+    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith('tenant-a', ORDER_ID);
   });
 });

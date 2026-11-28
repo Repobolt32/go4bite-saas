@@ -16,6 +16,13 @@ vi.mock('@/lib/validation', () => ({
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  getTenantSlugFromHeaders: vi.fn(async () => null),
+  resolveTenantBySlug: vi.fn(async () => null),
+  resolveRiderTenantId: vi.fn(async () => '33333333-3333-4333-8333-333333333333'),
+  requireTenantId: vi.fn(async () => '33333333-3333-4333-8333-333333333333'),
+}));
+
 vi.mock('@/app/actions/distanceActions', () => ({
   getGoogleMapsRouteData: vi.fn(),
 }));
@@ -96,7 +103,7 @@ describe('BUG #2 VERIFICATION: Rider session token is returned and verified', ()
       name: 'Test Rider',
       phone: '9999999999',
       restaurantId: null,
-    }, 0);
+    }, 0, null);
     expect(result.token).toBe('signed_token_123');
   });
 
