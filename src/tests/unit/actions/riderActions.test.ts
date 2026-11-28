@@ -303,6 +303,7 @@ describe('riderActions', () => {
         id: VALID_RIDER_ID,
         name: 'Test Rider',
         phone: '9999999999',
+        restaurantId: null,
       }, 0);
     });
 
@@ -374,7 +375,7 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(true);
       expect(authMocks.signRiderSession).toHaveBeenCalledWith(
-        { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999' },
+        { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: null },
         42
       );
     });

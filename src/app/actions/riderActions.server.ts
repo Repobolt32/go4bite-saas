@@ -139,6 +139,7 @@ export async function loginRider(phone: string, password: string) {
       id: rider.id,
       name: rider.name || '',
       phone: rider.phone || '',
+      restaurantId: null,
     }, rider.token_version ?? 0);
 
     // BUG-011 (c): the JWT lives ONLY in an httpOnly cookie — never

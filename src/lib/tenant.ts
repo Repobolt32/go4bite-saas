@@ -91,6 +91,21 @@ export async function assertTenantMatchesSession(
   }
 }
 
+/**
+ * Rider tenant authority: the proxy path when present, otherwise the verified
+ * JWT membership. An identity-only token (null) is rejected for tenant actions.
+ */
+export async function resolveRiderTenantId(sessionTenantId: string | null): Promise<string> {
+  const headerSlug = await getTenantSlugFromHeaders();
+  if (!headerSlug) {
+    if (!sessionTenantId) throw new TenantResolutionError('No active restaurant membership');
+    return sessionTenantId;
+  }
+  const tenant = await requireTenant();
+  await assertTenantMatchesSession(tenant.id, sessionTenantId);
+  return tenant.id;
+}
+
 // TODO(P6): apex dev/E2E bridge; remove after the slug cutover.
 export async function resolveBridgeTenant(): Promise<Tenant | null> {
   const legacyId = process.env.NEXT_PUBLIC_RESTO_ID;

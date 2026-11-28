@@ -44,3 +44,22 @@ export function getRoleSecret(role: SessionRole): Uint8Array {
     hkdfSync('sha256', getJwtSecret(), encoder.encode('go4bite-jwt-v2'), encoder.encode(`go4bite:${role}`), 32)
   );
 }
+
+/**
+ * HMAC key for rider join codes. Never reuse the rider JWT secret directly, so
+ * a leaked code hash cannot be turned into a signing key (or vice versa).
+ */
+export function getRiderJoinCodeSecret(): Uint8Array {
+  const override = process.env.RIDER_JOIN_CODE_SECRET;
+  if (override) return new TextEncoder().encode(override);
+  const encoder = new TextEncoder();
+  return new Uint8Array(
+    hkdfSync(
+      'sha256',
+      getJwtSecret(),
+      encoder.encode('go4bite-rider-join-code-v1'),
+      encoder.encode('rider-join-code'),
+      32
+    )
+  );
+}

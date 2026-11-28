@@ -95,6 +95,7 @@ describe('BUG #2 VERIFICATION: Rider session token is returned and verified', ()
       id: VALID_RIDER_ID,
       name: 'Test Rider',
       phone: '9999999999',
+      restaurantId: null,
     }, 0);
     expect(result.token).toBe('signed_token_123');
   });

@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers';
 import { jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { JWT_ISSUER, ROLE_AUDIENCE, getJwtSecret, getRoleSecret, type SessionRole } from '@/lib/jwtSecrets';
 
 /**
@@ -67,6 +68,7 @@ export interface RiderSession {
   id: string;
   name: string;
   phone: string;
+  restaurantId: string | null;
 }
 
 export async function verifyAdminSession(): Promise<{ success: boolean; error?: string; session?: AdminSession }> {
@@ -98,7 +100,13 @@ export async function getAdminSession(): Promise<AdminSession | null> {
   return result.success ? result.session! : null;
 }
 
-export async function verifyRiderSession(): Promise<{ success: boolean; error?: string; session?: RiderSession }> {
+export async function verifyRiderSession(): Promise<{
+  success: boolean;
+  error?: string;
+  session?: RiderSession;
+  tokenVersion?: number;
+  membershipTokenVersion?: number | null;
+}> {
   const cookieStore = await cookies();
   const session = cookieStore.get('rider_session')?.value;
 
@@ -106,12 +114,23 @@ export async function verifyRiderSession(): Promise<{ success: boolean; error?: 
     return { success: false, error: 'Unauthorized' };
   }
 
-  // HUNT-H05: delegate to verifyRiderToken to check token_version and is_active in DB
+  // HUNT-H05: delegate to verifyRiderToken to check token_version + is_active in DB
   return verifyRiderToken(session);
 }
 
-/** Verify a rider JWT token directly (no cookie read). Use this for token-based auth. */
-export async function verifyRiderToken(token: string): Promise<{ success: boolean; error?: string; session?: RiderSession }> {
+/**
+ * Verify a rider JWT token directly (no cookie read). Use this for token-based auth.
+ * Rider claims: sub, restaurant_id, tv (global rider epoch), mtv (membership epoch).
+ * Identity-only tokens (no restaurant_id/mtv) verify, but every tenant action must
+ * reject `session.restaurantId === null`.
+ */
+export async function verifyRiderToken(token: string): Promise<{
+  success: boolean;
+  error?: string;
+  session?: RiderSession;
+  tokenVersion?: number;
+  membershipTokenVersion?: number | null;
+}> {
   if (!token) {
     return { success: false, error: 'Unauthorized' };
   }
@@ -123,36 +142,90 @@ export async function verifyRiderToken(token: string): Promise<{ success: boolea
       return { success: false, error: 'Unauthorized' };
     }
 
+    // Legacy tokens carried `id`/`token_version` and no `sub`/`tv`; they fail here
+    // so every rider re-logs in once after deploy.
+    if (typeof payload.sub !== 'string' || !payload.sub) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     // BUG-011: session revocation — every verify checks the rider's token_version
     // epoch and is_active, so password reset / deactivation / logout invalidate
     // outstanding JWTs immediately (no 7-day residual validity).
     const { data: rider, error } = await supabaseAdmin
       .from('riders')
       .select('token_version, is_active')
-      .eq('id', payload.id as string)
+      .eq('id', payload.sub)
       .single();
 
     if (error || !rider) return { success: false, error: 'Unauthorized' };
     if (rider.is_active === false) return { success: false, error: 'Unauthorized' };
-    if ((rider.token_version ?? 0) !== ((payload.token_version as number | undefined) ?? 0)) {
+
+    const tokenVersion = rider.token_version ?? 0;
+    if (typeof payload.tv !== 'number' || payload.tv !== tokenVersion) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
+    const restaurantId = payload.restaurant_id;
+    const membershipClaim = payload.mtv;
+
+    let verifiedRestaurantId: string | null = null;
+    let verifiedMembershipTokenVersion: number | null = null;
+
+    if (typeof restaurantId === 'string') {
+      // rider_memberships is a tenant table: the lookup must be scoped through tenantDb.
+      if (typeof membershipClaim !== 'number') {
+        return { success: false, error: 'Unauthorized' };
+      }
+
+      const { data: membership, error: membershipError } = await tenantDb(restaurantId)
+        .select('rider_memberships', 'id, status, token_version')
+        .eq('rider_id', payload.sub)
+        .maybeSingle();
+
+      if (membershipError || !membership) return { success: false, error: 'Unauthorized' };
+      if (membership.status !== 'active') return { success: false, error: 'Unauthorized' };
+      if (membership.token_version !== membershipClaim) {
+        return { success: false, error: 'Unauthorized' };
+      }
+
+      verifiedRestaurantId = restaurantId;
+      verifiedMembershipTokenVersion = membership.token_version;
+    } else if (restaurantId == null) {
+      if (membershipClaim != null) return { success: false, error: 'Unauthorized' };
+    } else {
       return { success: false, error: 'Unauthorized' };
     }
 
     return {
       success: true,
       session: {
-        id: payload.id as string,
-        name: payload.name as string,
-        phone: payload.phone as string,
+        id: payload.sub,
+        name: typeof payload.name === 'string' ? payload.name : '',
+        phone: typeof payload.phone === 'string' ? payload.phone : '',
+        restaurantId: verifiedRestaurantId,
       },
+      tokenVersion,
+      membershipTokenVersion: verifiedMembershipTokenVersion,
     };
   } catch {
     return { success: false, error: 'Unauthorized' };
   }
 }
 
-export async function signRiderSession(payload: RiderSession, tokenVersion = 0): Promise<string> {
-  const token = await new SignJWT({ ...payload, role: 'rider', token_version: tokenVersion })
+export async function signRiderSession(
+  session: RiderSession,
+  riderTokenVersion = 0,
+  membershipTokenVersion: number | null = null
+): Promise<string> {
+  const token = await new SignJWT({
+    role: 'rider',
+    sub: session.id,
+    name: session.name,
+    phone: session.phone,
+    restaurant_id: session.restaurantId,
+    tv: riderTokenVersion,
+    mtv: membershipTokenVersion,
+  })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(JWT_ISSUER)
     .setAudience(ROLE_AUDIENCE.rider)
@@ -164,20 +237,18 @@ export async function signRiderSession(payload: RiderSession, tokenVersion = 0):
 
 /**
  * Re-sign a valid rider token for another 7 days.
- * Returns null if the current token is invalid/expired (force re-login).
+ * Returns null if the current token is invalid/expired or its rider/membership
+ * epoch was revoked (force re-login) — a revoked token cannot be refreshed.
  */
 export async function refreshRiderToken(token: string): Promise<string | null> {
   if (!token) return null;
   try {
-    const payload = await verifyRoleToken(token, 'rider');
-    if (!payload) return null;
+    const verified = await verifyRiderToken(token);
+    if (!verified.success || !verified.session) return null;
     return signRiderSession(
-      {
-        id: payload.id as string,
-        name: payload.name as string,
-        phone: payload.phone as string,
-      },
-      (payload.token_version as number | undefined) ?? 0
+      verified.session,
+      verified.tokenVersion ?? 0,
+      verified.membershipTokenVersion ?? null
     );
   } catch {
     return null;
