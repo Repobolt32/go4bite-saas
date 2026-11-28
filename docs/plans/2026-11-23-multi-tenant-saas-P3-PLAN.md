@@ -827,19 +827,21 @@ Expected: gate fails with the injected line, then passes again after revert.
 - Modify: every unit suite that mocks `@/lib/supabaseAdmin` or `@/lib/auth` for a converted rider action
 - Modify: `src/tests/unit/lib/tenantDb.test.ts`
 
-- [ ] **Step 1: Update rider session mocks**
+> **Task 14 close-out (2026-11-28):** committed `f56720a` (test-only, 14 files). Full suite with `LD_LIBRARY_PATH=/tmp/opencode/pg-libs`: **326/326 files, 2874/2874 tests passed, 708.81s**, no skips added, no production file changed. Five extra red suites (owner-* actions) had drifted from the earlier owner-action conversions and were fixed in the same commit; no genuine source bugs found.
+
+- [x] **Step 1: Update rider session mocks**
 
 Every mocked `verifyRiderToken` session gains `restaurantId: 'tenant-a'` (or the fixture tenant). Identity-only tests use `restaurantId: null` and assert tenant actions reject.
 
-- [ ] **Step 2: Update tenantDb chains**
+- [x] **Step 2: Update tenantDb chains**
 
 Add the leading `.eq('restaurant_id', …)` to fake select/update/delete chains. `upsert` receives an array and injects `restaurant_id`. RPC assertions include the injected `p_restaurant_id`.
 
-- [ ] **Step 3: Replace `Date.now()` epoch expectations**
+- [x] **Step 3: Replace `Date.now()` epoch expectations**
 
 Assert `bump_rider_token_version` / `bump_rider_membership_version` calls instead of numeric `token_version` values. `rg "token_version: Date.now" src` must return nothing.
 
-- [ ] **Step 4: Full unit suite**
+- [x] **Step 4: Full unit suite**
 
 ```bash
 npm run test
