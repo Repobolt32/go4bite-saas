@@ -857,11 +857,13 @@ Expected: whole suite green, no unhandled errors, no new suite-level skips. Reco
 - Create: `src/tests/integration/tenancy/rider-isolation.test.ts`
 - Modify: `src/tests/integration/tenancy/tenant-helpers.ts`
 
-- [ ] **Step 1: Add rider fixtures**
+> **Task 15 close-out (2026-11-28):** committed `7235e30` (`rider-isolation.test.ts` 987 lines + `tenant-helpers.ts` fixtures). **15/15 live tests pass**, re-run clean (idempotent, `afterAll` deletes the tenants and asserts zero rows). All 12 matrix items are covered, including live push selection (mocked `web-push` transport, real membership/subscription queries): A-order → only A1, B-order → only B1, disconnected A2 excluded. Negative evidence recorded per case (B orders deep-equal, membership rows byte-identical, code rows unchanged, zero B location rows, A+B batch rejected with no batch row, settlement totals 40/60 in separate rows, pre-disconnect JWT stops verifying). No production bugs found.
+
+- [x] **Step 1: Add rider fixtures**
 
 `tenant-helpers.ts`: `seedRider(admin, label)` creates a global rider; `seedMembership(admin, tenantId, riderId, status='active')` inserts/upserts; `seedJoinCode(admin, tenantId, hash, expiresAt)`; `cleanupRiderFixtures(admin, tenantId, riderId)` deletes memberships/join codes/locations/settlements/offer rejections before the rider. Keep the TAG-prefix pattern.
 
-- [ ] **Step 2: Implement the matrix**
+- [x] **Step 2: Implement the matrix**
 
 `rider-isolation.test.ts` must cover (numbers map to the VC they prove — VC-1..VC-9):
 
@@ -880,7 +882,7 @@ Expected: whole suite green, no unhandled errors, no new suite-level skips. Reco
 
 Use explicit 20 s timeouts for live round-trips. No `test.skip` without an `isDBConfigured` guard.
 
-- [ ] **Step 3: Run the suite**
+- [x] **Step 3: Run the suite**
 
 ```bash
 npx vitest run --config vitest.integration.config.ts src/tests/integration/tenancy/rider-isolation.test.ts
