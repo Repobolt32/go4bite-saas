@@ -48,6 +48,15 @@ describe.skipIf(!isDBConfigured)('HUNT-007 offline batch backstop (live)', () =>
     expect(riderError).toBeNull();
     riderId = (rider as { id: string }).id;
 
+    // join_batch requires an active membership in the tenant (P3); the offline
+    // backstop is the orders trigger, which runs after this gate.
+    const { error: membershipError } = await admin.from('rider_memberships').insert({
+      restaurant_id: tenantId,
+      rider_id: riderId,
+      status: 'active',
+    });
+    expect(membershipError).toBeNull();
+
     async function makeOrder(suffix: string, lat: number, lng: number, rider: string | null) {
       const { data, error } = await admin
         .from('orders')

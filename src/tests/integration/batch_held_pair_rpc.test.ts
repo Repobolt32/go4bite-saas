@@ -63,6 +63,14 @@ describe.skipIf(!isDBConfigured)('Batch RPC guards: join_batch_held_pair', () =>
       .single();
     if (error || !data) throw new Error(`rider setup failed: ${error?.message}`);
     riderIds.push(data.id);
+
+    // join_batch_held_pair requires an active membership in the tenant (P3).
+    const { error: membershipError } = await admin.from('rider_memberships').insert({
+      restaurant_id: tenantId,
+      rider_id: data.id,
+      status: 'active',
+    });
+    if (membershipError) throw new Error(`rider membership setup failed: ${membershipError.message}`);
     return data.id;
   }
 

@@ -118,8 +118,8 @@ describe('COD Integration: Owner Lifecycle', () => {
     });
     if (membershipError) throw new Error(`Failed to create rider membership: ${membershipError.message}`);
 
-    authMocks.verifyRiderSession.mockResolvedValue({ success: true, session: { id: testRiderId } });
-    authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: testRiderId, phone: `${TEST_PREFIX}_PHONE`, name: `${TEST_PREFIX}_Rider` } });
+    authMocks.verifyRiderSession.mockResolvedValue({ success: true, session: { id: testRiderId, restaurantId: tenantRef.id } });
+    authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: testRiderId, phone: `${TEST_PREFIX}_PHONE`, name: `${TEST_PREFIX}_Rider`, restaurantId: tenantRef.id } });
   });
 
   afterAll(async () => {

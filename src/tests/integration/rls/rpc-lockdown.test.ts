@@ -134,6 +134,7 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
   describe('revoked batch RPCs stay revoked', () => {
     it('should deny anon join_batch calls', async () => {
       const { error } = await anon.rpc('join_batch', {
+        p_restaurant_id: tenantId,
         p_batch_id: randomUUID(),
         p_order_a_id: randomUUID(),
         p_order_b_id: randomUUID(),
@@ -155,6 +156,7 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
 
     it('should deny anon join_batch_held_pair calls', async () => {
       const { error } = await anon.rpc('join_batch_held_pair', {
+        p_restaurant_id: tenantId,
         p_batch_id: randomUUID(),
         p_order_a_id: randomUUID(),
         p_order_b_id: randomUUID(),
@@ -204,6 +206,7 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
         .eq('id', riderId)
         .single();
       const { error } = await anon.rpc('deliver_order', {
+        p_restaurant_id: tenantId,
         p_order_id: orderId,
         p_rider_id: riderId,
         p_rider_earning: 999,

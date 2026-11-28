@@ -49,6 +49,14 @@ describe.skipIf(!isDBConfigured)('VC-5.2 delivery-proof invariant (DB)', () => {
       .single();
     if (error || !rider) throw new Error(`seed rider: ${error?.message}`);
     riderId = rider.id as string;
+
+    // Representative fixture: a delivery rider holds an active membership.
+    const { error: membershipError } = await admin.from('rider_memberships').insert({
+      restaurant_id: tenantId,
+      rider_id: riderId,
+      status: 'active',
+    });
+    if (membershipError) throw new Error(`seed membership: ${membershipError.message}`);
   });
 
   afterAll(async () => {

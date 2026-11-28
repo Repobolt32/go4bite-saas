@@ -426,7 +426,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
     it('issues → rider reads → owner verifies → status/proof set WITHOUT rider_started_at → single use + lockout guarded', async () => {
       const riderId = await seedTestRider();
       const orderId = await seedCodOrder({ rider_id: riderId, awaitingPickup: true });
-      authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: riderId } });
+      authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: riderId, restaurantId: tenantRef.id } });
 
       const issued = await issuePickupOtpForOrder(tenantRef.id, orderId);
       expect(issued.success).toBe(true);
