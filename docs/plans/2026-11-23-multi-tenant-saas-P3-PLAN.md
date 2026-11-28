@@ -10,7 +10,7 @@
 
 **Source spec:** `docs/plans/2026-10-30-multi-tenant-saas-REPORT.md` — §9 Build order **P3 Riders** row, §B1 **Riders (M5)** row, §B2 **M5** row, §C1 rider tenant source, §C4 `TENANT_TABLES`, §D1–D5 identity/auth/join-code design, §E2 rows #5, #6, #7, #17. Read §9, §B1 M5, §B2 M5 and §D1–D5 first; this plan implements **P3 only**.
 
-**Status (2026-11-23):** not started. HEAD at authoring is `efb2cdb` (`test(mt): close VC-9 — fix integration causes, gate live-license suites`). P2 is accepted for every runnable suite: full `test:integration` exits 0 with 31/31 files, 97 passed / 0 failed / 37 explicitly skipped; tier-3 unit is 2818/2818 with `LD_LIBRARY_PATH=/tmp/opencode/pg-libs`. The P2 plan's "do not start M5/P3" blocker is therefore cleared for P3 work only.
+**Status (2026-11-28):** implemented and accepted. Commits `9331ed1..ae6e7b5` (+ docs commits). P3 tier-3 green: lint 0 errors (9 pre-existing warnings), typecheck exit 0, `verify:static` PASS (R1/R2/R3/R9 + HUNT), unit **2874/2874 in 326/326 files**, build exit 0. Full integration run exits 0 with **26/26 runnable files, 112 passed / 0 failed / 37 skipped** (unchanged external skips: 35 live-license env, 1 by-design RPC probe, 1 machine-gated Vertex). A-vs-B `tenancy/rider-isolation` 15/15. History: HEAD at authoring was `efb2cdb`; P2 accepted 97 passed / 0 failed / 37 skipped with tier-3 unit 2818/2818.
 
 ## Goal session contract
 
@@ -897,15 +897,17 @@ Expected: all implemented cases PASS. If `isDBConfigured` is false, the file ski
 **Files:**
 - Modify: `src/tests/integration/**` except `tenancy/**`
 
-- [ ] **Step 1: Add membership fixtures to rider-touching suites**
+> **Task 16 close-out (2026-11-28):** committed `ae6e7b5` (6 integration files). Baseline 8 failed / 104 passed / 37 skipped → final **26/26 runnable files green, 112 passed / 0 failed / 37 skipped, exit 0** (70.77s, independently re-run). All failures were P3 fixture drift: active memberships for `batch_held_pair_rpc`/`join-offline-guard`/`delivery-proof-invariant`, `restaurantId` on mocked rider sessions in `cod/owner-lifecycle`/`trial-polish-behavior`, and real-arity args for the anon denial probes in `rls/rpc-lockdown` (revocation assertions kept strict). No route stubs were needed. Residual skips are unchanged from P2: 35 live-license env tests, 1 by-design RPC probe, 1 machine-gated Vertex test.
+
+- [x] **Step 1: Add membership fixtures to rider-touching suites**
 
 At minimum: `settlement-atomic.test.ts`, `rider-auth-integration.test.ts`, `cod/owner-lifecycle.test.ts`, `trial-polish-behavior.test.ts`, `lifecycle/full-lifecycle.test.ts`, `tracking-pipeline-rpc.test.ts`, `batch_held_pair_rpc.test.ts`, `join-offline-guard.test.ts`, `delivery-proof-invariant.test.ts`. Every rider used by a tenant-scoped action needs an active membership in that tenant and a token minted with `restaurant_id`/`mtv`.
 
-- [ ] **Step 2: Update RPC arguments**
+- [x] **Step 2: Update RPC arguments**
 
 Add `p_restaurant_id` to `deliver_order`, `record_rider_location`, `settle_rider_week`, `join_batch`, `join_batch_held_pair` calls. Add `restaurant_id` to `rider_settlements`/`rider_locations` fixtures.
 
-- [ ] **Step 3: Run the sweep**
+- [x] **Step 3: Run the sweep**
 
 ```bash
 npx vitest run --config vitest.integration.config.ts
@@ -920,7 +922,9 @@ Expected: tenant-related failures gone. Acceptable residuals, reported verbatim:
 **Files:**
 - Modify: `GOAL.md`, `AGENTS.md`
 
-- [ ] **Step 1: Tier 3**
+> **Task 17 close-out (2026-11-28):** Tier-3 ran on the final code tree and exited 0: lint **0 errors / 9 pre-existing warnings**, typecheck exit 0, `verify:static` PASS (R1/R2/R3/R9 + HUNT), unit **2874/2874 in 326/326 files** with `LD_LIBRARY_PATH=/tmp/opencode/pg-libs`, build exit 0. Full integration re-ran independently at **26/26 runnable files, 112 passed / 0 failed / 37 skipped**, exit 0. `GOAL.md` and `AGENTS.md` now carry the M5 migration/schema/JWT/action/VC evidence, commit range, one-time re-login note, apex join-path limitation, and the P4+ scope. Commits were split more granularly than the suggested four (schema `9331ed1`, types `e528ae2`, gatekeeper `bb1d22a`, JWT `4c0300a`, feature commits `27c06db`-`207d6d6`, UI `2ddeb2b`+`4f7e757`, gate `01da8a9`, tests `f56720a`/`7235e30`/`ae6e7b5`, docs `dd085e7`/`490b1b1`/`4254a2f`/final docs commit); the final tree passed tier-3 and the full integration run, so no red tree was committed, and Tasks 11–17 were each re-verified in this session. Final self-check: tree clean except the pre-existing untracked `docs/plans/.opencode/`; `token_version: Date.now` absent; the only raw rider-table `supabaseAdmin` calls are in integration test fixtures, not converted production files.
+
+- [x] **Step 1: Tier 3**
 
 ```bash
 npm run lint && npm run typecheck && npm run verify:static && npm run test && npm run build
@@ -928,7 +932,7 @@ npm run lint && npm run typecheck && npm run verify:static && npm run test && np
 
 Expected: all five green. A green targeted subset is **not** tier 3. Record the unit head count and any pre-existing warnings.
 
-- [ ] **Step 2: Integration gate**
+- [x] **Step 2: Integration gate**
 
 ```bash
 npx vitest run --config vitest.integration.config.ts
@@ -936,11 +940,11 @@ npx vitest run --config vitest.integration.config.ts
 
 Expected: exit 0 with the residual skips from Task 16 recorded verbatim. If the DB env is absent, state that explicitly; do not claim a green run.
 
-- [ ] **Step 3: Update `GOAL.md` and `AGENTS.md` "Current State"**
+- [x] **Step 3: Update `GOAL.md` and `AGENTS.md` "Current State"**
 
 Record: M5 migration names, membership/join-code schema, rider JWT claim change, converted action list, A-vs-B counts, tier-3 result, integration result, commit hashes, and the remaining P4/P4.5/P5/P6 scope. Update the "verified" date to 2026-11-23 (or the actual completion date). Note the one-time rider re-login caused by the new claims.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 One commit for the migrations + gatekeeper/types, one for auth/join-code/actions, one for tests, one for docs. Do not commit a red tree. Suggested messages:
 
@@ -951,7 +955,7 @@ test(mt): rider/settlement A-vs-B isolation and fixture sweep
 docs(mt): P3 evidence and current state
 ```
 
-- [ ] **Step 5: Final self-check**
+- [x] **Step 5: Final self-check**
 
 ```bash
 git status --short
