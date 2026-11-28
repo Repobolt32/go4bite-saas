@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { decodePolyline, remainingEtaMinutes } from '@/lib/polyline';
 import { ASSUMED_TWO_WHEELER_KMPH, ROAD_FACTOR_KM, haversineKm } from '@/lib/batch';
@@ -34,11 +35,13 @@ interface ActiveTripRow {
  * the `record_rider_location` RPC. Do not write those tables directly.
  */
 export async function recordRiderLocation(
+  tenantId: string,
   riderId: string,
   lat: number,
   lng: number,
 ): Promise<RiderLocationWriteResult> {
   try {
+    const db = tenantDb(tenantId);
     const { data: rider, error: riderError } = await supabaseAdmin
       .from('riders')
       .select('current_location, location_updated_at')
@@ -76,9 +79,8 @@ export async function recordRiderLocation(
       }
     }
 
-    const { data: activeOrders, error: readError } = await supabaseAdmin
-      .from('orders')
-      .select('id, route_polyline, duration_seconds, distance_km, lat, lng')
+    const { data: activeOrders, error: readError } = await db
+      .select('orders', 'id, route_polyline, duration_seconds, distance_km, lat, lng')
       .eq('rider_id', riderId)
       .eq('order_status', 'out_for_delivery');
 
@@ -113,7 +115,7 @@ export async function recordRiderLocation(
       return [];
     });
 
-    const { error: rpcError } = await supabaseAdmin.rpc('record_rider_location', {
+    const { error: rpcError } = await db.rpc('record_rider_location', {
       p_rider_id: riderId,
       p_lat: lat,
       p_lng: lng,

@@ -4,6 +4,8 @@ import { verifyRiderToken } from '@/lib/auth';
 import { verifyRiderExists } from '@/app/actions/riderActions';
 import { isValidUUID, isValidLatLng } from '@/lib/validation';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
+import { resolveTenantBySlug } from '@/lib/tenant';
+import { TENANT_HEADER } from '@/lib/tenantSlug';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,12 +43,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
   }
   const riderId = session.session.id;
+  const tenantId = session.session.restaurantId;
+
+  if (!tenantId) {
+    return NextResponse.json(
+      { success: false, error: 'Rider is not connected to a restaurant' },
+      { status: 403 },
+    );
+  }
 
   if (!isValidUUID(riderId)) {
     return NextResponse.json({ success: false, error: 'Invalid rider ID' }, { status: 400 });
   }
 
-  const limitResult = rateLimit(`rider_location_${riderId}`, 12);
+  // The slug rewrite stamps the header; the claim is authoritative, so a forged
+  // or stale header must never redirect the write to another tenant.
+  const headerSlug = req.headers.get(TENANT_HEADER);
+  if (headerSlug) {
+    const headerTenant = await resolveTenantBySlug(headerSlug);
+    if (!headerTenant || headerTenant.id !== tenantId) {
+      return NextResponse.json({ success: false, error: 'Tenant mismatch' }, { status: 403 });
+    }
+  }
+
+  const limitResult = rateLimit(`rider_location:t:${tenantId}:${riderId}`, 12);
   if (!limitResult.allowed) {
     return NextResponse.json(
       { success: false, error: 'Location updates are throttled. Max 12 updates per minute.' },
@@ -63,7 +83,7 @@ export async function POST(req: NextRequest) {
   const latNum = lat as number;
   const lngNum = lng as number;
 
-  const writeResult = await recordRiderLocation(riderId, latNum, lngNum);
+  const writeResult = await recordRiderLocation(tenantId, riderId, latNum, lngNum);
   if (!writeResult.success) {
     return NextResponse.json(
       { success: false, error: writeResult.error || 'Location write failed' },

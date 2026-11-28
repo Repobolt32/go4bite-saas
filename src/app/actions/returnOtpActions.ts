@@ -1,10 +1,11 @@
 'use server';
 
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession, verifyRiderToken } from '@/lib/auth';
 import { isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { rateLimit } from '@/lib/rateLimit';
+import { requireTenantId, resolveRiderTenantId } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import {
   decryptPickupOtp,
   pickupOtpMatches, isOtpExpired, isLockedOut,
@@ -26,9 +27,9 @@ export async function getOrderReturnOtp(orderId: string): Promise<ActionResult<{
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_return_otps')
-      .select('otp_code, otp_code_enc, attempts, expires_at, locked_until')
+    const tenantId = await requireTenantId();
+    const { data, error } = await tenantDb(tenantId)
+      .select('order_return_otps', 'otp_code, otp_code_enc, attempts, expires_at, locked_until')
       .eq('order_id', orderId)
       .single();
     if (error && error.code !== 'PGRST116') return { success: false, error: error.message };
@@ -60,6 +61,13 @@ export async function verifyReturnHandbackOtp(
   const session = await verifyRiderToken(sessionToken);
   if (!session.success || !session.session?.id) return { success: false, error: session.error };
 
+  let tenantId: string;
+  try {
+    tenantId = await resolveRiderTenantId(session.session.restaurantId);
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Unauthorized' };
+  }
+
   const orderLimit = rateLimit(`return_otp_order_${orderId}`, 10);
   const riderLimit = rateLimit(`return_otp_rider_${session.session.id}`, 10);
   if (!orderLimit.allowed || !riderLimit.allowed) {
@@ -67,19 +75,19 @@ export async function verifyReturnHandbackOtp(
   }
 
   try {
+    const db = tenantDb(tenantId);
+
     // The rider must own this return.
-    const { data: ret } = await supabaseAdmin
-      .from('order_returns')
-      .select('id, rider_id, status, handed_back_at')
+    const { data: ret } = await db
+      .select('order_returns', 'id, rider_id, status, handed_back_at')
       .eq('order_id', orderId)
       .single();
     if (!ret || ret.rider_id !== session.session.id) return { success: false, error: 'Not your return' };
     if (ret.status !== 'pending') return { success: true };
     if (ret.handed_back_at) return { success: true };
 
-    const { data: row, error } = await supabaseAdmin
-      .from('order_return_otps')
-      .select('otp_code, otp_code_enc, attempts, expires_at, locked_until')
+    const { data: row, error } = await db
+      .select('order_return_otps', 'otp_code, otp_code_enc, attempts, expires_at, locked_until')
       .eq('order_id', orderId)
       .single();
     if (error || !row) return { success: false, error: 'No handback code issued — ask the restaurant' };
@@ -94,16 +102,14 @@ export async function verifyReturnHandbackOtp(
     if (!pickupOtpMatches(code.trim(), otpRow.otp_code, orderId)) {
       const attempts = (otpRow.attempts ?? 0) + 1;
       const lockout = attempts >= 3 ? new Date(Date.now() + 5 * 60_000).toISOString() : null;
-      await supabaseAdmin
-        .from('order_return_otps')
-        .update({ attempts, locked_until: lockout, updated_at: new Date().toISOString() })
+      await db
+        .update('order_return_otps', { attempts, locked_until: lockout, updated_at: new Date().toISOString() })
         .eq('order_id', orderId);
       return { success: false, error: 'Wrong code — check with the restaurant' };
     }
 
-    const { error: stampError } = await supabaseAdmin
-      .from('order_returns')
-      .update({ handed_back_at: new Date().toISOString() })
+    const { error: stampError } = await db
+      .update('order_returns', { handed_back_at: new Date().toISOString() })
       .eq('order_id', orderId)
       .eq('status', 'pending')
       .is('handed_back_at', null);

@@ -242,7 +242,9 @@ export async function dispatchOrder(orderId: string) {
     revalidatePath(`/track/order/${orderId}`);
     // Manual dispatch must also fetch the road route: without it the customer
     // map shows a straight line and live ETAs have no route to measure along.
-    await ensureOrderRoutePolyline(orderId);
+    if (order.restaurant_id) {
+      await ensureOrderRoutePolyline(order.restaurant_id, orderId);
+    }
     return { success: true, dispatchedVia: 'owner' as const };
   }
 
@@ -367,7 +369,9 @@ export async function dispatchOrder(orderId: string) {
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
   // Same straight-line fix for the rider branch (batched or solo).
-  await Promise.all(idsToDispatch.map((id) => ensureOrderRoutePolyline(id)));
+  if (dispatchTenantId) {
+    await Promise.all(idsToDispatch.map((id) => ensureOrderRoutePolyline(dispatchTenantId, id)));
+  }
   const mainRow = (updatedRows as Array<{ id: string } & typeof updateData>).find(
     (r) => r.id === orderId,
   ) ?? updatedRows[0];

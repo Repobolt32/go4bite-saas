@@ -7,7 +7,7 @@ import { revalidatePath } from 'next/cache';
 import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
 import { cookies } from 'next/headers';
 import { verifyRiderToken, verifyRiderSession, signRiderSession, refreshRiderToken as _refreshRiderToken, verifyAdminSession } from '@/lib/auth';
-import { getTenantSlugFromHeaders, resolveTenantBySlug } from '@/lib/tenant';
+import { getTenantSlugFromHeaders, resolveTenantBySlug, resolveRiderTenantId } from '@/lib/tenant';
 
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -707,7 +707,7 @@ async function verifyPickupCodeForOrder(
   try {
     const { data: order } = await supabaseAdmin
       .from('orders')
-      .select('rider_id, order_status, batch_id')
+      .select('rider_id, order_status, batch_id, restaurant_id')
       .eq('id', orderId)
       .single();
 
@@ -792,7 +792,10 @@ async function verifyPickupCodeForOrder(
     }
 
     await supabaseAdmin.from('order_pickup_otps').delete().in('order_id', stopIds);
-    for (const id of stopIds) await ensureOrderRoutePolyline(id);
+    const routeTenantId = order.restaurant_id;
+    if (routeTenantId) {
+      for (const id of stopIds) await ensureOrderRoutePolyline(routeTenantId, id);
+    }
 
     revalidatePath('/admin/orders');
     revalidatePath('/admin/reports');
@@ -1023,7 +1026,14 @@ export async function updateLocation(sessionToken: string, riderId: string, lat:
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
 
-  const writeResult = await recordRiderLocation(riderId, lat, lng);
+  let tenantId: string;
+  try {
+    tenantId = await resolveRiderTenantId(session.session.restaurantId);
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Unauthorized' };
+  }
+
+  const writeResult = await recordRiderLocation(tenantId, riderId, lat, lng);
   if (!writeResult.success) {
     return { success: false, error: writeResult.error || 'Location write failed' };
   }

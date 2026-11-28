@@ -1,7 +1,7 @@
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { fetchRoutePolyline } from '@/app/actions/distanceActions';
-import { getRestoCoordinates } from '@/lib/validation';
+import { getTenantCoordinates } from '@/lib/restoLocation';
 
 /**
  * Ensure the order row has a road-route polyline for live tracking.
@@ -12,13 +12,16 @@ import { getRestoCoordinates } from '@/lib/validation';
  * straight line without one. Best-effort: returns null (never throws) when the
  * order is unreadable, has no destination coordinates, or Google/the store fails.
  */
-export async function ensureOrderRoutePolyline(orderId: string): Promise<string | null> {
+export async function ensureOrderRoutePolyline(
+  tenantId: string,
+  orderId: string
+): Promise<string | null> {
   try {
-    const { data: order, error } = await supabaseAdmin
-      .from('orders')
-      .select('lat, lng, route_polyline')
-      .eq('id', orderId)
-      .single();
+    const { data: order, error } = await tenantDb(tenantId).selectById(
+      'orders',
+      orderId,
+      'lat, lng, route_polyline'
+    );
 
     if (error || !order) {
       logger.warn('ensureOrderRoutePolyline: order read failed:', error?.message ?? 'not found');
@@ -29,13 +32,12 @@ export async function ensureOrderRoutePolyline(orderId: string): Promise<string 
     if (row.route_polyline) return row.route_polyline;
     if (row.lat == null || row.lng == null) return null;
 
-    const resto = getRestoCoordinates();
+    const resto = await getTenantCoordinates(tenantId);
     const encoded = await fetchRoutePolyline(resto.lat, resto.lng, row.lat, row.lng);
     if (!encoded) return null;
 
-    const { error: updateError } = await supabaseAdmin
-      .from('orders')
-      .update({ route_polyline: encoded, route_fetched_at: new Date().toISOString() })
+    const { error: updateError } = await tenantDb(tenantId)
+      .update('orders', { route_polyline: encoded, route_fetched_at: new Date().toISOString() })
       .eq('id', orderId);
 
     if (updateError) {

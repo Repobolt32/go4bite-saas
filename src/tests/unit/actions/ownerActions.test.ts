@@ -1626,7 +1626,7 @@ describe('ownerActions', () => {
     });
 
     it('should dispatch riderless ready order with dispatchedVia owner', async () => {
-      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null };
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: 'tenant-a' };
       mocks.mockFrom
         .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
         .mockReturnValueOnce(makeRiderlessUpdateChain([{ id: ORDER_ID }], null) as unknown as ReturnType<typeof mocks.mockFrom>);
@@ -1634,7 +1634,7 @@ describe('ownerActions', () => {
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('owner');
       // Manual dispatch must ensure the road-route polyline (straight-line + frozen-ETA fix)
-      expect(orderRouteMocks.ensureOrderRoutePolyline).toHaveBeenCalledWith(ORDER_ID);
+      expect(orderRouteMocks.ensureOrderRoutePolyline).toHaveBeenCalledWith('tenant-a', ORDER_ID);
     });
 
     it('should fail when guarded riderless update returns zero rows', async () => {

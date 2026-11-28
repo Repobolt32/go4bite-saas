@@ -44,6 +44,8 @@ const ROUTE = encodePolyline([
   { lat: 24.8, lng: 85.02 },
 ]);
 
+const TENANT_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+
 describe('recordRiderLocation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -53,15 +55,26 @@ describe('recordRiderLocation', () => {
   it('calls the RPC with no stamps when the rider has no active order', async () => {
     routeTables(ordersQuery({ data: [], error: null }));
 
-    const result = await recordRiderLocation('rider-1', 24.79, 85.01);
+    const result = await recordRiderLocation(TENANT_A, 'rider-1', 24.79, 85.01);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_restaurant_id: TENANT_A,
       p_rider_id: 'rider-1',
       p_lat: 24.79,
       p_lng: 85.01,
       p_order_stamps: [],
     });
+  });
+
+  it('scopes the active-order read and the RPC write to the tenant', async () => {
+    const orders = ordersQuery({ data: [], error: null });
+    routeTables(orders);
+
+    await recordRiderLocation(TENANT_A, 'rider-1', 24.79, 85.01);
+
+    expect(orders.eq).toHaveBeenCalledWith('restaurant_id', TENANT_A);
+    expect(hoisted.from).toHaveBeenCalledWith('riders');
   });
 
   it('computes an eta stamp for an active order with a stored route', async () => {
@@ -72,10 +85,11 @@ describe('recordRiderLocation', () => {
       }),
     );
 
-    const result = await recordRiderLocation('rider-1', 24.78, 85.0);
+    const result = await recordRiderLocation(TENANT_A, 'rider-1', 24.78, 85.0);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_restaurant_id: TENANT_A,
       p_rider_id: 'rider-1',
       p_lat: 24.78,
       p_lng: 85.0,
@@ -91,7 +105,7 @@ describe('recordRiderLocation', () => {
       }),
     );
 
-    await recordRiderLocation('rider-1', 24.79, 85.01);
+    await recordRiderLocation(TENANT_A, 'rider-1', 24.79, 85.01);
 
     expect(hoisted.rpc).toHaveBeenCalledWith(
       'record_rider_location',
@@ -111,10 +125,11 @@ describe('recordRiderLocation', () => {
     const km = haversineKm({ lat: 24.78, lng: 85.0 }, { lat: 24.8, lng: 85.02 }) * ROAD_FACTOR_KM;
     const expectedEta = Math.max(1, Math.ceil((km / avgSpeedKmh) * 60));
 
-    const result = await recordRiderLocation('rider-1', 24.78, 85.0);
+    const result = await recordRiderLocation(TENANT_A, 'rider-1', 24.78, 85.0);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_restaurant_id: TENANT_A,
       p_rider_id: 'rider-1',
       p_lat: 24.78,
       p_lng: 85.0,
@@ -133,7 +148,7 @@ describe('recordRiderLocation', () => {
     const km = haversineKm({ lat: 24.78, lng: 85.0 }, { lat: 24.8, lng: 85.02 }) * ROAD_FACTOR_KM;
     const expectedEta = Math.max(1, Math.ceil((km / 22) * 60));
 
-    await recordRiderLocation('rider-1', 24.78, 85.0);
+    await recordRiderLocation(TENANT_A, 'rider-1', 24.78, 85.0);
 
     expect(hoisted.rpc).toHaveBeenCalledWith(
       'record_rider_location',
@@ -146,7 +161,7 @@ describe('recordRiderLocation', () => {
   it('returns an error when the active-order read fails', async () => {
     routeTables(ordersQuery({ data: null, error: { message: 'read boom' } }));
 
-    const result = await recordRiderLocation('rider-1', 24.79, 85.01);
+    const result = await recordRiderLocation(TENANT_A, 'rider-1', 24.79, 85.01);
 
     expect(result).toEqual({ success: false, error: 'read boom' });
     expect(hoisted.rpc).not.toHaveBeenCalled();
@@ -156,7 +171,7 @@ describe('recordRiderLocation', () => {
     routeTables(ordersQuery({ data: [], error: null }));
     hoisted.rpc.mockResolvedValueOnce({ error: { message: 'rpc boom' } });
 
-    const result = await recordRiderLocation('rider-1', 24.79, 85.01);
+    const result = await recordRiderLocation(TENANT_A, 'rider-1', 24.79, 85.01);
 
     expect(result).toEqual({ success: false, error: 'rpc boom' });
   });

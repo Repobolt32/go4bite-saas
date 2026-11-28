@@ -624,11 +624,11 @@ Expected: all PASS. Mock pattern: `verifyRiderToken` returns `{ session: { id, r
 - Modify: `src/app/api/rider/location/route.ts`
 - Test: `src/tests/unit/lib/riderLocationWrite.test.ts`, `src/tests/unit/api/riderLocationRoute.test.ts`
 
-- [ ] **Step 1: Change the writer signature to `(tenantId, riderId, lat, lng)`**
+- [x] **Step 1: Change the writer signature to `(tenantId, riderId, lat, lng)`**
 
 Read the rider's trusted previous location from global `riders`. Read active orders through `tenantDb(tenantId)` (`order_status='out_for_delivery'`). Call `tenantDb(tenantId).rpc('record_rider_location', { p_rider_id, p_lat, p_lng, p_order_stamps })`; the wrapper injects `p_restaurant_id`. Keep the velocity cap and ETA stamping logic unchanged.
 
-- [ ] **Step 2: Update the API route**
+- [x] **Step 2: Update the API route**
 
 `POST /api/rider/location`:
 
@@ -638,7 +638,7 @@ Read the rider's trusted previous location from global `riders`. Read active ord
 4. Call `recordRiderLocation(tenantId, riderId, lat, lng)`.
 5. Never accept a tenant from the body or a client header.
 
-- [ ] **Step 3: Targeted tests**
+- [x] **Step 3: Targeted tests**
 
 ```bash
 npx vitest run src/tests/unit/lib/riderLocationWrite.test.ts src/tests/unit/api/riderLocationRoute.test.ts
@@ -655,15 +655,15 @@ Expected: all PASS, including: history row carries `restaurant_id`; a tenant mis
 - Modify: `src/lib/orderRoute.ts`
 - Test: `src/tests/unit/actions/returnOtpActions.test.ts`, `src/tests/unit/lib/orderRoute.test.ts` (create if absent)
 
-- [ ] **Step 1: Convert `returnOtpActions.ts`**
+- [x] **Step 1: Convert `returnOtpActions.ts`**
 
 Admin path: `requireTenantId()` then `tenantDb(tenantId)` for `order_return_otps` and `order_returns`. Rider path: `verifyRiderToken` + `resolveRiderTenantId(session.restaurantId)` then tenantDb. Keep the ownership check (`ret.rider_id === session.session.id`) and the attempt/lockout logic unchanged. Rate-limit keys stay order-id based (UUIDs are globally unique).
 
-- [ ] **Step 2: Convert `orderRoute.ts`**
+- [x] **Step 2: Convert `orderRoute.ts`**
 
 `ensureOrderRoutePolyline(tenantId, orderId)`: read the order through `tenantDb(tenantId)`, use `getTenantCoordinates(tenantId)` as the origin, and write the polyline through `tenantDb(tenantId).update('orders', …)`. Update call sites in `riderActions.server.ts` and `ownerActions.ts`.
 
-- [ ] **Step 3: Targeted tests**
+- [x] **Step 3: Targeted tests**
 
 ```bash
 npx vitest run src/tests/unit/actions/returnOtpActions.test.ts src/tests/unit/lib/orderRoute.test.ts

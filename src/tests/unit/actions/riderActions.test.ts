@@ -98,6 +98,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 const tenantMocks = vi.hoisted(() => ({
   getTenantSlugFromHeaders: vi.fn(),
   resolveTenantBySlug: vi.fn(),
+  resolveRiderTenantId: vi.fn(),
 }));
 
 vi.mock('@/lib/tenant', () => tenantMocks);
@@ -211,6 +212,8 @@ describe('riderActions', () => {
     tenantMocks.getTenantSlugFromHeaders.mockReset();
     tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(null);
     tenantMocks.resolveTenantBySlug.mockReset();
+    tenantMocks.resolveRiderTenantId.mockReset();
+    tenantMocks.resolveRiderTenantId.mockResolvedValue('tenant-a');
 
     // Default: admin session valid
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
@@ -218,7 +221,7 @@ describe('riderActions', () => {
     // Default: rider token valid
     mocks.mockVerifyRiderToken.mockResolvedValue({
       success: true,
-      session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999' },
+      session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999', restaurantId: 'tenant-a' },
     });
 
     // Mock bcrypt compare by default
@@ -1679,7 +1682,7 @@ describe('riderActions', () => {
       const result = await updateLocation('valid_token', VALID_RIDER_ID, 28.6139, 77.209);
 
       expect(result.success).toBe(true);
-      expect(writeMocks.recordRiderLocation).toHaveBeenCalledWith(VALID_RIDER_ID, 28.6139, 77.209);
+      expect(writeMocks.recordRiderLocation).toHaveBeenCalledWith('tenant-a', VALID_RIDER_ID, 28.6139, 77.209);
     });
 
     it('should surface the shared writer error when the write fails', async () => {

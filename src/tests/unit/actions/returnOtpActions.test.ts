@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), rateLimit: vi.fn() }));
+const tenantMocks = vi.hoisted(() => ({ requireTenantId: vi.fn(), resolveRiderTenantId: vi.fn() }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc } }));
+vi.mock('@/lib/tenant', () => tenantMocks);
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(async () => ({ success: true })),
   verifyRiderToken: vi.fn(async () => ({ success: true, session: { id: 'rider-1' } })),
@@ -30,6 +32,8 @@ function chain(result: unknown, error = null) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.rateLimit.mockReturnValue({ allowed: true, remaining: 9 });
+  tenantMocks.requireTenantId.mockResolvedValue(TENANT);
+  tenantMocks.resolveRiderTenantId.mockResolvedValue(TENANT);
 });
 
 describe('ensureReturnOtp / getOrderReturnOtp / verifyReturnHandbackOtp', () => {
@@ -66,6 +70,34 @@ describe('ensureReturnOtp / getOrderReturnOtp / verifyReturnHandbackOtp', () => 
     const res = await getOrderReturnOtp(ORDER);
     expect(res.success).toBe(true);
     expect(res.data?.otp).toBe('123456');
+  });
+
+  it('getOrderReturnOtp reads through the resolved tenant scope', async () => {
+    const q = chain({
+      otp_code_enc: null, otp_code: '123456', attempts: 0, locked_until: null, expires_at: null,
+    });
+    mocks.from.mockReturnValue(q);
+
+    await getOrderReturnOtp(ORDER);
+
+    expect(tenantMocks.requireTenantId).toHaveBeenCalled();
+    expect(q.eq).toHaveBeenCalledWith('restaurant_id', TENANT);
+    expect(q.eq).toHaveBeenCalledWith('order_id', ORDER);
+  });
+
+  it('a rider minted for tenant B queries tenant B return rows only', async () => {
+    const TENANT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    tenantMocks.resolveRiderTenantId.mockResolvedValueOnce(TENANT_B);
+    const retQ = chain({ id: 'ret-1', rider_id: 'rider-1', status: 'pending', handed_back_at: null });
+    mocks.from.mockImplementation((table: string) =>
+      table === 'order_returns' ? retQ : chain(null)
+    );
+
+    await verifyReturnHandbackOtp('tok', ORDER, '123456');
+
+    expect(tenantMocks.resolveRiderTenantId).toHaveBeenCalled();
+    expect(retQ.eq).toHaveBeenCalledWith('restaurant_id', TENANT_B);
+    expect(retQ.eq).not.toHaveBeenCalledWith('restaurant_id', TENANT);
   });
 
   it('verifyReturnHandbackOtp stamps handed_back_at and does NOT resolve the return', async () => {
