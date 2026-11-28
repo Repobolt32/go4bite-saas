@@ -1272,6 +1272,7 @@ export type Database = {
           lat: number
           lng: number
           location: Json
+          restaurant_id: string
           rider_id: string
         }
         Insert: {
@@ -1280,6 +1281,7 @@ export type Database = {
           lat: number
           lng: number
           location: Json
+          restaurant_id: string
           rider_id: string
         }
         Update: {
@@ -1288,9 +1290,17 @@ export type Database = {
           lat?: number
           lng?: number
           location?: Json
+          restaurant_id?: string
           rider_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "rider_locations_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "rider_locations_rider_id_fkey"
             columns: ["rider_id"]
@@ -1401,6 +1411,111 @@ export type Database = {
         }
         Relationships: []
       }
+      rider_memberships: {
+        Row: {
+          created_at: string
+          ended_at: string | null
+          id: string
+          joined_at: string
+          restaurant_id: string
+          rider_id: string
+          started_at: string
+          status: string
+          token_version: number
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          ended_at?: string | null
+          id?: string
+          joined_at?: string
+          restaurant_id: string
+          rider_id: string
+          started_at?: string
+          status?: string
+          token_version?: number
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          ended_at?: string | null
+          id?: string
+          joined_at?: string
+          restaurant_id?: string
+          rider_id?: string
+          started_at?: string
+          status?: string
+          token_version?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "rider_memberships_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "rider_memberships_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      rider_join_codes: {
+        Row: {
+          code_hash: string
+          consumed_at: string | null
+          consumed_by: string | null
+          created_at: string
+          created_by: string | null
+          expires_at: string
+          id: string
+          restaurant_id: string
+          revoked_at: string | null
+        }
+        Insert: {
+          code_hash: string
+          consumed_at?: string | null
+          consumed_by?: string | null
+          created_at?: string
+          created_by?: string | null
+          expires_at: string
+          id?: string
+          restaurant_id: string
+          revoked_at?: string | null
+        }
+        Update: {
+          code_hash?: string
+          consumed_at?: string | null
+          consumed_by?: string | null
+          created_at?: string
+          created_by?: string | null
+          expires_at?: string
+          id?: string
+          restaurant_id?: string
+          revoked_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "rider_join_codes_consumed_by_fkey"
+            columns: ["consumed_by"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "rider_join_codes_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       rider_offer_rejections: {
         Row: {
           order_id: string
@@ -1449,6 +1564,7 @@ export type Database = {
           created_at: string
           id: string
           notes: string | null
+          restaurant_id: string
           rider_id: string
           settled_at: string
           total_amount: number
@@ -1462,6 +1578,7 @@ export type Database = {
           created_at?: string
           id?: string
           notes?: string | null
+          restaurant_id: string
           rider_id: string
           settled_at?: string
           total_amount?: number
@@ -1475,6 +1592,7 @@ export type Database = {
           created_at?: string
           id?: string
           notes?: string | null
+          restaurant_id?: string
           rider_id?: string
           settled_at?: string
           total_amount?: number
@@ -1484,7 +1602,29 @@ export type Database = {
           week_end?: string
           week_start?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "rider_settlements_membership_fk"
+            columns: ["restaurant_id", "rider_id"]
+            isOneToOne: false
+            referencedRelation: "rider_memberships"
+            referencedColumns: ["restaurant_id", "rider_id"]
+          },
+          {
+            foreignKeyName: "rider_settlements_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "rider_settlements_rider_id_fkey"
+            columns: ["rider_id"]
+            isOneToOne: false
+            referencedRelation: "riders"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       taxes: {
         Row: {
