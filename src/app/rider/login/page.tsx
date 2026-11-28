@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { loginRider, getRiderSession } from '@/app/actions/riderActions';
 import { Eye, EyeOff } from 'lucide-react';
 import { logger } from '@/lib/logger';
@@ -15,6 +15,14 @@ export default function RiderLoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [rememberPhone, setRememberPhone] = useState(false);
   const router = useRouter();
+  const pathname = usePathname();
+
+  // Keep the tenant path so an identity-only rider lands on the join form for
+  // this restaurant instead of the apex dashboard.
+  const dashboardPath =
+    pathname && pathname.endsWith('/login')
+      ? `${pathname.slice(0, -'/login'.length)}/dashboard`
+      : '/rider/dashboard';
 
   // BUG-07 fix: Only save phone number, NEVER the password.
   // A raw password in localStorage is a security risk on any platform.
@@ -40,12 +48,12 @@ export default function RiderLoginPage() {
       try {
         const session = await getRiderSession();
         if (!cancelled && session.success && session.rider) {
-          router.replace('/rider/dashboard');
+          router.replace(dashboardPath);
         }
       } catch { /* offline / server error — stay on the form */ }
     })();
     return () => { cancelled = true; };
-  }, [router]);
+  }, [router, dashboardPath]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,7 +73,9 @@ export default function RiderLoginPage() {
         // BUG-011 (c): the session JWT now lives ONLY in an httpOnly cookie
         // (set server-side by loginRider). Nothing session-related goes into
         // localStorage; the dashboard rehydrates via getRiderSession().
-        router.push('/rider/dashboard');
+        // requiresMembership: the dashboard renders the join-code gate instead
+        // of the order board until a code is redeemed.
+        router.push(dashboardPath);
       } else {
         setError(result.error || 'Login failed');
         setLoading(false);

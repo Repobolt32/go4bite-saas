@@ -15,10 +15,13 @@ import {
   Activity,
   CheckCircle,
   XCircle,
-  AlertCircle
+  AlertCircle,
+  Ticket
 } from 'lucide-react';
 import {
   createRider,
+  createRiderJoinCode,
+  disconnectRiderFromRestaurant,
   toggleRiderStatus,
   resetRiderPassword
 } from '@/app/actions/riderManagementActions';
@@ -33,10 +36,16 @@ interface Rider {
   total_deliveries: number | null;
   total_earnings: number | null;
   created_at: string;
+  membership_status: string;
+  joined_at?: string;
 }
 
 interface RiderManagementClientProps {
   initialRiders: Rider[];
+}
+
+function formatExpiry(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 export default function RiderManagementClient({ initialRiders }: RiderManagementClientProps) {
@@ -68,6 +77,13 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
 
   // Loading state for toggle actions
   const [toggleLoadingId, setToggleLoadingId] = useState<string | null>(null);
+  const [disconnectLoadingId, setDisconnectLoadingId] = useState<string | null>(null);
+
+  // Join code modal
+  const [isJoinCodeModalOpen, setIsJoinCodeModalOpen] = useState(false);
+  const [joinCode, setJoinCode] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
+  const [joinCodeLoading, setJoinCodeLoading] = useState(false);
 
   // Filter and search
   const [searchQuery, setSearchQuery] = useState('');
@@ -109,7 +125,8 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
     try {
       const result = await createRider(name, username, phone, password);
       if (result.success && result.data) {
-        setRiders((prev) => [result.data as Rider, ...prev]);
+        const created = result.data as Rider;
+        setRiders((prev) => [{ ...created, membership_status: 'active' }, ...prev]);
         setIsAddModalOpen(false);
         setAddForm({ name: '', username: '', phone: '', password: '' });
       } else {
@@ -142,6 +159,51 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
     } finally {
       setToggleLoadingId(null);
     }
+  };
+
+  const handleDisconnect = async (rider: Rider) => {
+    setDisconnectLoadingId(rider.id);
+    try {
+      const result = await disconnectRiderFromRestaurant(rider.id);
+      if (result.success) {
+        setRiders((prev) =>
+          prev.map((r) => (r.id === rider.id ? { ...r, membership_status: 'disconnected' } : r))
+        );
+        push(`${rider.name} disconnected from this restaurant`, 'success');
+      } else {
+        push('Failed to disconnect rider: ' + result.error, 'error');
+      }
+    } catch (err) {
+      const error = err as Error;
+      push('Error: ' + error.message, 'error');
+    } finally {
+      setDisconnectLoadingId(null);
+    }
+  };
+
+  const handleGenerateJoinCode = async () => {
+    setJoinCodeError(null);
+    setJoinCodeLoading(true);
+    try {
+      const result = await createRiderJoinCode();
+      if (result.success && result.code && result.expiresAt) {
+        setJoinCode({ code: result.code, expiresAt: result.expiresAt });
+      } else {
+        setJoinCodeError(result.error || 'Failed to create join code');
+      }
+    } catch (err) {
+      const error = err as Error;
+      setJoinCodeError(error.message || 'An unexpected error occurred');
+    } finally {
+      setJoinCodeLoading(false);
+    }
+  };
+
+  const openJoinCodeModal = () => {
+    setIsJoinCodeModalOpen(true);
+    setJoinCode(null);
+    setJoinCodeError(null);
+    void handleGenerateJoinCode();
   };
 
   const handlePasswordResetSubmit = async (e: React.FormEvent) => {
@@ -235,15 +297,23 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
           />
         </div>
 
-        <button
-          onClick={() => {
-            setAddError(null);
-            setIsAddModalOpen(true);
-          }}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 bg-primary text-white font-bold text-sm rounded-2xl hover:scale-[1.02] hover:shadow-lg hover:shadow-primary/20 transition-all cursor-pointer"
-        >
-          <Plus size={18} /> Add New Rider
-        </button>
+        <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
+          <button
+            onClick={openJoinCodeModal}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 bg-white border border-slate-200 text-slate-700 font-bold text-sm rounded-2xl hover:bg-slate-50 transition-all cursor-pointer"
+          >
+            <Ticket size={18} /> Join Code
+          </button>
+          <button
+            onClick={() => {
+              setAddError(null);
+              setIsAddModalOpen(true);
+            }}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 bg-primary text-white font-bold text-sm rounded-2xl hover:scale-[1.02] hover:shadow-lg hover:shadow-primary/20 transition-all cursor-pointer"
+          >
+            <Plus size={18} /> Add New Rider
+          </button>
+        </div>
       </div>
 
       {/* Riders List / Table */}
@@ -267,6 +337,7 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
                   <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider text-center">Deliveries</th>
                   <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider text-right">Earnings</th>
                   <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider text-center">Status</th>
+                  <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider text-center">Membership</th>
                   <th className="px-6 py-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider text-right">Actions</th>
                 </tr>
               </thead>
@@ -299,8 +370,29 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
                         )}
                       </span>
                     </td>
+                    <td className="px-6 py-4 text-center">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                          rider.membership_status === 'active'
+                            ? 'bg-green-50 text-green-600 border-green-100'
+                            : 'bg-slate-50 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {rider.membership_status === 'active' ? 'Active' : 'Disconnected'}
+                      </span>
+                    </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end gap-3">
+                        {rider.membership_status === 'active' && (
+                          <button
+                            disabled={disconnectLoadingId === rider.id}
+                            onClick={() => handleDisconnect(rider)}
+                            className="px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-rose-500 bg-rose-50 hover:bg-rose-100 border border-rose-100 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {disconnectLoadingId === rider.id ? 'Disconnecting...' : 'Disconnect'}
+                          </button>
+                        )}
+
                         {/* Toggle Status switch */}
                         <div className="flex items-center gap-2">
                           <button
@@ -557,6 +649,91 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
                     </button>
                   </div>
                 </form>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Join Code Modal */}
+      <AnimatePresence>
+        {isJoinCodeModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsJoinCodeModalOpen(false)}
+              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0, y: 10 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.95, opacity: 0, y: 10 }}
+              className="bg-white w-full max-w-md rounded-[2.5rem] shadow-2xl relative z-10 overflow-hidden"
+            >
+              <div className="p-8">
+                <div className="flex items-center justify-between mb-6">
+                  <div>
+                    <h2 className="font-heading text-2xl font-bold text-slate-900">Rider Join Code</h2>
+                    <p className="text-slate-500 text-xs mt-0.5">Share this code with a rider to join your restaurant</p>
+                  </div>
+                  <button
+                    onClick={() => setIsJoinCodeModalOpen(false)}
+                    className="p-2 bg-slate-50 text-slate-400 hover:text-slate-600 rounded-full transition-colors"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+
+                {joinCodeError && (
+                  <div className="mb-6 p-4 bg-rose-50 border border-rose-100 text-rose-600 rounded-2xl flex items-start gap-3 text-xs font-bold">
+                    <AlertCircle className="shrink-0" size={16} />
+                    <span>{joinCodeError}</span>
+                  </div>
+                )}
+
+                {joinCodeLoading ? (
+                  <div className="py-10 flex flex-col items-center gap-3">
+                    <div className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Generating code...</p>
+                  </div>
+                ) : joinCode ? (
+                  <div className="bg-slate-50 border border-slate-100 rounded-2xl py-8 text-center">
+                    <div className="flex items-center justify-center gap-2 text-slate-400 mb-2">
+                      <Ticket size={16} />
+                      <span className="text-[10px] font-bold uppercase tracking-widest">Six-digit code</span>
+                    </div>
+                    <p className="text-4xl font-black tracking-[0.35em] text-slate-900 font-mono pl-[0.35em]">
+                      {joinCode.code}
+                    </p>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-3">
+                      Expires at {formatExpiry(joinCode.expiresAt)} (10 minutes)
+                    </p>
+                  </div>
+                ) : null}
+
+                <p className="text-[10px] text-slate-400 font-medium mt-4 text-center">
+                  Generating a new code revokes the previous one immediately.
+                </p>
+
+                <div className="pt-6 flex gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsJoinCodeModalOpen(false)}
+                    className="flex-1 py-4 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-sm rounded-2xl transition-colors cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGenerateJoinCode}
+                    disabled={joinCodeLoading}
+                    className="flex-1 py-4 bg-primary hover:bg-primary/95 text-white font-bold text-sm rounded-2xl shadow-lg shadow-primary/20 disabled:opacity-50 transition-all cursor-pointer"
+                  >
+                    {joinCodeLoading ? 'Generating...' : joinCode ? 'Generate New Code' : 'Generate Code'}
+                  </button>
+                </div>
               </div>
             </motion.div>
           </div>

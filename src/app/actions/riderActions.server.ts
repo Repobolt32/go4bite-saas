@@ -285,6 +285,8 @@ export async function getRiderSession(): Promise<{
   success: boolean;
   rider?: { id: string; name: string; phone: string };
   token?: string;
+  restaurantId?: string | null;
+  pathTenantId?: string | null;
   error?: string;
 }> {
   const session = await verifyRiderSession();
@@ -299,10 +301,26 @@ export async function getRiderSession(): Promise<{
     return { success: false, error: tokenCheck.error || 'Unauthorized' };
   }
 
+  // P3: the dashboard needs to know whether this is an identity-only session
+  // and which tenant (if any) the current URL path resolves to. Header-driven
+  // resolution only; the session authority stays the verified JWT.
+  let pathTenantId: string | null = null;
+  try {
+    const slug = await getTenantSlugFromHeaders();
+    if (slug) {
+      const tenant = await resolveTenantBySlug(slug);
+      pathTenantId = tenant?.id ?? null;
+    }
+  } catch {
+    // A missing/foreign header must not break session hydration.
+  }
+
   return {
     success: true,
     rider: tokenCheck.session,
     token,
+    restaurantId: tokenCheck.session.restaurantId,
+    pathTenantId,
   };
 }
 
