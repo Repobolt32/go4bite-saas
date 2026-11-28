@@ -769,15 +769,17 @@ Expected: unit PASS; integration PASS when the DB is configured (record the skip
 - Modify: `src/app/rider/login/page.tsx`
 - Modify: `src/app/rider/dashboard/page.tsx`
 
-- [ ] **Step 1: Admin rider page**
+> **Task 12 close-out (2026-11-28):** implemented in `2ddeb2b`, blockers from the quality review fixed in `4f7e757` (tenant-path login now reaches the join form when the rider has zero memberships; reopening the Join Code modal no longer rotates a live code; the admin switch/count track `membership_status`, not global `is_active`). `src/app/admin/riders/page.tsx` needed no edit — it already forwards `getAllRiders()` rows. Targeted 5 suites 174/174; lint 0 errors; typecheck and build exit 0.
+
+- [x] **Step 1: Admin rider page**
 
 `getAllRiders` now returns membership rows. Render the membership status and a `Disconnect` action; keep the existing add-rider modal. Add a `Join code` button that calls `createRiderJoinCode`, shows the six-digit code with the 10-minute expiry, and lets the owner revoke/replace it by generating again.
 
-- [ ] **Step 2: Rider login/dashboard**
+- [x] **Step 2: Rider login/dashboard**
 
 `loginRider` returns `requiresMembership: true` for identity-only sessions. The dashboard renders a join-code form (`redeemRiderJoinCode`) instead of the order board until a membership exists; after success, re-mint the token (the action returns the new token) and reload the dashboard. If the path tenant differs from `rider.restaurantId`, show the same join/disconnect guidance (a rider active elsewhere must disconnect before redeeming this tenant's code). Keep the existing login form and error styling.
 
-- [ ] **Step 3: Smoke the UI paths**
+- [x] **Step 3: Smoke the UI paths**
 
 ```bash
 npm run lint
@@ -793,15 +795,17 @@ Expected: exit 0. No new design-system work; reuse existing components/classes.
 **Files:**
 - Modify: `scripts/check-tenant-scoping.mjs`
 
-- [ ] **Step 1: Extend the gate's table/RPC lists**
+> **Task 13 close-out (2026-11-28):** committed `01da8a9`. R3 is receiver-aware because six legitimate call sites use a `tenantDb` alias (`ownerActions` ×3, `riderActions.server.ts` `scope.db`, `settlementActions`, `riderLocationWrite`); it trusts bare `const x = tenantDb(` bindings and bound properties (`db: tenantDb(`), refuses any name also assigned `supabaseAdmin`, parses nested/whitespace `.rpc<T>(` forms, and judges untrusted receivers by their own argument span. `verify:static` PASS R1/R2/R3/R9 + all HUNT gates. Negative check reproduced: injected unscoped `rider_settlements` read → `FAIL R1 ... riderManagementActions.ts:70`; reverted → PASS.
+
+- [x] **Step 1: Extend the gate's table/RPC lists**
 
 Add `rider_memberships`, `rider_join_codes`, `rider_settlements`, `rider_locations` to `TENANT_TABLES`; add `deliver_order`, `record_rider_location`, `settle_rider_week`, `join_batch`, `join_batch_held_pair`, `redeem_rider_join_code`, `disconnect_rider_membership` to `TENANT_RPCS`.
 
-- [ ] **Step 2: Remove the P3 allowlist entries**
+- [x] **Step 2: Remove the P3 allowlist entries**
 
 Remove `ownerActions.ts`, `returnOtpActions.ts`, `riderActions.server.ts`, `settlementActions.ts`, `orderRoute.ts`, `riderLocationWrite.ts`, `riderPush.ts`. Add `src/lib/refundRecovery.ts` as `P5 (cron fan-out)`. Keep the P4/P5/P6 entries.
 
-- [ ] **Step 3: Run the gate**
+- [x] **Step 3: Run the gate**
 
 ```bash
 npm run verify:static
@@ -809,7 +813,7 @@ npm run verify:static
 
 Expected: `PASS R1`, `PASS R2`, `PASS R3`, `PASS R9`, plus the pre-existing HUNT gates. Exit 0.
 
-- [ ] **Step 4: Negative check**
+- [x] **Step 4: Negative check**
 
 Temporarily add an unscoped `supabaseAdmin.from('rider_settlements')` read to a scratch copy of a converted file; the gate must fail. Revert the scratch edit.
 
