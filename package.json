@@ -43,7 +43,7 @@
     "@capacitor/push-notifications": "^6.0.5",
     "@playwright/test": "^1.59.1",
     "@supabase/supabase-js": "^2.101.1",
-    "@thesusheer/electron-printer": "^4.0.2",
+
     "@types/dotenv": "^6.1.1",
     "bcryptjs": "^3.0.3",
     "clsx": "^2.1.1",
@@ -120,5 +120,8 @@
   },
   "overrides": {
     "postcss": "$postcss"
+  },
+  "optionalDependencies": {
+    "@thesusheer/electron-printer": "^4.0.2"
   }
 }
