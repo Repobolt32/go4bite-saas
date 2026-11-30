@@ -32,6 +32,7 @@ describe('quoteDeliveryFee (read-only distance+fee preview)', () => {
     rateLimitState.allow = true;
     process.env.NEXT_PUBLIC_RESTO_LAT = '24.797471691999753';
     process.env.NEXT_PUBLIC_RESTO_LNG = '85.0100327655486';
+    process.env.GOOGLE_MAPS_API_KEY = 'mock-google-maps-api-key';
     fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ routes: [{ distanceMeters: 5530, duration: '300s' }] }),
