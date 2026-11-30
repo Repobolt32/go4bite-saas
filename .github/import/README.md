@@ -18,6 +18,7 @@ never pushes the agent's credentials.
 | `scripts/apply-exclusions.sh` | Restores/removes every manifest path; leaves true conflicts for the agent. |
 | `scripts/guard.sh` | Post-agent invariants: merge parent, tenant core untouched, exclusions untouched, workflow untouched, migration names, clean tree. |
 | `scripts/publish.sh` | Pushes the branch with the PAT and creates/updates the draft PR. |
+| `setup-wizard.sh` | Interactive wizard that provisions the secrets and variables below. Run `bash .github/import/setup-wizard.sh` from the repository root. |
 
 ## Required secrets
 
@@ -37,7 +38,13 @@ never pushes the agent's credentials.
 | `INTEGRATION_ENABLED=true` | Lets `ci.yml` run its integration job on the import PR. |
 | `IMPORT_ALLOW_LEGACY_DOCS=1` | Only for an intentional skip of the docs-reset prerequisite. |
 
-Set them with (run these yourself — this file does not execute them):
+Set them with the wizard (walks you through the GitHub and Supabase dashboards):
+
+```bash
+bash .github/import/setup-wizard.sh
+```
+
+Or by hand (run these yourself — this file does not execute them):
 
 ```bash
 gh secret set ANTHROPIC_API_KEY  --repo Repobolt32/go4bite-saas

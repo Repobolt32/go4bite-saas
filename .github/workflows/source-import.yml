@@ -200,6 +200,7 @@ jobs:
           npm run lint
           npm run typecheck
           npm run verify:static
+          npm run verify:scheduler
           npm run test
           npm run build
           npm run verify:build-secrets
