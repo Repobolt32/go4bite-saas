@@ -55,7 +55,7 @@ const VALID_PAYMENT_TRANSITIONS: Record<string, string[]> = {
   failed: ['pending'],
 };
 
-// Phase 0 batch hygiene (batch_todo.md §9.5.2): when an admin cancel / soft-delete
+// Phase 0 batch hygiene: when an admin cancel / soft-delete
 // hits a batched order pre-dispatch, the survivor keeps trip pricing for a trip
 // that no longer exists unless we restore it. Clears batch_id and batch_index
 // and restores the full solo earning (dead miles included). Voids the batches

@@ -41,7 +41,7 @@ check('outputFileTracingExcludes covers non-runtime trees', () => {
   const config = read('next.config.ts');
   assert.match(config, /outputFileTracingExcludes\s*:\s*\{/);
   assert.match(config, /'\*'\s*:\s*\[/);
-  for (const dir of ['supabase', 'docs', '.planning', 'scripts', 'src/tests', 'tests', 'android', 'electron', 'public', 'playwright-report', 'test-results']) {
+  for (const dir of ['supabase', 'docs', 'scripts', 'src/tests', 'tests', 'android', 'electron', 'public', 'playwright-report', 'test-results']) {
     assert.ok(config.includes(`'${dir}/**'`), `missing '${dir}/**'`);
   }
 });

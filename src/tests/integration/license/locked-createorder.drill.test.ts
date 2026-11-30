@@ -240,7 +240,7 @@ describe('locked createOrder gate (live license drill)', () => {
     expect(monthOrders).toBeGreaterThan(0);
 
     // included_orders = 0 while real orders exist → over quota. Quota is
-    // billing-only (credit-system.md Rule 1) so the order must still succeed.
+    // billing-only (quota never gates placement) so the order must still succeed.
     await seedCentralRow({ active: true, plan_expiry: tomorrow(), included_orders: 0 });
     resetLicenseCache();
     try {

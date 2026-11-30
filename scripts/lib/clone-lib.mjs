@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 const SLUG_RE = /^[a-z0-9-]{3,40}$/;
-const SKIP = new Set(['node_modules', '.next', '.git', 'release', 'onboarding', 'coverage', '.chrome-profile', '.planning', 'redirect-app']);
+const SKIP = new Set(['node_modules', '.next', '.git', 'release', 'onboarding', 'coverage', '.chrome-profile', 'redirect-app']);
 
 export function slugify(name) {
   return String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);

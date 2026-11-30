@@ -8,7 +8,8 @@ dotenv.config();
 
 // Automated form of the W2-W5 manual verification steps from
 // docs/superpowers/plans/2026-09-22-w2-w3-customer-fixes.md and
-// docs/superpowers/plans/2026-09-22-w4-w5-rider-owner-ux.md.
+// docs/superpowers/plans/2026-09-22-w4-w5-rider-owner-ux.md
+// (pre-SaaS plans, not present in this fork).
 // Real browser + real DB + real server actions. W1 (merge, no FK error) is
 // covered end-to-end by batch-posthoc-merge.spec.ts.
 //

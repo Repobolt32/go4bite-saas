@@ -141,5 +141,8 @@ scripts/bin/
 
 .worktrees/
 
-# local agent config (never commit)
-.claude/
+# agent config: commit shared repo settings and skills, never personal state
+.claude/*
+!.claude/settings.json
+!.claude/skills/
+!.claude/skills/**

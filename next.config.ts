@@ -43,7 +43,6 @@ const nextConfig: NextConfig = {
     '*': [
       'supabase/**',
       'docs/**',
-      '.planning/**',
       'scripts/**',
       'src/tests/**',
       'tests/**',

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /**
  * RED regression suite for the 2026-09-18 deep-audit must-fix bugs.
- * (See KNOWN-BUGS-2.md: BUG-034, BUG-035, BUG-036, BUG-037.)
+ * (BUG-034, BUG-035, BUG-036, BUG-037.)
  *
  * Each test encodes the FIXED contract and MUST FAIL against the current code.
  * Green = bug fixed. Do not weaken these assertions to make them pass.

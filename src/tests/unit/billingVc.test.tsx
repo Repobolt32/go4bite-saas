@@ -1,4 +1,4 @@
-/* Verification Criteria harness — see vc.md (sections A and B). */
+/* Verification Criteria harness. */
 /* eslint-disable @typescript-eslint/no-require-imports */
 import React from 'react';
 import { render, screen } from '@testing-library/react';

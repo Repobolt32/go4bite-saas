@@ -9,6 +9,6 @@ served at `/<slug>` (storefront), `/<slug>/admin` (owner dashboard), and
 Status: P1 tenant foundation is implemented (M1-M3, proxy slug rewrite, tenant
 libs, tenant-scoped menu read, `toggleCategoryActive`, tenant-scoping static
 gate, A-vs-B integration suite). P2+ is planned in
-`docs/plans/2026-10-30-multi-tenant-saas-REPORT.md`.
+`.scratch/multi-tenant-saas/spec.md`.
 
 Clone-per-restaurant is legacy and is not the target architecture.

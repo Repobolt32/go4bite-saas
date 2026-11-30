@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
 
-describe('quota never gates order placement (credit-system.md Rule 1)', () => {
+describe('quota never gates order placement (quota is billing-only)', () => {
   it('orderActions.ts has no quota/usage/plan references', () => {
     const src = read('src/app/actions/orderActions.ts');
     expect(src).not.toMatch(/getMonthlyUsage|usageActions|included_orders|overage|plan_id/);

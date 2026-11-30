@@ -94,7 +94,7 @@ describe('PlanUsagePanel', () => {
     expect(await screen.findByText(/Usage unavailable/)).toBeInTheDocument();
   });
 
-  it('shows Pro fair-use line (credit-system.md Rule 4)', async () => {
+  it('shows Pro fair-use line', async () => {
     mocks.getMonthlyUsage.mockResolvedValue({
       success: true,
       data: {

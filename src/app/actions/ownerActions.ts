@@ -652,7 +652,7 @@ function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
  * Phase 2 (batch delivery): suggest owner-confirmed combines.
  * For every `ready` + unassigned order (B-candidate), finds the best rider-held
  * anchor (A ∈ {preparing, ready}) via the batch engine. Advisory only —
- * combineAndDispatch re-validates everything server-side. Spec: batch_todo.md §9.1.
+ * combineAndDispatch re-validates everything server-side.
  */
 export async function getBatchRecommendations(): Promise<{
   success: boolean;
@@ -803,8 +803,7 @@ export async function getBatchRecommendations(): Promise<{
  * Phase 2 (batch delivery): owner one-tap combine.
  * Server-side re-validates every guard (never trusts the UI chip), fetches the
  * real 2-stop waypoint route (API failure BLOCKS combine — never batch on a
- * guess), prices the trip per §11, and joins atomically via join_batch.
- * Spec: batch_todo.md §9.1.
+ * guess), prices the trip, and joins atomically via join_batch.
  */
 export async function combineAndDispatch(orderAId: string, orderBId: string) {
   try {
