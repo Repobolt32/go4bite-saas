@@ -83,7 +83,7 @@ const tripMocks = vi.hoisted(() => ({
   getGoogleMapsRouteMatrixData: vi.fn(),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: tripMocks.getGoogleMapsRouteData,
   getGoogleMapsTripRouteData: tripMocks.getGoogleMapsTripRouteData,
   getGoogleMapsRouteMatrixData: tripMocks.getGoogleMapsRouteMatrixData,
@@ -1671,6 +1671,7 @@ describe('ownerActions', () => {
     it('rejects non-integer and out-of-range windows', async () => {
       await expect(updateAutoRejectMinutes(1.5)).resolves.toMatchObject({ success: false });
       await expect(updateAutoRejectMinutes(0)).resolves.toMatchObject({ success: false });
+      await expect(updateAutoRejectMinutes(5)).resolves.toMatchObject({ success: false });
       await expect(updateAutoRejectMinutes(121)).resolves.toMatchObject({ success: false });
       expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
@@ -2264,18 +2265,16 @@ describe('ownerActions', () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       mocks.mockFrom.mockReturnValueOnce(overrideFetch(baseOrder));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
-      const stampChain = makeUpdateChain([{ id: ORDER_ID }], null);
-      mocks.mockFrom.mockReturnValueOnce(stampChain as unknown as ReturnType<typeof mocks.mockFrom>);
 
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door, GPS stale');
       expect(result.success).toBe(true);
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
-        p_order_id: ORDER_ID, p_rider_id: RIDER_ID, p_rider_earning: calculateRiderPayout(4, DEFAULT_RIDER_PAYOUT),
+        p_order_id: ORDER_ID,
+        p_rider_id: RIDER_ID,
+        p_rider_earning: calculateRiderPayout(4, DEFAULT_RIDER_PAYOUT),
+        p_override_reason: 'rider stuck at door, GPS stale',
+        p_override_by: 'owner',
       });
-      const stamp = (stampChain.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
-      expect(stamp.delivery_override_reason).toBe('rider stuck at door, GPS stale');
-      expect(stamp.delivery_override_at).toBeDefined();
-      expect(stamp.delivery_override_by).toBe('owner');
     });
 
     it('is idempotent on retry: delivered + already stamped → success, ZERO writes', async () => {
@@ -2685,7 +2684,7 @@ describe('ownerActions', () => {
           }),
         } as unknown as ReturnType<typeof mocks.mockFrom>);
 
-      const { runRefundRecovery } = await import('@/app/actions/ownerActions');
+      const { runRefundRecovery } = await import('@/lib/refundRecovery');
       const result = await runRefundRecovery();
       expect(result.failed).toBe(1);
       expect(result.reverted).toBe(0);
@@ -2706,7 +2705,7 @@ describe('ownerActions', () => {
           }),
         } as unknown as ReturnType<typeof mocks.mockFrom>);
 
-      const { runRefundRecovery } = await import('@/app/actions/ownerActions');
+      const { runRefundRecovery } = await import('@/lib/refundRecovery');
       const result = await runRefundRecovery();
       expect(result.success).toBe(false);
       expect(result.error).toBe('read failed');
@@ -2745,7 +2744,7 @@ describe('ownerActions', () => {
           }),
         } as unknown as ReturnType<typeof mocks.mockFrom>);
 
-      const { runRefundRecovery } = await import('@/app/actions/ownerActions');
+      const { runRefundRecovery } = await import('@/lib/refundRecovery');
       const result = await runRefundRecovery();
 
       expect(result.success).toBe(true);
@@ -2810,7 +2809,7 @@ describe('ownerActions', () => {
         } as unknown as ReturnType<typeof mocks.mockFrom>;
       });
 
-      const { runRefundRecovery } = await import('@/app/actions/ownerActions');
+      const { runRefundRecovery } = await import('@/lib/refundRecovery');
       const result = await runRefundRecovery();
 
       expect(result.success).toBe(true);
@@ -2878,7 +2877,7 @@ describe('ownerActions', () => {
         } as unknown as ReturnType<typeof mocks.mockFrom>;
       });
 
-      const { runRefundRecovery } = await import('@/app/actions/ownerActions');
+      const { runRefundRecovery } = await import('@/lib/refundRecovery');
       const result = await runRefundRecovery();
 
       expect(result.success).toBe(true);

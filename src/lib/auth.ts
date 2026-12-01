@@ -98,7 +98,7 @@ export async function getAdminSession(): Promise<AdminSession | null> {
   return result.success ? result.session! : null;
 }
 
-export async function verifyRiderSession(): Promise<{ success: boolean; error?: string; session?: RiderSession }> {
+export async function verifyRiderSession(): Promise<{ success: boolean; error?: string; session?: RiderSession; unavailable?: boolean }> {
   const cookieStore = await cookies();
   const session = cookieStore.get('rider_session')?.value;
 
@@ -111,7 +111,7 @@ export async function verifyRiderSession(): Promise<{ success: boolean; error?: 
 }
 
 /** Verify a rider JWT token directly (no cookie read). Use this for token-based auth. */
-export async function verifyRiderToken(token: string): Promise<{ success: boolean; error?: string; session?: RiderSession }> {
+export async function verifyRiderToken(token: string): Promise<{ success: boolean; error?: string; session?: RiderSession; unavailable?: boolean }> {
   if (!token) {
     return { success: false, error: 'Unauthorized' };
   }
@@ -132,7 +132,16 @@ export async function verifyRiderToken(token: string): Promise<{ success: boolea
       .eq('id', payload.id as string)
       .single();
 
-    if (error || !rider) return { success: false, error: 'Unauthorized' };
+    if (error) {
+      // PGRST116 = no row returned by .single() → genuinely invalid token.
+      // Any other read failure is transient: distinguishing it from an
+      // invalid token keeps DB blips from tripping the dashboard logout streak.
+      if ((error as { code?: string }).code !== 'PGRST116') {
+        return { success: false, error: 'Service Unavailable', unavailable: true };
+      }
+      return { success: false, error: 'Unauthorized' };
+    }
+    if (!rider) return { success: false, error: 'Unauthorized' };
     if (rider.is_active === false) return { success: false, error: 'Unauthorized' };
     if ((rider.token_version ?? 0) !== ((payload.token_version as number | undefined) ?? 0)) {
       return { success: false, error: 'Unauthorized' };

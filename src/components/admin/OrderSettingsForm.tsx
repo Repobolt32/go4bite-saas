@@ -17,7 +17,7 @@ function parseNonNegativeNumber(raw: string): number | null {
 
 export default function OrderSettingsForm() {
   const { push } = useToast();
-  const [minutes, setMinutes] = useState(5);
+  const [minutes, setMinutes] = useState(30);
   const [cancellationFee, setCancellationFee] = useState('0');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
   const [loading, setLoading] = useState(true);
@@ -134,7 +134,7 @@ export default function OrderSettingsForm() {
         <input
           aria-label="Auto-reject after minutes"
           type="number"
-          min={1}
+          min={10}
           max={120}
           step={1}
           value={minutes}

@@ -1,7 +1,21 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import MenuItemCard from '@/components/MenuItemCard';
+import { useCart } from '@/hooks/useCart';
 import { MenuItem } from '@/types/menu';
+
+function CartHarness({ item }: { item: MenuItem }) {
+  const { items, addToCart } = useCart();
+  const quantity = items.find((i) => i.id === item.id)?.quantity ?? 0;
+  return (
+    <MenuItemCard
+      item={item}
+      quantity={quantity}
+      onAdd={() => addToCart(item)}
+      onRemove={() => {}}
+    />
+  );
+}
 
 const mockItem: MenuItem = {
   id: '1',
@@ -34,6 +48,10 @@ const mockItemNoImage: MenuItem = {
 };
 
 describe('MenuItemCard', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
   it('displays allowlisted external URLs via Next.js optimizer (unoptimized=false)', () => {
     render(
       <MenuItemCard
@@ -139,6 +157,26 @@ describe('MenuItemCard', () => {
   it('omits the rating badge when no summary is provided', () => {
     render(<MenuItemCard item={mockItem} quantity={0} onAdd={() => {}} onRemove={() => {}} />);
     expect(screen.queryByTestId('dish-rating')).not.toBeInTheDocument();
+  });
+
+  it('CUST-022: the second click of a double-click on Add increments quantity twice', () => {
+    render(<CartHarness item={mockItem} />);
+    fireEvent.click(screen.getByRole('button', { name: /add butter chicken to cart/i }));
+
+    // The first click swaps the Add pill for the stepper, so the browser's
+    // second click in the double-click sequence lands on the quantity label.
+    fireEvent.click(screen.getByLabelText('Quantity: 1'), { detail: 2 });
+
+    expect(screen.getByLabelText('Quantity: 2')).toBeInTheDocument();
+  });
+
+  it('CUST-022: a single click on the quantity label does not add an item', () => {
+    render(<CartHarness item={mockItem} />);
+    fireEvent.click(screen.getByRole('button', { name: /add butter chicken to cart/i }));
+
+    fireEvent.click(screen.getByLabelText('Quantity: 1'), { detail: 1 });
+
+    expect(screen.getByLabelText('Quantity: 1')).toBeInTheDocument();
   });
 });
 

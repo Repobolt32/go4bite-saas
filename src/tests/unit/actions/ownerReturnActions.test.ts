@@ -16,7 +16,7 @@ vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: () => ({ lat: 24.79, lng: 85.01 }),
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
 }));
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(),
   getGoogleMapsTripRouteData: vi.fn(),
   getGoogleMapsRouteMatrixData: vi.fn(),

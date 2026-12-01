@@ -80,6 +80,33 @@ describe.skipIf(!isDBConfigured)('I-2 webhook ledger status lifecycle (live DB)'
     expect(claimFailRetry).toBe('reclaim');
   });
 
+  it('persists an ack note on processed events and increments attempts on reclaim', async () => {
+    const noteEventId = `evt_int_note_${Date.now()}`;
+    await admin.rpc('claim_webhook_event', { p_event_id: noteEventId, p_event_type: 'payment.failed' });
+    await admin.rpc('finalize_webhook_event', {
+      p_event_id: noteEventId,
+      p_status: 'failed',
+      p_last_error: 'transient 500',
+    });
+    await admin.rpc('claim_webhook_event', { p_event_id: noteEventId, p_event_type: 'payment.failed' });
+
+    const { data: finProcessed } = await admin.rpc('finalize_webhook_event', {
+      p_event_id: noteEventId,
+      p_status: 'processed',
+      p_last_error: 'payment.failed: no order for razorpay_order_id=rzp_orphan',
+    });
+    expect(finProcessed).toBe(true);
+
+    const { data: row } = await admin
+      .from('webhook_events')
+      .select('status, last_error, attempts')
+      .eq('event_id', noteEventId)
+      .single();
+    expect(row?.status).toBe('processed');
+    expect(row?.last_error).toBe('payment.failed: no order for razorpay_order_id=rzp_orphan');
+    expect(row?.attempts).toBe(2);
+  });
+
   it('denies anon access to table and functions', async () => {
     const { error: selectErr } = await anon.from('webhook_events').select('*').limit(1);
     expect(selectErr).not.toBeNull();

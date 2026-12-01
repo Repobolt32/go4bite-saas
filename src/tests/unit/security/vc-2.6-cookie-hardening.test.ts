@@ -18,10 +18,14 @@ vi.mock('@/lib/supabaseAdmin', () => ({
     from: vi.fn().mockReturnValue({
       select: () => ({
         eq: () => ({
+          maybeSingle: () => Promise.resolve({ data: null, error: null }),
           single: () => Promise.resolve({ data: { password_hash: '$2a$10$abcdef' }, error: null }),
         }),
       }),
     }),
+    rpc: vi
+      .fn()
+      .mockResolvedValue({ data: [{ allowed: true, remaining: 4, retry_after_seconds: 0 }], error: null }),
   },
 }));
 

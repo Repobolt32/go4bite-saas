@@ -22,7 +22,7 @@ vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn().mockResolvedValue({ success: false }),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: mocks.getGoogleMapsRouteData,
   getGoogleMapsRouteDataForAddress: mocks.getGoogleMapsRouteDataForAddress,
 }));

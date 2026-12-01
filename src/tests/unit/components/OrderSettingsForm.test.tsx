@@ -26,7 +26,7 @@ describe('OrderSettingsForm', () => {
     vi.clearAllMocks();
     vi.mocked(getRestaurantSettings).mockResolvedValue({
       success: true,
-      data: { auto_reject_minutes: 7, cancellation_fee: 25, min_order_amount: 199 },
+      data: { auto_reject_minutes: 15, cancellation_fee: 25, min_order_amount: 199 },
     } as never);
     vi.mocked(updateAutoRejectMinutes).mockResolvedValue({ success: true });
     vi.mocked(updateCancellationFee).mockResolvedValue({ success: true });
@@ -44,7 +44,7 @@ describe('OrderSettingsForm', () => {
     const min = await screen.findByLabelText('Minimum order value');
 
     await waitFor(() => {
-      expect(autoReject).toHaveValue(7);
+      expect(autoReject).toHaveValue(15);
       expect(fee).toHaveValue(25);
       expect(min).toHaveValue(199);
     });
@@ -54,7 +54,7 @@ describe('OrderSettingsForm', () => {
     fireEvent.click(screen.getByRole('button', { name: /save order settings/i }));
 
     await waitFor(() => {
-      expect(updateAutoRejectMinutes).toHaveBeenCalledWith(7);
+      expect(updateAutoRejectMinutes).toHaveBeenCalledWith(15);
       expect(updateCancellationFee).toHaveBeenCalledWith(30);
       expect(updateMinOrderAmount).toHaveBeenCalledWith(200);
     });
@@ -99,6 +99,18 @@ describe('OrderSettingsForm', () => {
     render(<OrderSettingsForm />);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Database unreachable');
+  });
+
+  it('defaults an unset auto-reject window to 30 minutes', async () => {
+    vi.mocked(getRestaurantSettings).mockResolvedValueOnce({
+      success: true,
+      data: { auto_reject_minutes: null, cancellation_fee: null, min_order_amount: null },
+    } as never);
+
+    render(<OrderSettingsForm />);
+
+    const autoReject = await screen.findByLabelText('Auto-reject after minutes');
+    await waitFor(() => expect(autoReject).toHaveValue(30));
   });
 
   it('defaults null values to 0 and blocks submitting blank or negative numbers', async () => {

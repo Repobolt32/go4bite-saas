@@ -18,13 +18,13 @@ vi.mock('@/lib/validation', () => ({
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(async () => null),
   getGoogleMapsTripRouteData: vi.fn(async () => null),
 }));
 
 import { acceptOrder } from '@/app/actions/riderActions.server';
-import { getGoogleMapsRouteData, getGoogleMapsTripRouteData } from '@/app/actions/distanceActions';
+import { getGoogleMapsRouteData, getGoogleMapsTripRouteData } from '@/lib/distanceRoutes';
 import { estimateRoadRoute } from '@/lib/batch';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';

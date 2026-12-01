@@ -61,6 +61,7 @@ nul
 !package.json
 !package-lock.json
 !capacitor.config.json
+!.mcp.json
 
 !tsconfig.json
 !next.config.ts
@@ -84,7 +85,6 @@ lint_report.txt
 # ── GSD baseline (auto-generated) ──
 .gsd
 .gsd-id
-.mcp.json
 .bg-shell/
 Thumbs.db
 *.swp
@@ -146,3 +146,8 @@ scripts/bin/
 !.claude/settings.json
 !.claude/skills/
 !.claude/skills/**
+# machine-local Claude settings (never commit)
+.claude/settings.local.json
+
+# security audit output (never commit/push)
+/AUDIT.md

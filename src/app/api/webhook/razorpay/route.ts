@@ -86,13 +86,13 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      const handlerStatus = await processRazorpayEvent(event);
-      if (handlerStatus >= 500) {
-        await finalizeWebhookEvent(eventId, "failed", `handler exited ${handlerStatus}`);
-        return NextResponse.json({ error: "Webhook processing failed" }, { status: handlerStatus });
+      const outcome = await processRazorpayEvent(event);
+      if (outcome.status >= 500) {
+        await finalizeWebhookEvent(eventId, "failed", `handler exited ${outcome.status}`);
+        return NextResponse.json({ error: "Webhook processing failed" }, { status: outcome.status });
       }
-      await finalizeWebhookEvent(eventId, "processed");
-      return NextResponse.json({ received: true }, { status: handlerStatus });
+      await finalizeWebhookEvent(eventId, "processed", outcome.ledgerNote);
+      return NextResponse.json({ received: true }, { status: outcome.status });
     } catch (err) {
       logger.error("[Webhook] Internal error:", err);
       await finalizeWebhookEvent(eventId, "failed", err instanceof Error ? err.message : "handler error");

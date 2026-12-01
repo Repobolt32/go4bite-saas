@@ -10,13 +10,14 @@ export default async function SuccessPage({
   searchParams: Promise<{ order_id?: string }>;
 }) {
   const { order_id } = await searchParams;
+  const validOrderId = order_id && isValidUUID(order_id) ? order_id : null;
 
   let refundPending = false;
-  if (order_id && isValidUUID(order_id)) {
+  if (validOrderId) {
     const { data } = await supabaseAdmin
       .from('orders')
       .select('order_status, payment_status')
-      .eq('id', order_id)
+      .eq('id', validOrderId)
       .maybeSingle();
     const order = data as { order_status?: string | null; payment_status?: string | null } | null;
     refundPending =
@@ -25,5 +26,5 @@ export default async function SuccessPage({
         ['requires_refund', 'refund_processing', 'refunded'].includes(order.payment_status ?? ''));
   }
 
-  return <SuccessContent orderId={order_id ?? null} refundPending={refundPending} />;
+  return <SuccessContent orderId={validOrderId} refundPending={refundPending} />;
 }

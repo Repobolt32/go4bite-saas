@@ -1,3 +1,4 @@
+import { requireAdminSession } from '@/lib/adminGuard';
 import { supabase } from '@/lib/supabase';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import MenuManagementClient from '@/components/admin/MenuManagementClient';
@@ -7,6 +8,8 @@ import { CategoryData, MenuItem } from '@/types/menu';
 export const dynamic = 'force-dynamic';
 
 export default async function AdminMenuPage() {
+  await requireAdminSession();
+
   const [
     { data: menuItems, error: menuError },
     { data: categories, error: catError },

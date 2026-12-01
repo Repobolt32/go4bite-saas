@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   mockIsConfigured: vi.fn(async () => false),
 }));
 
-vi.mock('@/app/actions/ownerActions', () => ({
+vi.mock('@/lib/refundRecovery', () => ({
   runRefundRecovery: mocks.runRefundRecovery,
 }));
 

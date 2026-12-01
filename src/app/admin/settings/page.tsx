@@ -8,8 +8,9 @@ import PrinterSettingsTab from '@/components/admin/PrinterSettingsTab';
 import OrderSettingsForm from '@/components/admin/OrderSettingsForm';
 import PayoutSettingsForm from '@/components/admin/PayoutSettingsForm';
 import DeliverySettingsForm from '@/components/admin/DeliverySettingsForm';
+import TotpSettings from '@/components/admin/TotpSettings';
 import Link from 'next/link';
-import { Info, CreditCard, Lock, Printer, Timer, IndianRupee, Truck } from 'lucide-react';
+import { Info, CreditCard, Lock, Printer, Timer, IndianRupee, Truck, Shield } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,14 +24,15 @@ export default async function AdminSettingsPage({
   const coords = await getRestoCoordinatesFromDb().catch(() => null);
   const params = await searchParams;
   const raw = params.tab;
-  const activeTab = (['info', 'orders', 'payments', 'password', 'printer', 'payout', 'delivery'].includes(raw as string) ? raw : 'info') as
+  const activeTab = (['info', 'orders', 'payments', 'password', 'printer', 'payout', 'delivery', 'security'].includes(raw as string) ? raw : 'info') as
     | 'info'
     | 'orders'
     | 'payments'
     | 'password'
     | 'printer'
     | 'payout'
-    | 'delivery';
+    | 'delivery'
+    | 'security';
 
   return (
     <div className="space-y-8">
@@ -124,6 +126,18 @@ export default async function AdminSettingsPage({
           <Lock size={16} />
           Change Password
         </Link>
+        <Link
+          href="/admin/settings?tab=security"
+          aria-current={activeTab === 'security' ? 'page' : undefined}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
+            activeTab === 'security'
+              ? 'bg-primary text-white shadow-xl shadow-primary/20'
+              : 'bg-white border border-slate-200 text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          <Shield size={16} />
+          Security
+        </Link>
       </nav>
 
       <div className="h-px bg-slate-200" />
@@ -140,6 +154,7 @@ export default async function AdminSettingsPage({
       {activeTab === 'printer' && <PrinterSettingsTab />}
       {activeTab === 'payments' && <PaymentsSettingsForm />}
       {activeTab === 'password' && <ChangePasswordForm />}
+      {activeTab === 'security' && <TotpSettings />}
     </div>
   );
 }

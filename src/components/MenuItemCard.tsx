@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from 'react';
+import { useState, type MouseEvent } from 'react';
 import { MenuItem } from '@/types/menu';
 import { Plus, Minus, ImageOff, Star } from 'lucide-react';
 import Image from 'next/image';
@@ -28,6 +28,10 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating, 
   const imageSrc = imgError ? DEFAULT_FOOD_IMAGE : (item.image_url || DEFAULT_FOOD_IMAGE);
   
   const isVeg = item.is_veg ?? true;
+
+  const handleStepperDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.detail === 2) onAdd();
+  };
 
   return (
     <div
@@ -89,9 +93,15 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating, 
           {!item.image_url && (
             <div className="ml-auto min-w-0">
               {quantity > 0 ? (
-                <div className="flex items-center bg-white rounded-store-pill p-0.5 border border-store-muted/15 shadow-sm overflow-hidden">
+                <div
+                  className="flex items-center bg-white rounded-store-pill p-0.5 border border-store-muted/15 shadow-sm overflow-hidden"
+                  onClick={handleStepperDoubleClick}
+                >
                   <button
-                    onClick={onRemove}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onRemove();
+                    }}
                     aria-label={`Remove one ${item.name}`}
                     className="p-1.5 sm:p-2 hover:bg-store-bg rounded-full text-store-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-accent focus-visible:ring-offset-2"
                   >
@@ -99,7 +109,10 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating, 
                   </button>
                   <span className="w-8 text-center font-bold text-sm text-store-ink font-body" aria-label={`Quantity: ${quantity}`}>{quantity}</span>
                   <button
-                    onClick={onAdd}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onAdd();
+                    }}
                     aria-label={`Add one more ${item.name}`}
                     className="p-1.5 sm:p-2 bg-store-accent text-white rounded-full shadow-md hover:opacity-90 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-accent focus-visible:ring-offset-2"
                   >
@@ -150,9 +163,13 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating, 
                 initial={{ scale: 0.8, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 className="flex items-center bg-white rounded-store-pill p-0.5 border border-store-muted/15 shadow-lg overflow-hidden"
+                onClick={handleStepperDoubleClick}
               >
                 <button
-                  onClick={onRemove}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onRemove();
+                  }}
                   aria-label={`Remove one ${item.name}`}
                   className="p-1.5 hover:bg-store-bg rounded-full text-store-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-accent focus-visible:ring-offset-2"
                 >
@@ -160,7 +177,10 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating, 
                 </button>
                 <span className="w-7 text-center font-bold text-sm text-store-ink font-body" aria-label={`Quantity: ${quantity}`}>{quantity}</span>
                 <button
-                  onClick={onAdd}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onAdd();
+                  }}
                   aria-label={`Add one more ${item.name}`}
                   className="p-1.5 bg-store-accent text-white rounded-full shadow-sm hover:opacity-90 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-store-accent focus-visible:ring-offset-2"
                 >

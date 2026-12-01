@@ -7,6 +7,7 @@ vi.mock('next/headers', () => ({
 }));
 
 import * as actions from '@/app/actions/distanceActions';
+import * as routes from '@/lib/distanceRoutes';
 import { fetchRoutePolyline } from '@/lib/routePolyline';
 import { _store } from '@/lib/rateLimit';
 
@@ -33,21 +34,29 @@ describe('route polyline exposure — trip-line after fix', () => {
     expect('fetchRoutePolyline' in actions).toBe(false);
   });
 
+  it('exposes only the delivery-fee quote as a public server action', () => {
+    expect('quoteDeliveryFee' in actions).toBe(true);
+    expect('getGoogleMapsRouteData' in actions).toBe(false);
+    expect('getGoogleMapsRouteDataForAddress' in actions).toBe(false);
+    expect('getGoogleMapsTripRouteData' in actions).toBe(false);
+    expect('getGoogleMapsRouteMatrixData' in actions).toBe(false);
+  });
+
   it('still works as an internal lib function', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(routeResponse());
     await expect(fetchRoutePolyline(24.79, 85.01, 24.8, 85.02)).resolves.toBe('ENCODED');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the per-IP throttle on the public route-data action', async () => {
+  it('keeps the per-IP throttle on the internal route helper', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(routeResponse());
     await Promise.all(
-      Array.from({ length: 65 }, () => actions.getGoogleMapsRouteData(24.79, 85.01, 24.8, 85.02))
+      Array.from({ length: 65 }, () => routes.getGoogleMapsRouteData(24.79, 85.01, 24.8, 85.02))
     );
     expect(fetchMock).toHaveBeenCalledTimes(60);
   });
 
-  it('caps the public matrix action at 625 billed elements', async () => {
+  it('caps the internal matrix helper at 625 billed elements', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       ({
         ok: true,
@@ -55,7 +64,7 @@ describe('route polyline exposure — trip-line after fix', () => {
       }) as unknown as Response,
     );
     const points = Array.from({ length: 26 }, (_, i) => ({ lat: 24.8 + i * 0.01, lng: 85.02 }));
-    const res = await actions.getGoogleMapsRouteMatrixData(points, points);
+    const res = await routes.getGoogleMapsRouteMatrixData(points, points);
     expect(res).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });

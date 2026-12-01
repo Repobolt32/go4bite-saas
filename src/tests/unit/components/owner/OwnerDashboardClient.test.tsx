@@ -1,7 +1,9 @@
-import { render, act } from '@testing-library/react';
+import { render, act, screen } from '@testing-library/react';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getBatchRecommendations, getLostBatchAlerts, getOrdersForOwner } from '@/app/actions/ownerActions';
+import { toOrderRecord } from '@/types/orders';
+import type { OrderRow } from '@/types/orders';
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -34,6 +36,21 @@ vi.mock('@/app/actions/ownerActions', () => ({
   getRiderInfoById: vi.fn(() => Promise.resolve(null)),
   getWeeklyRiderPayouts: vi.fn(() => Promise.resolve({ success: true, data: [] })),
 }));
+
+const staleOrderRow = {
+  id: '00000000-0000-0000-0000-000000000001',
+  friendly_id: '#1001',
+  customer_name: 'Stale Customer',
+  customer_phone: '9876543210',
+  delivery_address: '123 Test St',
+  order_status: 'confirmed',
+  payment_status: 'pending',
+  payment_method: 'cod',
+  total_amount: 500,
+  items: [{ name: 'Test Item', quantity: 1, price: 500 }],
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+} as unknown as OrderRow;
 
 describe('OwnerDashboardClient poll gate (F1)', () => {
   beforeEach(() => {
@@ -78,5 +95,28 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
 
     expect(getBatchRecommendations).toHaveBeenCalled();
     expect(getLostBatchAlerts).toHaveBeenCalled();
+  });
+
+  it('drops a pending row accepted elsewhere when the tab becomes visible', async () => {
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    vi.mocked(getOrdersForOwner).mockResolvedValue({
+      success: true,
+      data: [{ ...staleOrderRow, order_status: 'preparing' }],
+    });
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[toOrderRecord(staleOrderRow)]}
+        initialOnlineStatus={true}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /accept/i })).toBeInTheDocument();
+
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(screen.queryByRole('button', { name: /accept/i })).not.toBeInTheDocument();
   });
 });

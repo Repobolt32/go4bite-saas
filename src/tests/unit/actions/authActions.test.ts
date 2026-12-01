@@ -64,10 +64,12 @@ import { login, logout, changePassword } from '@/app/actions/authActions';
 import { checkLicense } from '@/lib/license';
 
 const ACTUAL_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-password';
+process.env.ADMIN_PASSWORD = ACTUAL_PASSWORD;
 
 describe('authActions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    process.env.ADMIN_PASSWORD = ACTUAL_PASSWORD;
     mockHeadersGet = vi.fn();
     supabaseMocks.mockFrom.mockReturnValue({
       select: supabaseMocks.mockSelect,
@@ -77,7 +79,12 @@ describe('authActions', () => {
     supabaseMocks.mockEq.mockReturnValue({ maybeSingle: supabaseMocks.mockMaybeSingle });
     supabaseMocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
     supabaseMocks.mockUpsert.mockResolvedValue({ error: null });
-    supabaseMocks.mockRpc.mockResolvedValue({ data: 1, error: null });
+    supabaseMocks.mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === 'consume_auth_attempt') {
+        return { data: { allowed: true, remaining: 5, retry_after_seconds: 0 }, error: null };
+      }
+      return { data: 1, error: null };
+    });
     authMocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     authMocks.mockSignAdminSession.mockResolvedValue('mock-jwt-token');
   });
@@ -110,6 +117,7 @@ describe('authActions', () => {
     expect(mockSet).not.toHaveBeenCalled();
 
     if (original !== undefined) process.env.ADMIN_PASSWORD = original;
+    else process.env.ADMIN_PASSWORD = ACTUAL_PASSWORD;
     vi.resetModules();
   });
 
@@ -203,7 +211,12 @@ describe('login with owner password override', () => {
     supabaseMocks.mockEq.mockReturnValue({ maybeSingle: supabaseMocks.mockMaybeSingle });
     supabaseMocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
     supabaseMocks.mockUpsert.mockResolvedValue({ error: null });
-    supabaseMocks.mockRpc.mockResolvedValue({ data: 1, error: null });
+    supabaseMocks.mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === 'consume_auth_attempt') {
+        return { data: { allowed: true, remaining: 5, retry_after_seconds: 0 }, error: null };
+      }
+      return { data: 1, error: null };
+    });
     authMocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     authMocks.mockSignAdminSession.mockResolvedValue('mock-jwt-token');
   });
@@ -239,7 +252,12 @@ describe('changePassword', () => {
     supabaseMocks.mockEq.mockReturnValue({ maybeSingle: supabaseMocks.mockMaybeSingle });
     supabaseMocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
     supabaseMocks.mockUpsert.mockResolvedValue({ error: null });
-    supabaseMocks.mockRpc.mockResolvedValue({ data: 1, error: null });
+    supabaseMocks.mockRpc.mockImplementation(async (fn: string) => {
+      if (fn === 'consume_auth_attempt') {
+        return { data: { allowed: true, remaining: 5, retry_after_seconds: 0 }, error: null };
+      }
+      return { data: 1, error: null };
+    });
     authMocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     authMocks.mockSignAdminSession.mockResolvedValue('mock-jwt-token');
     vi.mocked(checkLicense).mockResolvedValue({ state: 'unconfigured' } as Awaited<ReturnType<typeof checkLicense>>);
@@ -260,10 +278,10 @@ describe('changePassword', () => {
     expect(supabaseMocks.mockUpsert).not.toHaveBeenCalled();
   });
 
-  it('rejects a new password shorter than 8 characters', async () => {
+  it('rejects a new password shorter than 12 characters', async () => {
     const result = await changePassword(ACTUAL_PASSWORD, 'short');
     expect(result.success).toBe(false);
-    expect(result.error).toContain('at least 8 characters');
+    expect(result.error).toContain('at least 12 characters');
     expect(supabaseMocks.mockUpsert).not.toHaveBeenCalled();
   });
 

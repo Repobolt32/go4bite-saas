@@ -48,7 +48,7 @@ vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 }),
 }));
 

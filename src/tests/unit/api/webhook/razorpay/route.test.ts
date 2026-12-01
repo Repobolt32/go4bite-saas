@@ -86,7 +86,7 @@ describe('razorpay webhook', () => {
   ) => {
     const mockSingle = vi.fn().mockResolvedValue({
       data: orderData,
-      error: orderData ? null : { message: 'Not found' },
+      error: orderData ? null : { message: 'Not found', code: 'PGRST116' },
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     const mockSelect = vi.fn().mockReturnValue({ eq: mockEqSelect });
@@ -584,24 +584,46 @@ describe('razorpay webhook', () => {
     expect(res.status).toBe(500);
   });
 
-  it('should return 500 when payment.failed hits a non-existent order (DB select error)', async () => {
+  it('WEB-005: acks payment.failed for a non-existent order and records the reason', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
-    const mockSingle = vi.fn().mockResolvedValue({ data: null, error: { message: 'Not found' } });
+    const finalizeCalls: Array<{ p_event_id: string; p_status: string; p_last_error?: string | null }> = [];
+    mocks.mockRpc.mockImplementation(async (name: string, args: unknown) => {
+      if (name === 'claim_webhook_event') return { data: 'claimed', error: null };
+      if (name === 'finalize_webhook_event') {
+        finalizeCalls.push(args as { p_event_id: string; p_status: string; p_last_error?: string | null });
+        return { data: true, error: null };
+      }
+      return { data: true, error: null };
+    });
+
+    const mockSingle = vi.fn().mockResolvedValue({ data: null, error: { message: 'Not found', code: 'PGRST116' } });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     const mockSelect = vi.fn().mockReturnValue({ eq: mockEqSelect });
     mocks.mockFrom.mockReturnValue({ select: mockSelect });
 
-    const payload = {
-      event: 'payment.failed',
-      payload: {
-        payment: {
-          entity: { id: 'pay_orphan', order_id: 'rzp_orphan', error_description: 'Timeout' },
-        },
-      },
-    };
+    const req = {
+      text: () =>
+        Promise.resolve(
+          JSON.stringify({
+            event: 'payment.failed',
+            payload: { payment: { entity: { id: 'pay_orphan', order_id: 'rzp_orphan', error_description: 'Timeout' } } },
+          })
+        ),
+      headers: new Map([
+        ['x-razorpay-signature', 'valid-sig'],
+        ['x-razorpay-event-id', 'evt_unknown_failed'],
+      ]),
+    } as unknown as NextRequest;
 
-    const res = await POST(createRequest(payload, 'valid-sig'));
-    expect(res.status).toBe(500);
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    expect(finalizeCalls).toEqual([
+      {
+        p_event_id: 'evt_unknown_failed',
+        p_status: 'processed',
+        p_last_error: expect.stringContaining('rzp_orphan'),
+      },
+    ]);
   });
 
   it('should return 500 when payment.captured DB update errors', async () => {
@@ -943,7 +965,7 @@ describe('razorpay webhook', () => {
   ) => {
     const mockSingle = vi.fn().mockResolvedValue({
       data: orderData,
-      error: orderData ? null : { message: 'Not found' },
+      error: orderData ? null : { message: 'Not found', code: 'PGRST116' },
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     return { mockSingle, mockEqSelect };
@@ -1103,18 +1125,45 @@ describe('razorpay webhook', () => {
     expect(mockUpdate).toHaveBeenCalledWith({ payment_status: 'refund_processing' }, { count: 'exact' });
   });
 
-  it('HUNT-015b: untraceable provider refund is acked without crashing', async () => {
+  it('WEB-012: acks an untraceable provider refund and persists the orphan reason', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    const finalizeCalls: Array<{ p_event_id: string; p_status: string; p_last_error?: string | null }> = [];
+    mocks.mockRpc.mockImplementation(async (name: string, args: unknown) => {
+      if (name === 'claim_webhook_event') return { data: 'claimed', error: null };
+      if (name === 'finalize_webhook_event') {
+        finalizeCalls.push(args as { p_event_id: string; p_status: string; p_last_error?: string | null });
+        return { data: true, error: null };
+      }
+      return { data: true, error: null };
+    });
     const { mockEqSelect } = refundLookup(null);
     mocks.mockFrom.mockReturnValue({ select: vi.fn().mockReturnValue({ eq: mockEqSelect }) });
 
-    const res = await POST(
-      createRequest(
-        { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_x', payment_id: 'pay_orphan', status: 'processed' } } } },
-        'valid-sig'
-      )
-    );
+    const req = {
+      text: () =>
+        Promise.resolve(
+          JSON.stringify({
+            event: 'refund.processed',
+            payload: {
+              refund: { entity: { id: 'rfnd_x', payment_id: 'pay_orphan', status: 'processed' } },
+            },
+          })
+        ),
+      headers: new Map([
+        ['x-razorpay-signature', 'valid-sig'],
+        ['x-razorpay-event-id', 'evt_orphan_refund'],
+      ]),
+    } as unknown as NextRequest;
+
+    const res = await POST(req);
     expect(res.status).toBe(200);
+    expect(finalizeCalls).toEqual([
+      {
+        p_event_id: 'evt_orphan_refund',
+        p_status: 'processed',
+        p_last_error: expect.stringContaining('pay_orphan'),
+      },
+    ]);
   });
 
   it('I-2: retry-after-500: handler failure records failed then reclaim reruns handler to processed', async () => {

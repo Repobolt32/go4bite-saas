@@ -1,6 +1,7 @@
 // @vitest-environment node
 /**
- * P3 live VC: the auto-reject sweep must obey restaurant_settings.auto_reject_minutes.
+ * P3 live VC: the auto-reject sweep must obey per-tenant
+ * restaurant_settings_v2.auto_reject_minutes (default 30, floor 10).
  * Runs inside a transaction that is rolled back, so it can exercise the real
  * pg_cron function without touching live orders.
  */
@@ -11,8 +12,8 @@ const rawUrl = process.env.SUPABASE_DB_URL || '';
 const dbUrl = rawUrl.includes(':5432') ? rawUrl.replace(':5432', ':6543') : rawUrl;
 const isDBConfigured = dbUrl.length > 0 && !dbUrl.includes('your-project');
 
-describe.skipIf(!isDBConfigured)('P3 auto-reject window honours the owner setting', () => {
-  it('cancels confirmed orders older than the configured window, and only those', async () => {
+describe.skipIf(!isDBConfigured)('P3 auto-reject window honours per-tenant v2 settings (V3.11)', () => {
+  it('cancels confirmed orders older than each tenant configured window independently', async () => {
     const client = new pg.Client({
       connectionString: dbUrl,
       ssl: { rejectUnauthorized: false },
@@ -20,50 +21,116 @@ describe.skipIf(!isDBConfigured)('P3 auto-reject window honours the owner settin
     await client.connect();
     try {
       await client.query('BEGIN');
+      const slugBase = `zz-p3-${Date.now().toString(36)}`;
+      const resA = await client.query(
+        'SELECT public.provision_tenant($1, $2) AS id',
+        [`${slugBase}-a`, 'Tenant A']
+      );
+      const resB = await client.query(
+        'SELECT public.provision_tenant($1, $2) AS id',
+        [`${slugBase}-b`, 'Tenant B']
+      );
+      const tenantA = resA.rows[0].id as string;
+      const tenantB = resB.rows[0].id as string;
+
       await client.query(
-        'UPDATE public.restaurant_settings SET auto_reject_minutes = $1, updated_at = now() WHERE id = 1',
-        [30]
+        `INSERT INTO public.restaurant_settings_v2 (restaurant_id, auto_reject_minutes)
+         VALUES ($1, 20), ($2, 60)
+         ON CONFLICT (restaurant_id) DO UPDATE SET auto_reject_minutes = EXCLUDED.auto_reject_minutes`,
+        [tenantA, tenantB]
       );
 
-      const insert = async (label: string, minutesAgo: number) => {
+      const insert = async (tenantId: string, label: string, minutesAgo: number) => {
         const res = await client.query(
           `INSERT INTO public.orders
-             (customer_name, customer_phone, delivery_address, payment_method,
+             (restaurant_id, customer_name, customer_phone, delivery_address, payment_method,
               total_amount, items, order_status, created_at)
-           VALUES ($1, '9000000001', 'P3 VC address', 'cod', 100, '[]'::jsonb,
-                   'confirmed', now() - ($2 || ' minutes')::interval)
+           VALUES ($1, $2, '9000000001', 'P3 VC address', 'cod', 100, '[]'::jsonb,
+                   'confirmed', now() - ($3 || ' minutes')::interval)
            RETURNING id`,
-          [`ZZ-P3-${label}`, String(minutesAgo)]
+          [tenantId, `ZZ-P3-${label}`, String(minutesAgo)]
         );
         return res.rows[0].id as string;
       };
 
-      const staleId = await insert('stale', 45);
-      const freshId = await insert('fresh', 10);
+      const staleA = await insert(tenantA, 'stale-a', 35);
+      const freshA = await insert(tenantA, 'fresh-a', 10);
+      const aliveB = await insert(tenantB, 'alive-b', 35);
 
       await client.query('SELECT public.auto_reject_expired_orders()');
 
       const statuses = await client.query(
         'SELECT id, order_status, cancelled_by FROM public.orders WHERE id = ANY($1::uuid[])',
-        [[staleId, freshId]]
+        [[staleA, freshA, aliveB]]
       );
       const byId = new Map(statuses.rows.map((r) => [r.id, r]));
 
-      expect(byId.get(staleId)).toMatchObject({ order_status: 'cancelled', cancelled_by: 'auto' });
-      expect(byId.get(freshId)).toMatchObject({ order_status: 'confirmed' });
+      expect(byId.get(staleA)).toMatchObject({ order_status: 'cancelled', cancelled_by: 'auto' });
+      expect(byId.get(freshA)).toMatchObject({ order_status: 'confirmed' });
+      expect(byId.get(aliveB)).toMatchObject({ order_status: 'confirmed' });
+    } finally {
+      try {
+        await client.query('ROLLBACK');
+      } finally {
+        await client.end();
+      }
+    }
+  }, 30000);
 
-      // Widening the owner setting to 90 minutes keeps a 60-minute-old order alive.
+  it('defaults restaurant_settings_v2.auto_reject_minutes to 30 minutes', async () => {
+    const client = new pg.Client({
+      connectionString: dbUrl,
+      ssl: { rejectUnauthorized: false },
+    });
+    await client.connect();
+    try {
+      const res = await client.query(
+        `SELECT column_default FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'restaurant_settings_v2'
+           AND column_name = 'auto_reject_minutes'`
+      );
+      expect(String(res.rows[0]?.column_default)).toContain('30');
+    } finally {
+      await client.end();
+    }
+  }, 30000);
+
+  it('keeps a 10-minute-old COD order alive even if the stored v2 window is below the floor', async () => {
+    const client = new pg.Client({
+      connectionString: dbUrl,
+      ssl: { rejectUnauthorized: false },
+    });
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      const resA = await client.query(
+        'SELECT public.provision_tenant($1, $2) AS id',
+        [`zz-floor-${Date.now().toString(36)}`, 'Tenant Floor']
+      );
+      const tenantA = resA.rows[0].id as string;
+
       await client.query(
-        'UPDATE public.restaurant_settings SET auto_reject_minutes = $1 WHERE id = 1',
-        [90]
+        `INSERT INTO public.restaurant_settings_v2 (restaurant_id, auto_reject_minutes)
+         VALUES ($1, 5)
+         ON CONFLICT (restaurant_id) DO UPDATE SET auto_reject_minutes = 5`,
+        [tenantA]
       );
-      const survivorId = await insert('survivor', 60);
+      const inserted = await client.query(
+        `INSERT INTO public.orders
+           (restaurant_id, customer_name, customer_phone, delivery_address, payment_method,
+            total_amount, items, order_status, created_at)
+         VALUES ($1, 'ZZ-FLOOR', '9000000002', 'P3 VC address', 'cod', 100, '[]'::jsonb,
+                 'confirmed', now() - INTERVAL '10 minutes')
+         RETURNING id`,
+        [tenantA]
+      );
       await client.query('SELECT public.auto_reject_expired_orders()');
-      const survivor = await client.query(
+      const status = await client.query(
         'SELECT order_status FROM public.orders WHERE id = $1',
-        [survivorId]
+        [inserted.rows[0].id]
       );
-      expect(survivor.rows[0]).toMatchObject({ order_status: 'confirmed' });
+      expect(status.rows[0]).toMatchObject({ order_status: 'confirmed' });
     } finally {
       try {
         await client.query('ROLLBACK');

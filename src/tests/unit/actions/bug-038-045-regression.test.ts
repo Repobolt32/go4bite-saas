@@ -56,7 +56,7 @@ vi.mock('razorpay', () => {
   return { default: MockRazorpay };
 });
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(),
   getGoogleMapsTripRouteData: vi.fn(),
 }));

@@ -24,7 +24,7 @@ vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn().mockResolvedValue({ success: false }),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2, durationSeconds: 300 }),
   getGoogleMapsRouteDataForAddress: vi.fn(),
 }));

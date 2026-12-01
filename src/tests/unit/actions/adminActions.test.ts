@@ -272,6 +272,25 @@ describe('adminActions', () => {
       expect(typeof captured.delivered_at).toBe('string');
     });
 
+    it('BUG-011: refuses admin force-delivered when a rider is assigned', async () => {
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: {
+          order_status: 'out_for_delivery',
+          payment_status: 'paid',
+          payment_method: 'cod',
+          batch_id: null,
+          rider_id: 'rider-1',
+        },
+        error: null,
+      });
+
+      const result = await updateOrderStatus(VALID_ORDER, 'delivered');
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/rider completes delivery/i);
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
     it('should return error on DB failure during update', async () => {
       mocks.mockFrom
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'created', payment_status: 'paid', payment_method: 'online' }, error: null }) }) }) })

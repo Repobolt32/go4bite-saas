@@ -105,7 +105,7 @@ vi.mock('@/lib/license', () => ({
   getLicenseState: vi.fn().mockResolvedValue('active'),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
 }));
 
@@ -1186,6 +1186,24 @@ authMocks.verifyCustomerSession.mockReset();
       expect(result.error).toContain('Invalid quantity');
     });
 
+    it('CUST-012: accepts the maximum allowed quantity of 20', async () => {
+      const result = await createOrder({
+        ...validInput,
+        items: [{ id: 'item1', name: 'Pizza', price: 200, quantity: 20 }],
+      } as OrderInput);
+      expect(result.success).toBe(true);
+    });
+
+    it('CUST-012: rejects quantity 21 with an explicit error instead of clamping', async () => {
+      const result = await createOrder({
+        ...validInput,
+        items: [{ id: 'item1', name: 'Pizza', price: 200, quantity: 21 }],
+      } as OrderInput);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Invalid quantity');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
     it('should reject order with non-existent item IDs', async () => {
       mocks.mockIn.mockResolvedValueOnce({
         data: [],
@@ -1438,6 +1456,21 @@ authMocks.verifyCustomerSession.mockReset();
         .mockResolvedValueOnce({ data: { id: 'order-1', refund_status: 'pending', payment_status: 'requires_refund' }, error: null, count: 1 });
 
       await updateRefundStatus('order-1', 'pending');
+      expect(mocks.mockUpdate).toHaveBeenCalledWith(
+        { refund_status: 'pending', payment_status: 'requires_refund' },
+        { count: 'exact' }
+      );
+    });
+
+    it('undoing a completed refund reopens it as requires_refund (BUG-010)', async () => {
+      authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: { id: 'order-1', order_status: 'cancelled', payment_status: 'refunded' }, error: null })
+        .mockResolvedValueOnce({ data: { id: 'order-1', refund_status: 'pending', payment_status: 'requires_refund' }, error: null, count: 1 });
+
+      const result = await updateRefundStatus('order-1', 'pending');
+
+      expect(result.success).toBe(true);
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         { refund_status: 'pending', payment_status: 'requires_refund' },
         { count: 'exact' }

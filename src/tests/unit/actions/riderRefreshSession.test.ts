@@ -21,7 +21,7 @@ vi.mock('@/lib/rateLimit', async (importOriginal) => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(),
   getGoogleMapsTripRouteData: vi.fn(),
 }));

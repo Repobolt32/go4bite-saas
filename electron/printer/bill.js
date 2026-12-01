@@ -84,6 +84,16 @@ function buildBill(printer, dto, width = 48) {
   printer.bold(false);
   printer.drawLine();
   printer.println(paymentLine(dto));
+  if (dto.pickupCode) {
+    printer.drawLine();
+    printer.alignCenter();
+    printer.bold(true);
+    printer.setTextDoubleHeight();
+    printer.println(`PICKUP CODE: ${dto.pickupCode}`);
+    printer.setTextNormal();
+    printer.bold(false);
+    printer.alignLeft();
+  }
   printer.println(r.billFooter || 'Thanks & Visit Again !!!');
   printer.drawLine();
   printer.cut();

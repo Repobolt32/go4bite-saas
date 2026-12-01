@@ -17,6 +17,8 @@ import DishRatingPrompt from '@/components/DishRatingPrompt';
 export default function SingleOrderPage() {
   const params = useParams();
   const [order, setOrder] = useState<OrderRecord | null>(null);
+  const [viewer, setViewer] = useState<'session' | 'link'>('session');
+  const [trackingToken, setTrackingToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [expandSignal, setExpandSignal] = useState(0);
@@ -25,6 +27,7 @@ export default function SingleOrderPage() {
   const [riderLocation, setRiderLocation] = useState<RiderLocationResult | null>(null);
   const [etaMinutes, setEtaMinutes] = useState<number | null>(null);
   const [freeWindowSeconds, setFreeWindowSeconds] = useState<number>(30);
+  const [deliveryCode, setDeliveryCode] = useState<string | null>(null);
   const [cancelPreview, setCancelPreview] = useState<CancelRefundPreview | null>(null);
   const [bgPortalNode, setBgPortalNode] = useState<HTMLDivElement | null>(null);
 
@@ -45,30 +48,33 @@ export default function SingleOrderPage() {
   }, [order?.payment_status]);
 
   const refreshPreview = useCallback(async () => {
-    if (!params.id) return;
+    if (!params.id || viewer === 'link') return;
     try {
       const res = await getCancelPreview(params.id as string);
       setCancelPreview(res.success ? res.data : null);
     } catch {
       setCancelPreview(null);
     }
-  }, [params.id]);
+  }, [params.id, viewer]);
 
   useEffect(() => {
     refreshPreview();
   }, [refreshPreview]);
 
-  const fetchOrder = useCallback(async (): Promise<'ok' | 'not_found' | 'server_error' | 'rate_limited'> => {
+  const fetchOrder = useCallback(async (tokenOverride?: string | null): Promise<'ok' | 'not_found' | 'server_error' | 'rate_limited'> => {
     if (!params.id) return 'not_found';
     try {
-      const result = await getOrderTrackingData(params.id as string);
+      const activeToken = tokenOverride !== undefined ? tokenOverride : trackingToken;
+      const result = await getOrderTrackingData(params.id as string, activeToken || undefined);
       if (result.success) {
         setOrder(result.order);
+        setViewer(result.viewer);
         orderStatusRef.current = result.order.order_status;
         setServerNow(result.serverNow);
         setRiderLocation(result.riderLocation);
         setEtaMinutes(result.order.eta_minutes ?? null);
         setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
+        setDeliveryCode(result.deliveryCode ?? null);
         setLoadError(false);
         setLoading(false);
         return 'ok';
@@ -80,10 +86,13 @@ export default function SingleOrderPage() {
       setLoadError(true);
       return 'server_error';
     }
-  }, [params.id]);
+  }, [params.id, trackingToken]);
 
   useEffect(() => {
     if (!params.id) return;
+
+    const urlToken = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('t') : null;
+    if (urlToken) setTrackingToken(urlToken);
 
     let attempts = 0;
     const maxAttempts = 5;
@@ -101,7 +110,7 @@ export default function SingleOrderPage() {
     };
 
     const init = async () => {
-      const success = await fetchOrder();
+      const success = await fetchOrder(urlToken);
       if (success === 'ok') {
         if (isTerminalStatus(orderStatusRef.current)) stopPolling();
         return;
@@ -109,7 +118,7 @@ export default function SingleOrderPage() {
 
       // Poll until order appears (handles newly placed orders)
       pollForLoad = setInterval(async () => {
-        const found = await fetchOrder();
+        const found = await fetchOrder(urlToken);
         if (found === 'ok') {
           if (pollForLoad) clearInterval(pollForLoad);
           setLoading(false);
@@ -133,12 +142,14 @@ export default function SingleOrderPage() {
     // IB5: Single unified poll chain fetching order + serverNow + rider location together.
     if (!stopped) {
       pollInterval = setInterval(async () => {
-        const result = await getOrderTrackingData(params.id as string);
+        const result = await getOrderTrackingData(params.id as string, urlToken || undefined);
         if (result.success) {
+          setViewer(result.viewer);
           setServerNow(result.serverNow);
           setRiderLocation(result.riderLocation);
           setEtaMinutes(result.order.eta_minutes ?? null);
           setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
+          setDeliveryCode(result.deliveryCode ?? null);
           if (
             result.order.order_status !== orderStatusRef.current ||
             result.order.payment_status !== paymentStatusRef.current
@@ -243,13 +254,15 @@ export default function SingleOrderPage() {
 
       {/* Floating order identity over the map (same content/classes as before) */}
       <div className="pointer-events-none absolute inset-x-4 top-20 z-10 flex flex-col items-start gap-3 sm:inset-x-6 md:inset-x-12">
-        <Link
-          href={`/track/${order.customer_phone}`}
-          className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 shadow-md text-gray-400 font-bold hover:text-primary transition-colors"
-        >
-          <ChevronLeft size={18} />
-          Back to List
-        </Link>
+        {viewer !== 'link' && (
+          <Link
+            href={`/track/${order.customer_phone}`}
+            className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 shadow-md text-gray-400 font-bold hover:text-primary transition-colors"
+          >
+            <ChevronLeft size={18} />
+            Back to List
+          </Link>
+        )}
         <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-bento bg-white/95 px-5 py-4 shadow-lg">
           <h2 className="font-heading text-3xl sm:text-4xl font-bold text-gray-900 tracking-tight">{order.friendly_id}</h2>
         </div>
@@ -278,9 +291,10 @@ export default function SingleOrderPage() {
             initialPaymentMethod={order.payment_method}
             refundedAmount={order.refunded_amount}
             initialRefundAmount={order.cancellation_refund_amount}
-            cancelPreview={cancelPreview}
-            onRefreshPreview={refreshPreview}
+            cancelPreview={viewer === 'link' ? null : cancelPreview}
+            onRefreshPreview={viewer === 'link' ? undefined : refreshPreview}
             freeWindowSeconds={freeWindowSeconds}
+            initialDeliveryCode={deliveryCode}
             createdAt={order.created_at}
             serverNow={serverNow}
             riderLocationProp={riderLocation && riderLocation.success ? riderLocation.location : null}
@@ -289,8 +303,8 @@ export default function SingleOrderPage() {
             mapPortalNode={bgPortalNode}
             onRequestExpandSheet={() => setExpandSignal((n) => n + 1)}
             onRequestCollapseSheet={() => setCollapseSignal((n) => n + 1)}
-            onCancel={handleCancel}
-            onSendHelp={handleSendHelp}
+            onCancel={viewer === 'link' ? undefined : handleCancel}
+            onSendHelp={viewer === 'link' ? undefined : handleSendHelp}
           />
 
           <div className="mt-6 bg-white p-5 sm:p-8 rounded-bento shadow-xl shadow-gray-200 border border-gray-100">
@@ -354,7 +368,7 @@ export default function SingleOrderPage() {
             <p className="text-gray-900 font-bold leading-relaxed">{order.delivery_address}</p>
           </div>
 
-          {order.order_status === 'delivered' && (
+          {order.order_status === 'delivered' && viewer !== 'link' && (
             <DishRatingPrompt
               orderId={order.id}
               items={order.items

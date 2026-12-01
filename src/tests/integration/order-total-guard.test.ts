@@ -50,6 +50,36 @@ describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
     expect(Number((row as { total_amount: number }).total_amount)).toBe(245);
   });
 
+  it('DBI-004: rejects a display-items snapshot that disagrees with the line payload', async () => {
+    admin = createClient(supabaseUrl, serviceKey);
+    const p_order = {
+      customer_name: TAG,
+      customer_phone: '9000000002',
+      delivery_address: 'verify address, Test City',
+      items: [{ name: 'X', price: 100, quantity: 2 }],
+      total_amount: 200,
+      payment_method: 'cod',
+      payment_status: 'pending',
+      order_status: 'confirmed',
+      lat: 24.79,
+      lng: 85.0,
+      delivery_fee: 0,
+      discount_amount: 0,
+    };
+    const p_items = [{ menu_item_id: null, price_at_order: 150, quantity: 2 }];
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: orderId, error } = await admin.rpc('create_order_with_items' as any, {
+      p_order,
+      p_items,
+    });
+    if (orderId) createdIds.push(orderId as string);
+
+    expect(orderId).toBeNull();
+    expect(error).not.toBeNull();
+    expect(error?.message).toMatch(/do not match/i);
+  });
+
   afterAll(async () => {
     if (!isDBConfigured) return;
     const svc = createClient(supabaseUrl, serviceKey);

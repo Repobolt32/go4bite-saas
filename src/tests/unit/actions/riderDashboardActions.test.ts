@@ -64,6 +64,22 @@ describe('getRiderDashboardData', () => {
     expect(fromMock).not.toHaveBeenCalled();
   });
 
+  it('DB unavailable during token verify → transient response, not authExpired', async () => {
+    mocks.verifyRiderToken.mockResolvedValue({
+      success: false,
+      error: 'Service Unavailable',
+      unavailable: true,
+    });
+    const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
+    const res = await getRiderDashboardData('tok', RIDER);
+    expect(res).toEqual({
+      success: false,
+      authExpired: false,
+      error: 'Dashboard refresh temporarily unavailable',
+    });
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
   it('token/other-rider mismatch or bad uuid → authExpired', async () => {
     mocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: 'other', name: '', phone: '' } });
     const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');

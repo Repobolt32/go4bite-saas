@@ -60,7 +60,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
 }));
 
@@ -103,7 +103,13 @@ describe('Order Lifecycle State Machine Tests', () => {
   const mockRiderLocationQuery = {
     select: () => ({
       eq: () => ({
-        single: () => Promise.resolve({ data: { current_location: { lat: 24.79, lng: 85.01 } }, error: null })
+        single: () => Promise.resolve({
+          data: {
+            current_location: { lat: 24.79, lng: 85.01 },
+            location_updated_at: new Date().toISOString(),
+          },
+          error: null,
+        })
       })
     })
   };
@@ -412,7 +418,7 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           cancellation_stage: 3,
-          cancellation_refund_amount: 200,
+          cancellation_refund_amount: 190.48,
         }),
       );
       expect(refundMocks.executeRefund).not.toHaveBeenCalled();
@@ -425,7 +431,7 @@ describe('Order Lifecycle State Machine Tests', () => {
       );
     });
 
-    it('GST-22: allows customer cancel from out_for_delivery on exclusive order and defers stage-3 refund (210)', async () => {
+    it('GST-22: allows customer cancel from out_for_delivery on exclusive order and defers stage-3 refund (200)', async () => {
       mocks.mockSingle
         .mockResolvedValueOnce({
           data: {
@@ -468,7 +474,7 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           cancellation_stage: 3,
-          cancellation_refund_amount: 210,
+          cancellation_refund_amount: 200,
         }),
       );
       expect(refundMocks.executeRefund).not.toHaveBeenCalled();
@@ -521,10 +527,10 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           cancellation_stage: 3,
-          cancellation_refund_amount: 200,
+          cancellation_refund_amount: 190.48,
         }),
       );
-      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 200);
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 190.48);
       expect(mocks.mockInsert).not.toHaveBeenCalled();
     });
 

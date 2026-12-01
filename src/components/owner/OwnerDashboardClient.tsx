@@ -44,7 +44,7 @@ export default function OwnerDashboardClient({
   const [pendingReturnIds, setPendingReturnIds] = useState<Set<string>>(new Set());
   useEffect(() => { setPrintReady(canPrint()); }, []);
 
-  // Active ?q= search, read through a ref so the 5s poll effect below keeps
+  // Active ?q= search, read through a ref so the 15s poll effect below keeps
   // its [] deps (no interval teardown per keystroke) yet always polls with
   // the latest query. useSearchParams() is null outside a Suspense boundary
   // (unit tests) — treat as no filter.
@@ -98,6 +98,46 @@ export default function OwnerDashboardClient({
     }
   }, []);
 
+  const refreshOrders = useCallback(async () => {
+    try {
+      const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
+      if (!res.success || !res.data) return;
+      const freshOrders = res.data.map(toOrderRecord);
+
+      if (pendingOrderIdsRef.current.size === 0) {
+        setOrders((prev) => (listsEqualById(prev, freshOrders) ? prev : freshOrders));
+      } else {
+        setOrders((prev) => {
+          const pending = pendingOrderIdsRef.current;
+          const freshFiltered = freshOrders.filter((o) => !pending.has(o.id));
+          const keep = prev.filter((o) => pending.has(o.id));
+          const keepIds = new Set(keep.map((o) => o.id));
+          const merged = [...freshFiltered.filter((o) => !keepIds.has(o.id)), ...keep];
+          return listsEqualById(prev, merged) ? prev : merged;
+        });
+      }
+
+      // A dispatch error is stale once its order leaves ready.
+      setDispatchErrors((prev) => {
+        if (prev.size === 0) return prev;
+        const readyIds = new Set(
+          freshOrders.filter((o) => o.order_status === 'ready').map((o) => o.id),
+        );
+        let changed = false;
+        const next = new Map(prev);
+        for (const id of next.keys()) {
+          if (!readyIds.has(id)) {
+            next.delete(id);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    } catch (err) {
+      logger.error('[OwnerDashboardClient] order refresh failed:', err);
+    }
+  }, []);
+
   useEffect(() => {
     setOrders(initialOrders);
   }, [initialOrders]);
@@ -111,38 +151,7 @@ export default function OwnerDashboardClient({
     let cancelled = false;
     const pollInterval = setInterval(async () => {
       if (document.hidden) return; // F1: backgrounded tab must not spend Google Routes quota
-      const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
-      if (!cancelled && res.success && res.data) {
-        const freshOrders = res.data.map(toOrderRecord);
-        if (pendingOrderIdsRef.current.size === 0) {
-          setOrders((prev) => (listsEqualById(prev, freshOrders) ? prev : freshOrders));
-        } else {
-          setOrders((prev) => {
-            const pending = pendingOrderIdsRef.current;
-            const freshFiltered = freshOrders.filter((o) => !pending.has(o.id));
-            const keep = prev.filter((o) => pending.has(o.id));
-            const keepIds = new Set(keep.map((o) => o.id));
-            const merged = [...freshFiltered.filter((o) => !keepIds.has(o.id)), ...keep];
-            return listsEqualById(prev, merged) ? prev : merged;
-          });
-        }
-        // A dispatch error is stale once its order leaves ready.
-        setDispatchErrors((prev) => {
-          if (prev.size === 0) return prev;
-          const readyIds = new Set(
-            freshOrders.filter((o) => o.order_status === 'ready').map((o) => o.id),
-          );
-          let changed = false;
-          const next = new Map(prev);
-          for (const id of next.keys()) {
-            if (!readyIds.has(id)) {
-              next.delete(id);
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
+      await refreshOrders();
       if (!cancelled) await refreshRecommendations();
       if (!cancelled) await refreshLostBatchAlerts();
       if (!cancelled) await refreshPendingReturns();
@@ -152,19 +161,20 @@ export default function OwnerDashboardClient({
       cancelled = true;
       clearInterval(pollInterval);
     };
-  }, []);
+  }, [refreshOrders, refreshRecommendations, refreshLostBatchAlerts, refreshPendingReturns]);
 
   // F1: when the tab becomes visible again, refresh immediately instead of
-  // waiting up to 5s for the next tick.
+  // waiting up to 15s for the next tick.
   useEffect(() => {
     const onVisible = () => {
       if (document.hidden) return;
+      void refreshOrders();
       refreshRecommendations();
       refreshLostBatchAlerts();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, []);
+  }, [refreshOrders, refreshLostBatchAlerts, refreshRecommendations]);
 
   // Polling is the sole sync mechanism (Realtime on views never fires; see BUG-021).
 

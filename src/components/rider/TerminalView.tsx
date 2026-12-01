@@ -38,6 +38,7 @@ interface ActiveOrder {
   batch_id: string | null;
   batch_index: number | null;
   rider_accepted_at?: string | null;
+  delivery_code_required?: boolean | null;
 }
 
 
@@ -53,7 +54,7 @@ interface TerminalViewProps {
   actionLoading: boolean;
   onToggleOnline: () => void;
   onStartRiding: (orderId: string) => void;
-  onDelivered: (orderId: string) => Promise<{ success: boolean; error?: string }>;
+  onDelivered: (orderId: string, deliveryCode?: string) => Promise<{ success: boolean; error?: string }>;
   onAcceptBroadcast: () => void;
   pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
   restoLat?: number | null;
@@ -483,7 +484,7 @@ export default function TerminalView({
             order={confirmingOrder}
             isOpen={true}
             onClose={() => setConfirmingOrderId(null)}
-            onConfirm={() => onDelivered(confirmingOrder.id)}
+            onConfirm={(code) => onDelivered(confirmingOrder.id, code)}
           />
         );
       })()}

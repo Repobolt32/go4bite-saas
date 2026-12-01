@@ -3,10 +3,12 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const db = vi.hoisted(() => ({ from: vi.fn() }));
 const authMocks = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
 const credsMocks = vi.hoisted(() => ({ getDeploymentTenantId: vi.fn() }));
+const otpMocks = vi.hoisted(() => ({ decryptPickupOtp: vi.fn() }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
 vi.mock('@/lib/razorpayCredentials', () => ({ getDeploymentTenantId: credsMocks.getDeploymentTenantId }));
+vi.mock('@/lib/pickupOtp', () => ({ decryptPickupOtp: otpMocks.decryptPickupOtp }));
 vi.mock('@/lib/logger', () => ({
   logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
 }));
@@ -39,12 +41,21 @@ const profileRow = {
   fssai_license: '12345678901234', gst_rate: 5, bill_footer: 'Thanks', tax_enabled: true,
 };
 
-function mockTables(order: Partial<typeof orderRow> | null, profile: typeof profileRow | null) {
+function mockTables(
+  order: Partial<typeof orderRow> | null,
+  profile: typeof profileRow | null,
+  codeRow: { code_enc: string; closed_at: string | null } | null = null,
+) {
   db.from.mockImplementation((table: string) => ({
     select: () => ({
       eq: () => ({
         maybeSingle: async () => ({
-          data: table === 'orders' ? (order ?? null) : profile,
+          data:
+            table === 'orders'
+              ? (order ?? null)
+              : table === 'order_pickup_codes'
+                ? codeRow
+                : profile,
           error: null,
         }),
       }),
@@ -55,6 +66,7 @@ function mockTables(order: Partial<typeof orderRow> | null, profile: typeof prof
 beforeEach(() => {
   authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true });
   credsMocks.getDeploymentTenantId.mockReset().mockResolvedValue(TENANT);
+  otpMocks.decryptPickupOtp.mockReset().mockReturnValue('482913');
   db.from.mockReset();
 });
 
@@ -123,5 +135,74 @@ describe('getOrderForPrint', () => {
       name: '', address: '', city: '', state: '', pincode: '', phone: '', gstin: '',
       fssaiLicense: '', gstRate: 5, billFooter: '', taxEnabled: false,
     });
+  });
+
+  it('attaches the active pickup code for a preparing order', async () => {
+    mockTables(orderRow, profileRow, { code_enc: 'enc', closed_at: null });
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.success).toBe(true);
+    expect(res.data?.pickupCode).toBe('482913');
+    expect(otpMocks.decryptPickupOtp).toHaveBeenCalledWith('enc');
+  });
+
+  it('attaches the active pickup code for a ready order too', async () => {
+    mockTables({ ...orderRow, order_status: 'ready' }, profileRow, { code_enc: 'enc', closed_at: null });
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.success).toBe(true);
+    expect(res.data?.pickupCode).toBe('482913');
+    expect(otpMocks.decryptPickupOtp).toHaveBeenCalledWith('enc');
+  });
+
+  it('omits the code when it cannot be decrypted', async () => {
+    mockTables(orderRow, profileRow, { code_enc: 'enc', closed_at: null });
+    otpMocks.decryptPickupOtp.mockReturnValue(null);
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.success).toBe(true);
+    expect(res.data?.pickupCode).toBeUndefined();
+    expect(otpMocks.decryptPickupOtp).toHaveBeenCalledWith('enc');
+  });
+
+  it('omits the code when it is closed (dispatched or cancelled)', async () => {
+    mockTables(orderRow, profileRow, { code_enc: 'enc', closed_at: '2026-10-09T07:05:00.000Z' });
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.success).toBe(true);
+    expect(res.data?.pickupCode).toBeUndefined();
+    expect(otpMocks.decryptPickupOtp).not.toHaveBeenCalled();
+  });
+
+  it('omits the code when no code row exists (pre-accept KOT print)', async () => {
+    mockTables(orderRow, profileRow, null);
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.success).toBe(true);
+    expect(res.data?.pickupCode).toBeUndefined();
+  });
+
+  it('omits the code for post-dispatch orders even if a row lingers', async () => {
+    mockTables({ ...orderRow, order_status: 'out_for_delivery' }, profileRow, {
+      code_enc: 'enc',
+      closed_at: null,
+    });
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.success).toBe(true);
+    expect(res.data?.pickupCode).toBeUndefined();
+    expect(otpMocks.decryptPickupOtp).not.toHaveBeenCalled();
+  });
+
+  it('still prints when the pickup code read fails', async () => {
+    db.from.mockImplementation((table: string) => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () =>
+            table === 'orders'
+              ? { data: orderRow, error: null }
+              : table === 'order_pickup_codes'
+                ? { data: null, error: { message: 'boom' } }
+                : { data: profileRow, error: null },
+        }),
+      }),
+    }));
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.success).toBe(true);
+    expect(res.data?.pickupCode).toBeUndefined();
   });
 });

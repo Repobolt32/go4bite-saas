@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   isRazorpayConfigured: vi.fn(async () => true),
 }));
 
-vi.mock('@/app/actions/ownerActions', () => ({
+vi.mock('@/lib/refundRecovery', () => ({
   runRefundRecovery: mocks.runRefundRecovery,
 }));
 

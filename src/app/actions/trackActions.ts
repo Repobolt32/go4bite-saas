@@ -12,6 +12,14 @@ import { CANCEL_FREE_WINDOW_SECONDS, computeCancellationRefund, resolveCancelSta
 import { loadCancellationFee } from '@/lib/orderSettings';
 import { headers } from 'next/headers';
 import { getClientIp } from '@/lib/clientIp';
+import { decryptDeliveryCode } from '@/lib/deliveryCode';
+import {
+  getTenantSlugFromHeaders,
+  requireTenant,
+  TenantResolutionError,
+  type Tenant,
+} from '@/lib/tenant';
+import { normalizeTenantSlug } from '@/lib/tenantSlug';
 
 // BUG-064 follow-up: rate limits are scoped per (client, order) so independent
 // viewers of one shared tracking link never starve each other. The legacy
@@ -386,6 +394,8 @@ export type OrderTrackingDataResult =
       riderLocation: RiderLocationResult | null;
       /** Env-derived free-cancel window (seconds) so the UI countdown matches the server. */
       freeWindowSeconds: number;
+      deliveryCode: string | null;
+      viewer: 'session' | 'link';
     }
   | {
       success: false;
@@ -397,17 +407,55 @@ export type OrderTrackingDataResult =
  * Fetches order record, fresh DB-clock serverNow, and assigned rider location in
  * a single RPC chain, rate-limited to 40/min per (client, order) so independent
  * viewers of a shared link never starve each other.
+ *
+ * Supports authorized customer session OR valid signed tracking token bound to orderId.
  */
 export async function getOrderTrackingData(
-  orderId: string
+  orderId: string,
+  trackingToken?: string
 ): Promise<OrderTrackingDataResult> {
   if (!isValidUUID(orderId)) {
     return { success: false, reason: 'not_found' };
   }
 
+  let requestTenant: Tenant | null = null;
+  let hasSlugHeader = false;
+  try {
+    hasSlugHeader = Boolean(await getTenantSlugFromHeaders());
+  } catch {
+    hasSlugHeader = false;
+  }
+  if (hasSlugHeader) {
+    try {
+      requestTenant = await requireTenant();
+    } catch (err) {
+      if (err instanceof TenantResolutionError) {
+        return { success: false, reason: 'not_found' };
+      }
+      throw err;
+    }
+  }
+
+  let viewer: 'session' | 'link' = 'session';
   const auth = await verifyCustomerSession();
-  if (!auth.success || !auth.session || !(auth.session.orderIds ?? []).includes(orderId)) {
-    return { success: false, reason: 'not_found' };
+  const sessionAllowed =
+    auth.success &&
+    auth.session &&
+    (auth.session.orderIds ?? []).includes(orderId);
+
+  if (!sessionAllowed) {
+    if (!trackingToken) {
+      return { success: false, reason: 'not_found' };
+    }
+    const { verifyTrackingToken } = await import('@/lib/trackingToken');
+    const tokenRes = await verifyTrackingToken(trackingToken);
+    if (!tokenRes.valid || tokenRes.orderId !== orderId) {
+      return { success: false, reason: 'not_found' };
+    }
+    if (requestTenant && tokenRes.restaurantId && tokenRes.restaurantId !== requestTenant.id) {
+      return { success: false, reason: 'not_found' };
+    }
+    viewer = 'link';
   }
 
   const limitResult = rateLimit(
@@ -420,7 +468,7 @@ export async function getOrderTrackingData(
 
   const { data: orderRow, error: orderErr } = await supabaseAdmin
     .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate')
+    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate, delivery_code_required, delivery_code_encrypted, delivery_code_verified_at')
     .eq('id', orderId)
     .single();
 
@@ -432,11 +480,32 @@ export async function getOrderTrackingData(
     return { success: false, reason: 'server_error' };
   }
 
-  if (!customerSessionAllowsOrder(auth.session, orderId, orderRow.customer_phone)) {
+  if (requestTenant && orderRow.restaurant_id !== requestTenant.id) {
     return { success: false, reason: 'not_found' };
   }
 
-  const orderRecord = toOrderRecord(orderRow as OrderRow);
+  if (viewer === 'session') {
+    if (!customerSessionAllowsOrder(auth.session!, orderId, orderRow.customer_phone)) {
+      return { success: false, reason: 'not_found' };
+    }
+  }
+
+  const canRevealDeliveryCode =
+    Boolean(orderRow.delivery_code_required) &&
+    orderRow.order_status === 'out_for_delivery' &&
+    !orderRow.delivery_code_verified_at;
+  const deliveryCode = canRevealDeliveryCode
+    ? decryptDeliveryCode(orderRow.delivery_code_encrypted)
+    : null;
+
+  const rawRow = { ...(orderRow as unknown as Record<string, unknown>) };
+  delete rawRow.delivery_code_hash;
+  delete rawRow.delivery_code_encrypted;
+  delete rawRow.delivery_code_attempts;
+  delete rawRow.delivery_code_locked_until;
+  delete rawRow.delivery_code_verified_at;
+
+  const orderRecord = toOrderRecord(rawRow as unknown as OrderRow);
   const serverNow = await dbServerNow();
 
   let riderLocation: RiderLocationResult | null = null;
@@ -468,5 +537,91 @@ export async function getOrderTrackingData(
     serverNow,
     riderLocation,
     freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
+    deliveryCode,
+    viewer,
   };
+}
+
+/**
+ * Returns a signed 30-day tracking URL for an order: https://<host>/<slug>/t/<token>.
+ * Session-only: only the paying customer with the order in session can mint the link.
+ * Host derives strictly from request headers; slug derives strictly from server tenant/DB.
+ */
+export async function getTrackingLink(
+  orderId: string
+): Promise<{ success: true; url: string } | { success: false; error: string }> {
+  if (!isValidUUID(orderId)) {
+    return { success: false, error: 'Invalid order ID' };
+  }
+  const auth = await verifyCustomerSession();
+  if (!auth.success || !auth.session || !(auth.session.orderIds ?? []).includes(orderId)) {
+    return { success: false, error: 'Unauthorized' };
+  }
+
+  let baseUrl: string | null = null;
+  try {
+    const { getRequestBaseUrl } = await import('@/lib/trackingToken');
+    baseUrl = getRequestBaseUrl(await headers());
+  } catch {
+    baseUrl = null;
+  }
+  if (!baseUrl) {
+    return { success: false, error: 'Tracking URL is not configured' };
+  }
+
+  let requestTenant: Tenant | null = null;
+  try {
+    if (await getTenantSlugFromHeaders()) {
+      requestTenant = await requireTenant();
+    }
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: 'Order not found' };
+    }
+    throw err;
+  }
+
+  const { data: order, error: orderErr } = await supabaseAdmin
+    .from('orders')
+    .select('id, restaurant_id')
+    .eq('id', orderId)
+    .single();
+
+  if (orderErr || !order) {
+    return { success: false, error: 'Order not found' };
+  }
+
+  let slug: string | null = null;
+  let tenantId: string | null = null;
+
+  if (requestTenant) {
+    if (order.restaurant_id !== requestTenant.id) {
+      return { success: false, error: 'Order not found' };
+    }
+    slug = requestTenant.slug;
+    tenantId = requestTenant.id;
+  } else if (order.restaurant_id) {
+    const { data: restaurant } = await supabaseAdmin
+      .from('restaurants')
+      .select('id, slug, status')
+      .eq('id', order.restaurant_id)
+      .single();
+
+    if (!restaurant || restaurant.status !== 'active') {
+      return { success: false, error: 'Order not found' };
+    }
+    slug = normalizeTenantSlug(restaurant.slug);
+    tenantId = restaurant.id;
+  }
+
+  if (!slug || !tenantId) {
+    return { success: false, error: 'Tracking URL is not configured' };
+  }
+
+  const { buildTrackingUrl } = await import('@/lib/trackingToken');
+  const url = await buildTrackingUrl(orderId, { baseUrl, slug, tenantId });
+  if (!url) {
+    return { success: false, error: 'Tracking URL is not configured' };
+  }
+  return { success: true, url };
 }

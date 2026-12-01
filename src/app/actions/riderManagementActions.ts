@@ -6,6 +6,8 @@ import { verifyAdminSession } from '@/lib/auth';
 import { revalidatePath } from 'next/cache';
 import { isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
+import { validatePasswordPolicy } from '@/lib/passwordPolicy';
+import { checkBreachedPassword } from '@/lib/breachedPassword';
 
 export async function getAllRiders() {
   const auth = await verifyAdminSession();
@@ -53,8 +55,26 @@ export async function createRider(
   if (!cleanPhone || cleanPhone.length === 0) {
     return { success: false, error: 'Phone number is required' };
   }
-  if (!cleanPassword || cleanPassword.length < 8) {
-    return { success: false, error: 'Password must be at least 8 characters' };
+  if (!cleanPassword) {
+    return { success: false, error: 'Password is required' };
+  }
+
+  const policyResult = validatePasswordPolicy(cleanPassword, {
+    identifiers: [cleanName, cleanUsername, cleanPhone],
+  });
+  if (!policyResult.valid) {
+    return { success: false, error: policyResult.error };
+  }
+
+  const breach = await checkBreachedPassword(cleanPassword);
+  if (breach === 'breached') {
+    return {
+      success: false,
+      error: 'This password has appeared in a data breach. Choose a stronger password.',
+    };
+  }
+  if (breach === 'unavailable') {
+    logger.warn('[createRider] Breached password check unavailable, proceeding');
   }
 
   try {
@@ -169,11 +189,36 @@ export async function resetRiderPassword(riderId: string, newPassword?: string) 
   }
 
   const cleanPassword = newPassword?.trim();
-  if (!cleanPassword || cleanPassword.length < 8) {
-    return { success: false, error: 'Password must be at least 8 characters' };
+  if (!cleanPassword) {
+    return { success: false, error: 'Password is required' };
   }
 
   try {
+    const { data: rider } = await supabaseAdmin
+      .from('riders')
+      .select('name, username, phone')
+      .eq('id', riderId)
+      .single();
+
+    const identifiers = [rider?.name, rider?.username, rider?.phone].filter(Boolean) as string[];
+    const policyResult = validatePasswordPolicy(cleanPassword, {
+      identifiers,
+    });
+    if (!policyResult.valid) {
+      return { success: false, error: policyResult.error };
+    }
+
+    const breach = await checkBreachedPassword(cleanPassword);
+    if (breach === 'breached') {
+      return {
+        success: false,
+        error: 'This password has appeared in a data breach. Choose a stronger password.',
+      };
+    }
+    if (breach === 'unavailable') {
+      logger.warn('[resetRiderPassword] Breached password check unavailable, proceeding');
+    }
+
     const hashedPassword = await bcrypt.hash(cleanPassword, 10);
 
     const { error } = await supabaseAdmin

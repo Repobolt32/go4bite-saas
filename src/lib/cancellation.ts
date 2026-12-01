@@ -83,7 +83,7 @@ export function computeCancellationRefund(input: CancellationRefundInput): Cance
   }
   const keptDeliveryFee = round2(Math.min(delivery, afterFee));
   return {
-    refundAmount: Math.max(0, round2(afterFee - keptDeliveryFee)),
+    refundAmount: Math.max(0, round2(afterFee - keptDeliveryFee - foodGst)),
     keptDeliveryFee,
     foodGst,
     cancellationFee: appliedFee,

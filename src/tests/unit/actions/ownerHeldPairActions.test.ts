@@ -49,7 +49,7 @@ const tripMocks = vi.hoisted(() => ({
   getGoogleMapsRouteMatrixData: vi.fn(),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: tripMocks.getGoogleMapsRouteData,
   getGoogleMapsTripRouteData: tripMocks.getGoogleMapsTripRouteData,
   getGoogleMapsRouteMatrixData: tripMocks.getGoogleMapsRouteMatrixData,

@@ -5,7 +5,18 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { rateLimit } from '@/lib/rateLimit';
 import { revalidatePath } from 'next/cache';
 import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
+import { getClientIp } from '@/lib/clientIp';
+import {
+  consumeAuthAttempt,
+  clearAuthAttempts,
+  getHashedPhoneThrottleKey,
+  tenantScopedThrottleKey,
+  RIDER_LOGIN_PHONE_POLICY,
+  RIDER_LOGIN_IP_POLICY,
+  RIDER_LOGIN_GLOBAL_POLICY,
+} from '@/lib/authThrottle';
+import { resolveAuthTenant } from '@/lib/authTenant';
 import { verifyRiderToken, verifyRiderSession, signRiderSession, refreshRiderToken as _refreshRiderToken, verifyAdminSession } from '@/lib/auth';
 
 import { calculateRiderPayout, computeSettlementBreakdown, type RiderPayoutConfig } from '@/lib/riderPayout';
@@ -16,19 +27,25 @@ import { estimateRoadRoute, estimateTripRoute, isDelayBatchable, prepRemainingMi
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
+import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
 import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
 import type { OrderRecord } from '@/types/orders';
 
-const OFFER_REJECT_COOLDOWN_SECONDS = 300;
+const OFFER_REJECT_COOLDOWN_SECONDS = 40;
 const RIDER_DB_TIMEOUT_MS = 6_000;
 
 // VC-5.2: a delivery is only payable when the rider is physically at the
 // delivery address (self-reported GPS is corroborated by the velocity cap in
 // VC-5.3) and the pickup code was verified at handover.
 const DELIVERY_ARRIVAL_TOLERANCE_KM = 0.2;
+
+// A stored fix is only delivery proof if it is recent. Background tracking
+// writes every 10 s; 60 s tolerates a few missed writes while rejecting a
+// GPS-denied fallback to an old fix. Owner override is the audited escape hatch.
+const DELIVERY_LOCATION_MAX_AGE_MS = 60_000;
 
 
 export async function verifyRiderExists(riderId: string, sessionToken?: string): Promise<{ success: boolean; error?: string }> {
@@ -115,9 +132,36 @@ export async function loginRider(phone: string, password: string) {
     const cleanPhone = phone.trim();
     const cleanPassword = password.trim();
 
+    const tenantRes = await resolveAuthTenant();
+    if (!tenantRes.ok) {
+      return { success: false, error: tenantRes.error };
+    }
+    const tenantId = tenantRes.tenant?.id ?? null;
+
     const limitResult = rateLimit(`rider_login_${cleanPhone}`, 5);
     if (!limitResult.allowed) {
       return { success: false, error: 'Too many login attempts. Please try again in 1 minute.' };
+    }
+
+    const clientHeaders = await headers();
+    const ip = getClientIp(clientHeaders);
+    const phoneKey = getHashedPhoneThrottleKey('rider:login:phone', cleanPhone, tenantId);
+    const ipKey = tenantScopedThrottleKey(tenantId, `rider:login:ip:${ip}`);
+    const globalKey = tenantScopedThrottleKey(tenantId, 'rider:login:global');
+
+    const phoneThrottle = await consumeAuthAttempt(phoneKey, RIDER_LOGIN_PHONE_POLICY);
+    if (!phoneThrottle.allowed) {
+      return { success: false, error: 'Too many login attempts. Please try again later.' };
+    }
+
+    const ipThrottle = await consumeAuthAttempt(ipKey, RIDER_LOGIN_IP_POLICY);
+    if (!ipThrottle.allowed) {
+      return { success: false, error: 'Too many login attempts. Please try again later.' };
+    }
+
+    const globalThrottle = await consumeAuthAttempt(globalKey, RIDER_LOGIN_GLOBAL_POLICY);
+    if (!globalThrottle.allowed) {
+      return { success: false, error: 'Too many login attempts. Please try again later.' };
     }
 
     const { data: rider, error } = await supabaseAdmin
@@ -142,6 +186,8 @@ export async function loginRider(phone: string, password: string) {
     if (!valid) {
       return { success: false, error: 'Invalid phone or password' };
     }
+
+    await clearAuthAttempts([phoneKey, ipKey]);
 
     const token = await signRiderSession({
       id: rider.id,
@@ -681,7 +727,12 @@ export async function verifyRiderPickupCode(
   }
 }
 
-export async function markOrderAsDeliveredRider(sessionToken: string, orderId: string, riderId: string) {
+export async function markOrderAsDeliveredRider(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+  deliveryCode?: string,
+) {
   if (!isValidUUID(orderId) || !isValidUUID(riderId)) {
     return { success: false, error: 'Invalid order or rider ID' };
   }
@@ -697,7 +748,7 @@ export async function markOrderAsDeliveredRider(sessionToken: string, orderId: s
 
   const { data: order } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, order_status, rider_earning, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at')
+    .select('rider_id, order_status, rider_earning, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at')
     .eq('id', orderId)
     .single();
 
@@ -725,9 +776,24 @@ export async function markOrderAsDeliveredRider(sessionToken: string, orderId: s
   // address. Missing/implausible GPS is treated as no proof (fail closed).
   const { data: rider } = await supabaseAdmin
     .from('riders')
-    .select('current_location')
+    .select('current_location, location_updated_at')
     .eq('id', riderId)
     .single();
+
+  const locationUpdatedAt = rider?.location_updated_at;
+  const locationAgeMs = typeof locationUpdatedAt === 'string'
+    ? Date.now() - new Date(locationUpdatedAt).getTime()
+    : Number.NaN;
+  if (!Number.isFinite(locationAgeMs) || locationAgeMs > DELIVERY_LOCATION_MAX_AGE_MS) {
+    logger.warn('[markOrderAsDeliveredRider] refused: rider location stale', {
+      orderId,
+      riderId,
+      locationUpdatedAt,
+      locationAgeMs,
+    });
+    return { success: false, error: 'Delivery proof missing: rider location unavailable' };
+  }
+
   const loc = rider?.current_location as { lat?: unknown; lng?: unknown } | null;
   const riderLat = loc?.lat;
   const riderLng = loc?.lng;
@@ -774,6 +840,75 @@ export async function markOrderAsDeliveredRider(sessionToken: string, orderId: s
     : (order?.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
+  }
+
+  if (order.delivery_code_required && !order.delivery_code_verified_at) {
+    const trimmedCode = typeof deliveryCode === 'string' ? deliveryCode.trim() : '';
+    if (!isDeliveryCodeFormat(trimmedCode)) {
+      return { success: false, error: 'Enter the 6-digit delivery code from the customer.' };
+    }
+
+    let codeHash: string;
+    try {
+      codeHash = hashDeliveryCode(trimmedCode, orderId);
+    } catch (err) {
+      logger.error('[markOrderAsDeliveredRider] delivery code secret misconfigured:', err);
+      return { success: false, error: 'Server configuration error' };
+    }
+
+    const { data: verifyData, error: verifyError } = await supabaseAdmin.rpc(
+      'verify_delivery_code',
+      {
+        p_order_id: orderId,
+        p_rider_id: riderId,
+        p_code_hash: codeHash,
+      },
+    );
+
+    if (verifyError) {
+      logger.error('[markOrderAsDeliveredRider] verify_delivery_code failed:', {
+        orderId,
+        riderId,
+        message: verifyError.message,
+      });
+      return { success: false, error: 'Could not verify delivery code. Please try again.' };
+    }
+
+    const verifyRow = (Array.isArray(verifyData) ? verifyData[0] : verifyData) as
+      | { status?: string; attempts_remaining?: number | null; locked_until?: string | null }
+      | null
+      | undefined;
+
+    if (!verifyRow || !verifyRow.status) {
+      return { success: false, error: 'Could not verify delivery code. Please try again.' };
+    }
+
+    if (verifyRow.status === 'invalid') {
+      const rem = typeof verifyRow.attempts_remaining === 'number' ? verifyRow.attempts_remaining : 0;
+      return {
+        success: false,
+        error: `Incorrect delivery code. ${rem} attempt${rem === 1 ? '' : 's'} remaining.`,
+      };
+    }
+
+    if (verifyRow.status === 'locked') {
+      const lockMs = verifyRow.locked_until
+        ? new Date(verifyRow.locked_until).getTime() - Date.now()
+        : 15 * 60_000;
+      const minutes = Number.isFinite(lockMs) ? Math.max(1, Math.ceil(lockMs / 60_000)) : 15;
+      return {
+        success: false,
+        error: `Too many wrong delivery codes. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+      };
+    }
+
+    if (
+      verifyRow.status !== 'ok' &&
+      verifyRow.status !== 'already_verified' &&
+      verifyRow.status !== 'not_required'
+    ) {
+      return { success: false, error: 'Delivery verification unavailable. Refresh and try again.' };
+    }
   }
 
   const { error } = await supabaseAdmin.rpc('deliver_order', {
@@ -969,10 +1104,41 @@ async function computeRiderStats(riderId: string) {
   };
 }
 
+const RIDER_ACTIVE_ORDER_COLUMNS =
+  'id, friendly_id, order_status, customer_name, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required';
+
+const RIDER_ACTIVE_ORDER_KEYS = [
+  'id',
+  'friendly_id',
+  'order_status',
+  'customer_name',
+  'delivery_address',
+  'distance_km',
+  'rider_earning',
+  'lat',
+  'lng',
+  'manual_dispatch',
+  'batch_id',
+  'batch_index',
+  'rider_accepted_at',
+  'rider_id',
+  'delivery_code_required',
+] as const;
+
+function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of RIDER_ACTIVE_ORDER_KEYS) {
+    if (key in row && row[key] !== undefined) {
+      out[key] = row[key];
+    }
+  }
+  return out;
+}
+
 async function fetchActiveOrders(riderId: string): Promise<Record<string, unknown>[]> {
   const { data, error } = await supabaseAdmin
     .from('orders')
-    .select('*')
+    .select(RIDER_ACTIVE_ORDER_COLUMNS)
     .eq('rider_id', riderId)
     .not('order_status', 'in', '("delivered","cancelled")')
     .order('rider_accepted_at', { ascending: true })
@@ -982,13 +1148,16 @@ async function fetchActiveOrders(riderId: string): Promise<Record<string, unknow
     logger.error('Failed to fetch rider active orders:', error);
     throw new Error(`rider active orders read failed: ${error.message}`);
   }
-  return data || [];
+  return ((data || []) as unknown as Record<string, unknown>[]).map(sanitizeRiderActiveOrder);
 }
 
 export async function getRiderActiveOrders(riderId: string, sessionToken?: string): Promise<{ data: Record<string, unknown>[]; authExpired?: boolean }> {
   if (!isValidUUID(riderId) || !sessionToken) return { data: [], authExpired: false };
 
   const session = await verifyRiderToken(sessionToken);
+  if (session.unavailable) {
+    return { data: [], authExpired: false };
+  }
   if (!session.success || session.session?.id !== riderId) {
     return { data: [], authExpired: true };
   }
@@ -1038,6 +1207,10 @@ export async function getRiderDashboardData(sessionToken: string, riderId: strin
   } catch (err) {
     logger.error('[RiderActions] dashboard token verification failed or timed out', err);
     return { success: false, authExpired: false, error: 'Dashboard refresh timed out' };
+  }
+
+  if (session.unavailable) {
+    return { success: false, authExpired: false, error: 'Dashboard refresh temporarily unavailable' };
   }
 
   if (!session.success || session.session?.id !== riderId) {
@@ -1098,13 +1271,15 @@ export async function getRiderActiveOrder(riderId: string, sessionToken?: string
 
   const { data } = await supabaseAdmin
     .from('orders')
-    .select('*')
+    .select(RIDER_ACTIVE_ORDER_COLUMNS)
     .eq('rider_id', riderId)
     .not('order_status', 'in', '("delivered","cancelled")')
     .limit(2);
-  // If batch mode is removed or frontend expects a single active order, 
+  // If batch mode is removed or frontend expects a single active order,
   // return the first one. For multiple active orders, frontend must be updated.
-  return data && data.length > 0 ? data[0] : null;
+  return data && data.length > 0
+    ? sanitizeRiderActiveOrder(data[0] as unknown as Record<string, unknown>)
+    : null;
 }
 
 export async function getOffersForRider(

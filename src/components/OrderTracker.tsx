@@ -10,12 +10,7 @@ import dynamic from 'next/dynamic';
 const LiveRiderMap = dynamic(() => import('@/components/LiveRiderMap'), { ssr: false });
 import { restaurant } from '../../config/restaurant';
 import type { CancelRefundPreview } from '@/lib/cancellation';
-
-function formatINR(amount: number): string {
-  const n = Number(amount);
-  if (!Number.isFinite(n)) return '₹0';
-  return `₹${(Math.round(n * 100) / 100).toFixed(2).replace(/\.00$/, '')}`;
-}
+import { formatINR } from '@/lib/money';
 
 
 const steps = [
@@ -79,6 +74,7 @@ export default function OrderTracker({
   initialRefundAmount = null,
   cancelPreview = null,
   freeWindowSeconds = 30,
+  initialDeliveryCode = null,
   createdAt = null,
   serverNow = null,
   riderLocationProp = undefined,
@@ -115,6 +111,7 @@ export default function OrderTracker({
   cancelPreview?: CancelRefundPreview | null;
   /** Server-derived free-cancel window in seconds (CANCEL_FREE_WINDOW_SECONDS). */
   freeWindowSeconds?: number;
+  initialDeliveryCode?: string | null;
   createdAt?: string | null;
   serverNow?: string | null;
   riderLocationProp?: { lat: number; lng: number } | null;
@@ -628,6 +625,29 @@ export default function OrderTracker({
                 <p className="text-sm font-black text-slate-800">Arriving via Rapido</p>
                 <p className="text-xs font-bold text-slate-400 mt-1">Check WhatsApp for your live tracking link</p>
               </div>
+            </motion.div>
+          )}
+
+          {/* Customer Delivery Handover Code — revealed only when out for delivery */}
+          {status === 'out_for_delivery' && initialDeliveryCode && (
+            <motion.div
+              initial={{ opacity: 0, y: -12 }}
+              animate={{ opacity: 1, y: 0 }}
+              data-testid="delivery-handover-code-card"
+              className="mb-8 p-6 bg-white rounded-3xl border border-primary/20 shadow-xl shadow-slate-200/50 text-center"
+            >
+              <h4 className="text-xs font-black text-primary uppercase tracking-widest mb-2">
+                Share this code with your rider at handover
+              </h4>
+              <p
+                data-testid="delivery-handover-code-value"
+                className="text-4xl font-black font-mono tracking-[0.35em] text-slate-900 my-2"
+              >
+                {initialDeliveryCode}
+              </p>
+              <p className="text-xs font-medium text-slate-500">
+                Give this 6-digit delivery code to your rider only when they hand over your order.
+              </p>
             </motion.div>
           )}
 

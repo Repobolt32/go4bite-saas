@@ -33,6 +33,40 @@ export async function fetchTripRouteCached(
 
 const legCache = new Map<string, CacheEntry<RouteData>>();
 
+/**
+ * Delivery-fee previews tolerate a coarser grid than the money path: a
+ * ~110 m cell absorbs pin jitter that would otherwise force a billed call,
+ * and the longer TTL stops repeated previews of the same address from
+ * re-billing. The preview still writes the exact 4-decimal leg cache, so
+ * createOrder reuses the route it just paid for.
+ */
+export const QUOTE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+const quoteCache = new Map<string, CacheEntry<RouteData>>();
+
+/** Coarse (~110 m) key for delivery-fee previews. */
+export function quoteLegKey(
+  o: { lat: number; lng: number },
+  d: { lat: number; lng: number }
+): string {
+  return `quote:${o.lat.toFixed(3)},${o.lng.toFixed(3)}:${d.lat.toFixed(3)},${d.lng.toFixed(3)}`;
+}
+
+export async function fetchQuoteLegRouteCached(
+  quoteKey: string,
+  exactKey: string,
+  call: () => Promise<RouteData | null>,
+): Promise<RouteData | null> {
+  const hit = quoteCache.get(quoteKey);
+  if (hit) {
+    if (Date.now() - hit.ts < QUOTE_CACHE_TTL_MS) return hit.value;
+    quoteCache.delete(quoteKey);
+  }
+  const route = await fetchLegRouteCached(exactKey, call);
+  if (route) quoteCache.set(quoteKey, { value: route, ts: Date.now() });
+  return route;
+}
+
 export function getCachedLegRoute(key: string): RouteData | null {
   const hit = legCache.get(key);
   if (!hit) return null;
@@ -78,6 +112,7 @@ export function tripRouteKey(
 export function clearTripRouteCaches(): void {
   tripCache.clear();
   legCache.clear();
+  quoteCache.clear();
 }
 
 export async function fetchLegRouteCached(

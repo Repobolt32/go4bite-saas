@@ -17,6 +17,11 @@ function fill(current: string, next: string, confirm: string) {
 describe('ChangePasswordForm', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it('warns that changing the password signs out existing sessions', () => {
+    render(<ChangePasswordForm />);
+    expect(screen.getByText(/signs out every admin session/i)).toBeInTheDocument();
+  });
+
   it('blocks submit when confirm does not match', async () => {
     render(<ChangePasswordForm />);
     fill('old-password-1', 'brand-new-pass-123', 'different-pass-123');
@@ -25,11 +30,11 @@ describe('ChangePasswordForm', () => {
     expect(mockChangePassword).not.toHaveBeenCalled();
   });
 
-  it('blocks submit when new password is shorter than 8', async () => {
+  it('blocks submit when new password is shorter than 12', async () => {
     render(<ChangePasswordForm />);
     fill('old-password-1', 'short', 'short');
     fireEvent.click(screen.getByRole('button', { name: /update password/i }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/at least 8 characters/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/at least 12 characters/i);
     expect(mockChangePassword).not.toHaveBeenCalled();
   });
 

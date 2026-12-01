@@ -104,6 +104,7 @@ export default function CheckoutForm({
   }, [restoCoords]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
   const isSubmittingRef = useRef(false);
   // Tracks an opened Razorpay popup with no terminal callback yet, so a
   // return-from-background can recover instead of sticking on the overlay.
@@ -643,6 +644,7 @@ export default function CheckoutForm({
     payment_method: paymentMethod,
     lat: formData.lat!,
     lng: formData.lng!,
+    whatsapp_opt_in: whatsappOptIn,
   });
 
   // P9: stable idempotency key per cart attempt. Retries after a network
@@ -907,6 +909,7 @@ export default function CheckoutForm({
       const result = await createOrder({
         ...buildOrderPayload('cod'),
         idempotency_key: getCheckoutIdempotencyKey(idempotencyFingerprint('cod')),
+        whatsapp_opt_in: whatsappOptIn,
       });
       if (!result.success || !result.data) {
         throw new Error(result.error || 'Failed to place COD order');
@@ -988,6 +991,7 @@ export default function CheckoutForm({
         const result = await createOrder({
           ...buildOrderPayload('online'),
           idempotency_key: getCheckoutIdempotencyKey(idempotencyFingerprint('online')),
+          whatsapp_opt_in: whatsappOptIn,
         });
         if (!result.success || !result.data) {
           console.error('[CheckoutForm] STEP 1 FAILURE:', result.error);
@@ -1201,6 +1205,25 @@ export default function CheckoutForm({
         </div>
 
       </section>
+
+      {/* WhatsApp Updates Opt-in */}
+      <div className="bg-white p-4 rounded-bento border-2 border-slate-50 shadow-sm flex items-start sm:items-center gap-3">
+        <input
+          type="checkbox"
+          id="whatsapp-opt-in"
+          checked={whatsappOptIn}
+          onChange={(e) => setWhatsappOptIn(e.target.checked)}
+          className="mt-0.5 sm:mt-0 h-4 w-4 rounded border-slate-300 text-primary focus:ring-primary accent-primary cursor-pointer shrink-0"
+        />
+        <label
+          htmlFor="whatsapp-opt-in"
+          className="text-xs font-semibold text-slate-700 cursor-pointer select-none leading-relaxed"
+        >
+          {formData.phone
+            ? `Send order updates & tracking link via WhatsApp to ${formData.phone}`
+            : 'Send order updates & tracking link via WhatsApp'}
+        </label>
+      </div>
 
       {/* Payment Information Note */}
       <section className="bg-white p-6 rounded-bento border-2 border-slate-50 shadow-sm relative overflow-hidden">

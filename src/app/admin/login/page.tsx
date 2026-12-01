@@ -3,10 +3,11 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { login } from '@/app/actions/authActions';
+import { verifyAdminSecondFactor } from '@/app/actions/totpActions';
 import { getPublicLicenseState } from '@/app/actions/licenseActions';
 import RenewalCard from '@/components/admin/RenewalCard';
 import { motion } from 'framer-motion';
-import { Lock, Loader2, ArrowRight, Pizza, Eye, EyeOff } from 'lucide-react';
+import { Lock, Loader2, ArrowRight, Pizza, Eye, EyeOff, ShieldCheck, KeyRound, ArrowLeft } from 'lucide-react';
 import { restaurant } from '../../../../config/restaurant';
 
 export default function AdminLoginPage() {
@@ -15,6 +16,12 @@ export default function AdminLoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [locked, setLocked] = useState<boolean | null>(null);
+
+  // 2FA state
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [twoFactorMode, setTwoFactorMode] = useState<'totp' | 'recovery'>('totp');
+  const [twoFactorCode, setTwoFactorCode] = useState('');
+
   const router = useRouter();
 
   useEffect(() => {
@@ -29,6 +36,13 @@ export default function AdminLoginPage() {
     try {
       const result = await login(password);
       if (result.success) {
+        if (result.data?.requiresTotp && result.data.challengeToken) {
+          setChallengeToken(result.data.challengeToken);
+          setTwoFactorCode('');
+          setTwoFactorMode('totp');
+          setLoading(false);
+          return;
+        }
         router.push('/admin/orders');
       } else {
         setError(result.error || 'Login failed');
@@ -39,6 +53,35 @@ export default function AdminLoginPage() {
       setError(err instanceof Error ? err.message : 'A connection or server error occurred. Please try again.');
       setLoading(false);
     }
+  };
+
+  const handleTwoFactorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!challengeToken) return;
+
+    setLoading(true);
+    setError('');
+
+    try {
+      const result = await verifyAdminSecondFactor(challengeToken, twoFactorCode);
+      if (result.success) {
+        router.push('/admin/orders');
+      } else {
+        setError(result.error || 'Verification failed');
+        setLoading(false);
+      }
+    } catch (err) {
+      console.error('2FA verification error:', err);
+      setError(err instanceof Error ? err.message : 'Verification failed. Please try again.');
+      setLoading(false);
+    }
+  };
+
+  const handleRestartLogin = () => {
+    setChallengeToken(null);
+    setTwoFactorCode('');
+    setError('');
+    setTwoFactorMode('totp');
   };
 
   const inputType = showPassword ? 'text' : 'password';
@@ -67,7 +110,9 @@ export default function AdminLoginPage() {
           <h1 className="font-heading text-4xl font-bold text-white tracking-tighter mb-2">
             Resto<span className="text-primary italic">Admin</span>
           </h1>
-          <p className="text-gray-500 font-medium tracking-wide">Enter the secret key to access the terminal.</p>
+          <p className="text-gray-500 font-medium tracking-wide">
+            {challengeToken ? 'Verify your identity to proceed.' : 'Enter the secret key to access the terminal.'}
+          </p>
         </div>
 
         {locked === true ? (
@@ -75,16 +120,203 @@ export default function AdminLoginPage() {
             upiId={process.env.NEXT_PUBLIC_RENEWAL_UPI || ''}
             platformWhatsApp={process.env.NEXT_PUBLIC_PLATFORM_WHATSAPP || ''}
           />
+        ) : challengeToken ? (
+          /* Step 2: 2FA Verification */
+          <div className="bg-white/[0.03] backdrop-blur-2xl border border-white/10 p-8 rounded-[2.5rem] shadow-2xl">
+            {twoFactorMode === 'totp' ? (
+              <form onSubmit={handleTwoFactorSubmit} className="space-y-6">
+                <div className="text-center">
+                  <h2 className="font-heading text-2xl font-bold text-white tracking-tight mb-1">
+                    Two-Factor Authentication
+                  </h2>
+                  <p className="text-gray-400 text-xs">
+                    Enter the 6-digit code from your authenticator app.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <label htmlFor="totp-code" className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-1">
+                    Authentication Code
+                  </label>
+                  <div className="relative group">
+                    <ShieldCheck className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-primary transition-colors" size={20} />
+                    <input
+                      id="totp-code"
+                      name="totp"
+                      autoFocus
+                      autoComplete="one-time-code"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="123456"
+                      value={twoFactorCode}
+                      onChange={(e) => setTwoFactorCode(e.target.value)}
+                      className="w-full pl-12 pr-4 py-4 bg-white/[0.02] border border-white/5 rounded-2xl text-white placeholder:text-gray-700 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50 transition-all font-mono text-xl tracking-widest text-center"
+                      required
+                    />
+                  </div>
+                </div>
+
+                {error && (
+                  <motion.p
+                    initial={{ opacity: 0, x: -10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    role="alert"
+                    className="text-red-500 text-sm font-bold bg-red-500/10 p-3 rounded-xl border border-red-500/20"
+                  >
+                    {error}
+                  </motion.p>
+                )}
+
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  disabled={loading}
+                  type="submit"
+                  className="w-full py-4 bg-primary text-white rounded-2xl font-black text-lg shadow-xl shadow-primary/20 flex items-center justify-center gap-3 disabled:opacity-50 transition-all hover:brightness-110 active:brightness-90 cursor-pointer"
+                >
+                  {loading ? (
+                    <Loader2 className="animate-spin" size={24} />
+                  ) : (
+                    <>
+                      Verify &amp; Enter
+                      <ArrowRight size={20} />
+                    </>
+                  )}
+                </motion.button>
+
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTwoFactorMode('recovery');
+                      setTwoFactorCode('');
+                      setError('');
+                    }}
+                    className="text-sm text-gray-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Use a recovery code instead
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-white/5 text-center">
+                  <button
+                    type="button"
+                    onClick={handleRestartLogin}
+                    className="inline-flex items-center gap-2 text-xs font-bold text-gray-500 hover:text-white uppercase tracking-wider transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft size={14} />
+                    Back to Login
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleTwoFactorSubmit} className="space-y-6">
+                <div className="text-center">
+                  <h2 className="font-heading text-2xl font-bold text-white tracking-tight mb-1">
+                    Recovery Code
+                  </h2>
+                  <p className="text-gray-400 text-xs">
+                    Enter one of your single-use recovery codes.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <label htmlFor="recovery-code" className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-1">
+                    Single-Use Recovery Code
+                  </label>
+                  <div className="relative group">
+                    <KeyRound className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-primary transition-colors" size={20} />
+                    <input
+                      id="recovery-code"
+                      name="recoveryCode"
+                      autoFocus
+                      autoComplete="off"
+                      placeholder="XXXX-XXXX-XXXX-XXXX"
+                      value={twoFactorCode}
+                      onChange={(e) => setTwoFactorCode(e.target.value)}
+                      className="w-full pl-12 pr-4 py-4 bg-white/[0.02] border border-white/5 rounded-2xl text-white placeholder:text-gray-700 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50 transition-all font-mono text-sm tracking-wider text-center"
+                      required
+                    />
+                  </div>
+                </div>
+
+                {error && (
+                  <motion.p
+                    initial={{ opacity: 0, x: -10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    role="alert"
+                    className="text-red-500 text-sm font-bold bg-red-500/10 p-3 rounded-xl border border-red-500/20"
+                  >
+                    {error}
+                  </motion.p>
+                )}
+
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  disabled={loading}
+                  type="submit"
+                  className="w-full py-4 bg-primary text-white rounded-2xl font-black text-lg shadow-xl shadow-primary/20 flex items-center justify-center gap-3 disabled:opacity-50 transition-all hover:brightness-110 active:brightness-90 cursor-pointer"
+                >
+                  {loading ? (
+                    <Loader2 className="animate-spin" size={24} />
+                  ) : (
+                    <>
+                      Verify Recovery Code
+                      <ArrowRight size={20} />
+                    </>
+                  )}
+                </motion.button>
+
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTwoFactorMode('totp');
+                      setTwoFactorCode('');
+                      setError('');
+                    }}
+                    className="text-sm text-gray-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Use authenticator app instead
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-white/5 text-center">
+                  <button
+                    type="button"
+                    onClick={handleRestartLogin}
+                    className="inline-flex items-center gap-2 text-xs font-bold text-gray-500 hover:text-white uppercase tracking-wider transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft size={14} />
+                    Back to Login
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         ) : (
+          /* Step 1: Password entry */
           <div className="bg-white/[0.03] backdrop-blur-2xl border border-white/10 p-8 rounded-[2.5rem] shadow-2xl">
             <form onSubmit={handleSubmit} className="space-y-6">
+              <input
+                type="text"
+                name="username"
+                autoComplete="username"
+                defaultValue="owner"
+                readOnly
+                tabIndex={-1}
+                aria-hidden="true"
+                className="sr-only"
+              />
               <div className="space-y-2">
-                <label className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-1">
+                <label htmlFor="admin-password" className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-1">
                   Security Password
                 </label>
                 <div className="relative group">
                   <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-primary transition-colors" size={20} />
                   <input
+                    id="admin-password"
+                    name="password"
+                    autoComplete="current-password"
                     autoFocus
                     aria-label="Security Password"
                     type={inputType}
@@ -94,47 +326,48 @@ export default function AdminLoginPage() {
                     className="w-full pl-12 pr-12 py-4 bg-white/[0.02] border border-white/5 rounded-2xl text-white placeholder:text-gray-700 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50 transition-all font-mono"
                     required
                   />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  disabled={loading}
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition-colors cursor-pointer disabled:opacity-50 focus:outline-none"
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                >
-                  {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    disabled={loading}
+                    className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition-colors cursor-pointer disabled:opacity-50 focus:outline-none"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {error && (
-              <motion.p
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                className="text-red-500 text-sm font-bold bg-red-500/10 p-3 rounded-xl border border-red-500/20"
-              >
-                {error}
-              </motion.p>
-            )}
-
-            <motion.button
-              whileTap={{ scale: 0.98 }}
-              disabled={loading}
-              type="submit"
-              className="w-full py-4 bg-primary text-white rounded-2xl font-black text-lg shadow-xl shadow-primary/20 flex items-center justify-center gap-3 disabled:opacity-50 transition-all hover:brightness-110 active:brightness-90"
-            >
-              {loading ? (
-                <Loader2 className="animate-spin" size={24} />
-              ) : (
-                <>
-                  Unlock Dashboard
-                  <ArrowRight size={20} />
-                </>
+              {error && (
+                <motion.p
+                  initial={{ opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  role="alert"
+                  className="text-red-500 text-sm font-bold bg-red-500/10 p-3 rounded-xl border border-red-500/20"
+                >
+                  {error}
+                </motion.p>
               )}
-            </motion.button>
-          </form>
-        </div>
+
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                disabled={loading}
+                type="submit"
+                className="w-full py-4 bg-primary text-white rounded-2xl font-black text-lg shadow-xl shadow-primary/20 flex items-center justify-center gap-3 disabled:opacity-50 transition-all hover:brightness-110 active:brightness-90 cursor-pointer"
+              >
+                {loading ? (
+                  <Loader2 className="animate-spin" size={24} />
+                ) : (
+                  <>
+                    Unlock Dashboard
+                    <ArrowRight size={20} />
+                  </>
+                )}
+              </motion.button>
+            </form>
+          </div>
         )}
-        
+
         <p className="text-center mt-12 text-gray-600 text-xs font-bold tracking-widest uppercase opacity-40">
           {`${restaurant.name} Secure Protocol`}
         </p>

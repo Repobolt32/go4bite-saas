@@ -18,7 +18,7 @@ vi.mock('@/lib/validation', () => ({
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(async () => null),
   getGoogleMapsTripRouteData: vi.fn(async () => null),
 }));

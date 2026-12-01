@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getGoogleMapsRouteMatrixData } from '@/app/actions/distanceActions';
+import { getGoogleMapsRouteMatrixData } from '@/lib/distanceRoutes';
 import { matrixLegKey } from '@/lib/tripRouteCache';
 import type { LatLng } from '@/lib/batch';
 

@@ -91,7 +91,7 @@ describe('updateOrderStatus stage-aware refund', () => {
     ownerMocks.mockInitiateRefund.mockResolvedValue({ success: true });
   });
 
-  it('refunds total minus delivery fee (200) for a stage-3 cancel with no rider', async () => {
+  it('refunds total minus delivery fee and food GST (190.48) for a stage-3 cancel with no rider', async () => {
     mocks.mockFrom
       .mockReturnValueOnce(
         orderRead({
@@ -116,7 +116,7 @@ describe('updateOrderStatus stage-aware refund', () => {
     const result = await updateOrderStatus(VALID_ORDER, 'cancelled', 'customer walk-off');
 
     expect(result.success).toBe(true);
-    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, 200);
+    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, 190.48);
   });
 
   it('never calls the refund path for a COD cancel (no money collected)', async () => {
@@ -183,7 +183,7 @@ describe('updateOrderStatus stage-aware refund', () => {
     await updateOrderStatus(VALID_ORDER, 'cancelled', 'customer walk-off');
 
     expect(captured).toEqual(
-      expect.objectContaining({ cancellation_stage: 3, cancellation_refund_amount: 200 }),
+      expect.objectContaining({ cancellation_stage: 3, cancellation_refund_amount: 190.48 }),
     );
   });
 
@@ -220,7 +220,7 @@ describe('updateOrderStatus stage-aware refund', () => {
     expect(ownerMocks.mockInitiateRefund).not.toHaveBeenCalled();
   });
 
-  it('uses stored tax in exclusive mode and refunds total minus delivery (210) for stage-3 without profile query', async () => {
+  it('uses stored tax in exclusive mode and refunds total minus delivery and food GST (200) for stage-3 without profile query', async () => {
     mocks.mockFrom
       .mockReturnValueOnce(
         orderRead({
@@ -246,7 +246,7 @@ describe('updateOrderStatus stage-aware refund', () => {
     const result = await updateOrderStatus(VALID_ORDER, 'cancelled', 'customer walk-off');
 
     expect(result.success).toBe(true);
-    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, 210);
+    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, 200);
   });
 
   it('applies flat cancellation fee for stage-2 (preparing + rider) and refunds immediately', async () => {

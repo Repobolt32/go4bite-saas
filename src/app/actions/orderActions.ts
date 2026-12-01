@@ -1,6 +1,8 @@
 "use server";
 
 import { cookies, headers } from 'next/headers';
+import { after } from 'next/server';
+import { randomUUID } from 'node:crypto';
 import { verifyAdminSession } from '@/lib/auth';
 import { revalidatePath } from 'next/cache';
 import { rateLimit } from '@/lib/rateLimit';
@@ -10,7 +12,7 @@ import { validatePaymentVerification } from 'razorpay/dist/utils/razorpay-utils'
 import { CartItem } from '@/types/menu';
 import { Database } from '@/types/database.types';
 import { RazorpayPaymentCallback, VerifyPaymentResult } from '@/types/payment';
-import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from './distanceActions';
+import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from '@/lib/distanceRoutes';
 import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
 import { calculateRiderPayout } from '@/lib/riderPayout';
@@ -41,6 +43,32 @@ import {
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
+import { buildDeliveryCode } from '@/lib/deliveryCode';
+
+async function kickWhatsAppOutboxSafe(restaurantId?: string | null): Promise<void> {
+  try {
+    let baseUrl: string | null = null;
+    try {
+      const { getRequestBaseUrl } = await import('@/lib/trackingToken');
+      baseUrl = getRequestBaseUrl(await headers());
+    } catch {
+      baseUrl = null;
+    }
+
+    if (typeof after === 'function') {
+      after(async () => {
+        try {
+          const { runWhatsAppOutbox } = await import('@/lib/whatsappOutbox');
+          await runWhatsAppOutbox(1, { restaurantId: restaurantId ?? null, baseUrl });
+        } catch (kickErr) {
+          logger.warn('[afterKick:whatsapp] Worker kick error (non-fatal):', kickErr);
+        }
+      });
+    }
+  } catch {
+    // outside request scope or after not supported in this runtime, safely ignore
+  }
+}
 
 const CUSTOMER_CANCELLABLE_STATUSES = [
   'created',
@@ -77,6 +105,7 @@ export type OrderInput = {
   lat: number;
   lng: number;
   idempotency_key?: string;
+  whatsapp_opt_in?: boolean;
 };
 
 function normalizeOrderItems(
@@ -451,6 +480,15 @@ export async function createOrder(input: OrderInput) {
       return { success: false, error: validation.error };
     }
 
+    const generatedOrderId = randomUUID();
+    let deliveryCodeBundle: { code: string; hash: string; encrypted: string };
+    try {
+      deliveryCodeBundle = buildDeliveryCode(generatedOrderId);
+    } catch (err) {
+      logger.error('[createOrder] delivery code configuration missing:', err);
+      return { success: false, error: 'Server configuration error' };
+    }
+
     // T-006: Server-side idempotency replay check
     if (input.idempotency_key && typeof input.idempotency_key === 'string' && input.idempotency_key.trim() !== '') {
       const { data: existingOrder } = await supabaseAdmin
@@ -537,8 +575,12 @@ export async function createOrder(input: OrderInput) {
       quantity: row.quantity,
     }));
 
+    // Strict boolean coercion for WhatsApp updates consent
+    const whatsappOptIn = input.whatsapp_opt_in === true;
+
     // 1. Prepare atomic insert data
     const orderData = {
+      id: generatedOrderId,
       customer_name: sanitizedName,
       customer_phone: input.customer_phone,
       delivery_address: sanitizedAddress,
@@ -558,6 +600,10 @@ export async function createOrder(input: OrderInput) {
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
       restaurant_id: restaurantId,
+      delivery_code_required: true,
+      delivery_code_hash: deliveryCodeBundle.hash,
+      delivery_code_encrypted: deliveryCodeBundle.encrypted,
+      whatsapp_opt_in: whatsappOptIn,
     };
 
     const orderItemsData = normalized.map(item => ({
@@ -624,6 +670,7 @@ export async function createOrder(input: OrderInput) {
       path: '/',
     });
 
+    await kickWhatsAppOutboxSafe(restaurantId);
     return { 
       success: true, 
       data: {
@@ -1066,6 +1113,7 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback):
     }
 
     logger.log(`[verifyPaymentSignature] SUCCESS: Order ${order.id} marked as paid in DB.`);
+    await kickWhatsAppOutboxSafe(order.restaurant_id ?? null);
     return { success: true, data: { outcome: 'paid' } };
   } catch (err) {
     if (err instanceof PaymentTenantError) {
@@ -1486,7 +1534,7 @@ export async function updateRefundStatus(orderId: string, status: 'pending' | 'r
     if (status === 'refunded' && allowedPaidStates.includes(order.payment_status ?? '')) {
       paymentStatusPatch = { payment_status: 'refunded' };
     }
-    if (status === 'pending' && order.payment_status === 'paid') {
+    if (status === 'pending' && (order.payment_status === 'paid' || order.payment_status === 'refunded')) {
       paymentStatusPatch = { payment_status: 'requires_refund' };
     }
 

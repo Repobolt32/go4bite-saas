@@ -6,6 +6,7 @@ import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 import { isValidUUID } from '@/lib/validation';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { logger } from '@/lib/logger';
+import { decryptPickupOtp } from '@/lib/pickupOtp';
 import type { PrintDTO, PrintItem } from '@/types/print';
 
 function parseItems(raw: unknown): PrintItem[] {
@@ -70,6 +71,25 @@ export async function getOrderForPrint(orderId: string) {
     const items = parseItems(order.items);
     const itemsSubtotal = items.reduce((sum, it) => sum + it.price * it.quantity, 0);
 
+    let pickupCode: string | undefined;
+    if (order.order_status === 'preparing' || order.order_status === 'ready') {
+      try {
+        const { data: codeRow, error: codeErr } = await supabaseAdmin
+          .from('order_pickup_codes')
+          .select('code_enc, closed_at')
+          .eq('order_id', orderId)
+          .maybeSingle();
+        if (codeErr) throw new Error(codeErr.message);
+        if (codeRow && !codeRow.closed_at) {
+          const code = decryptPickupOtp(codeRow.code_enc);
+          if (!code) logger.warn('[getOrderForPrint] pickup code undecryptable for order', orderId);
+          pickupCode = code ?? undefined;
+        }
+      } catch (err) {
+        logger.warn('[getOrderForPrint] pickup code load failed — printing without it:', err);
+      }
+    }
+
     const dto: PrintDTO = {
       orderNo: formatFriendlyId(order.friendly_id, order.id),
       createdAt: order.created_at ?? '',
@@ -85,6 +105,7 @@ export async function getOrderForPrint(orderId: string) {
       taxRate: order.tax_rate != null ? Number(order.tax_rate) : undefined,
       paymentMethod: order.payment_method ?? 'online',
       paymentStatus: order.payment_status ?? 'pending',
+      pickupCode,
       restaurant: {
         name: profile?.name ?? '',
         address: profile?.address ?? '',

@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     }
   }
   try {
-    const { runRefundRecovery } = await import('@/app/actions/ownerActions');
+    const { runRefundRecovery } = await import('@/lib/refundRecovery');
     const result = await runRefundRecovery();
     if (!result.success) {
       if (result.error === 'Payment provider is not configured') {

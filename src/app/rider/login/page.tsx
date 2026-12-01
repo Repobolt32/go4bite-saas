@@ -102,8 +102,12 @@ export default function RiderLoginPage() {
 
         <form onSubmit={handleLogin} className="space-y-6 relative z-10">
           <div>
-            <label className="block text-xs font-medium text-[#9C9C9C] mb-2">Phone Number</label>
+            <label htmlFor="rider-phone" className="block text-xs font-medium text-[#9C9C9C] mb-2">Phone Number</label>
             <input 
+              id="rider-phone"
+              name="phone"
+              autoComplete="username"
+              inputMode="tel"
               type="text" 
               placeholder="Phone Number" 
               value={phone}
@@ -114,9 +118,12 @@ export default function RiderLoginPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#9C9C9C] mb-2">Password</label>
+            <label htmlFor="rider-password" className="block text-xs font-medium text-[#9C9C9C] mb-2">Password</label>
             <div className="relative">
               <input 
+                id="rider-password"
+                name="password"
+                autoComplete="current-password"
                 type={inputType} 
                 placeholder="Password" 
                 value={password}

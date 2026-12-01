@@ -3,9 +3,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('next/headers', () => ({
   headers: async () => new Headers({ 'x-forwarded-for': '203.0.113.9' }),
 }));
-const rateLimitState = vi.hoisted(() => ({ allow: true }));
+const rateLimitState = vi.hoisted(() => ({ allow: true, deny: [] as string[] }));
 vi.mock('@/lib/rateLimit', () => ({
-  rateLimit: vi.fn(() => ({ allowed: rateLimitState.allow, remaining: 59 })),
+  rateLimit: vi.fn((key: string) => ({
+    allowed: rateLimitState.allow && !rateLimitState.deny.includes(key),
+    remaining: 59,
+  })),
 }));
 // Coordinates now resolve DB-first (T-8); keep these tests focused on the
 // distance/fee path by pinning the resolved origin to the env coords.
@@ -26,10 +29,11 @@ vi.mock('@/lib/deliveryFeeConfig', () => ({
   getCachedDeliveryFeeConfig: vi.fn(async () => ({
     upTo2Km: 30, upTo3Km: 35, upTo5Km: 45, after5Base: 15, after5PerKm: 7,
   })),
+  getCachedMaxDeliveryRadiusKm: vi.fn(async () => null),
 }));
 
 let fetchMock: ReturnType<typeof vi.fn>;
-import { getCachedDeliveryFeeConfig } from '@/lib/deliveryFeeConfig';
+import { getCachedDeliveryFeeConfig, getCachedMaxDeliveryRadiusKm } from '@/lib/deliveryFeeConfig';
 import { quoteDeliveryFee } from '@/app/actions/distanceActions';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 
@@ -38,6 +42,7 @@ import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 describe('quoteDeliveryFee (read-only distance+fee preview)', () => {
   beforeEach(() => {
     rateLimitState.allow = true;
+    rateLimitState.deny = [];
     clearTripRouteCaches();
     process.env.NEXT_PUBLIC_RESTO_LAT = '24.797471691999753';
     process.env.NEXT_PUBLIC_RESTO_LNG = '85.0100327655486';
@@ -78,6 +83,29 @@ describe('quoteDeliveryFee (read-only distance+fee preview)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('absorbs coordinate jitter within the ~110 m quote grid', async () => {
+    await quoteDeliveryFee(28.7041, 77.1021);
+    await quoteDeliveryFee(28.7043, 77.1023);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a quote cached for 10 minutes, then refetches', async () => {
+    vi.useFakeTimers();
+    try {
+      await quoteDeliveryFee(28.7041, 77.1025);
+      vi.advanceTimersByTime(9 * 60 * 1000);
+      await quoteDeliveryFee(28.7041, 77.1025);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(2 * 60 * 1000);
+      await quoteDeliveryFee(28.7041, 77.1025);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('custom fee config threads through the quote (5.53 km -> 74, not default 57)', async () => {
     vi.mocked(getCachedDeliveryFeeConfig).mockResolvedValueOnce({
       upTo2Km: 40, upTo3Km: 50, upTo5Km: 60, after5Base: 20, after5PerKm: 9,
@@ -92,8 +120,32 @@ describe('quoteDeliveryFee (read-only distance+fee preview)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('rejects a pin outside the delivery radius without billing Google', async () => {
+    vi.mocked(getCachedMaxDeliveryRadiusKm).mockResolvedValueOnce(3);
+    const res = await quoteDeliveryFee(28.7041, 77.1025);
+    expect(res).toEqual({ success: false, error: 'outside_delivery_area' });
+    expect(getCachedDeliveryFeeConfig).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an exhausted per-IP quote budget before any billable work', async () => {
+    rateLimitState.deny = ['quote_fee_ip_untrusted'];
+    const res = await quoteDeliveryFee(28.7041, 77.1025);
+    expect(res).toEqual({ success: false, error: 'rate_limited' });
+    expect(getCachedDeliveryFeeConfig).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an exhausted per-instance quote budget even when the IP rotates', async () => {
+    rateLimitState.deny = ['quote_fee_global'];
+    const res = await quoteDeliveryFee(28.7041, 77.1025);
+    expect(res).toEqual({ success: false, error: 'rate_limited' });
+    expect(getCachedDeliveryFeeConfig).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('reports route_unavailable when Google rate-limits instead of throwing', async () => {
-    rateLimitState.allow = false; // getGoogleMapsRouteData returns null
+    rateLimitState.deny = ['gmaps_route_untrusted'];
     const res = await quoteDeliveryFee(28.7041, 77.1025);
     expect(res).toEqual({ success: false, error: 'route_unavailable' });
   });

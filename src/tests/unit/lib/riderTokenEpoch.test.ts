@@ -75,10 +75,26 @@ describe('verifyRiderToken — BUG-011 epoch/is_active checks', () => {
 
   it('rejects when the rider row is missing', async () => {
     const token = await signedToken(0);
-    riderLookup({ data: null, error: { message: 'not found' } });
+    riderLookup({ data: null, error: { code: 'PGRST116', message: 'not found' } });
     const result = await verifyRiderToken(token);
     expect(result.success).toBe(false);
     expect(result.error).toBe('Unauthorized');
+    expect(result.unavailable).toBeUndefined();
+  });
+
+  it('marks a non-PGRST116 DB error as unavailable instead of invalid', async () => {
+    const token = await signedToken(0);
+    riderLookup({ data: null, error: { code: '08006', message: 'connection failure' } });
+    const result = await verifyRiderToken(token);
+    expect(result.success).toBe(false);
+    expect(result.unavailable).toBe(true);
+  });
+
+  it('a bad signature stays invalid, not unavailable', async () => {
+    const result = await verifyRiderToken('not-a-jwt');
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Unauthorized');
+    expect(result.unavailable).toBeUndefined();
   });
 
   it('HUNT-H05: verifyRiderSession checks token_version in DB and rejects revoked sessions', async () => {

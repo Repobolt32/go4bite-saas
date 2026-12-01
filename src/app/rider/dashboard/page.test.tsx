@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import RiderDashboardPage from './page';
+import { markOrderAsDeliveredRider, updateLocation } from '@/app/actions/riderActions';
 
 const mocks = vi.hoisted(() => ({
   getRiderActiveOrder: vi.fn(),
@@ -412,6 +413,41 @@ describe('RiderDashboardPage', () => {
     await screen.findByTestId('terminal-view');
     expect(mockPush).not.toHaveBeenCalledWith('/rider/login');
     expect(screen.queryByText(/Session Expired/)).not.toBeInTheDocument();
+  });
+
+  it('three consecutive unavailable polls keep state and do not log out', async () => {
+    mocks.getRiderDashboardData
+      .mockResolvedValueOnce({
+        success: true,
+        stats: defaultStats,
+        activeOrders: [],
+        authExpired: false,
+      })
+      .mockResolvedValue({
+        success: false,
+        authExpired: false,
+        error: 'Dashboard refresh temporarily unavailable',
+      });
+    render(<RiderDashboardPage />);
+
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(terminalViewProps.current?.stats).toEqual(defaultStats));
+
+    for (let i = 0; i < 3; i++) {
+      const btn = screen.queryByTitle('Refresh') as HTMLButtonElement | null;
+      if (!btn) break;
+      await act(async () => { fireEvent.click(btn); });
+      await waitFor(() => {
+        const again = screen.queryByTitle('Refresh') as HTMLButtonElement | null;
+        if (!again) return;
+        expect(again).toBeEnabled();
+      });
+    }
+
+    expect(mocks.getRiderDashboardData.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(mockPush).not.toHaveBeenCalledWith('/rider/login');
+    expect(screen.queryByText(/Session Expired/)).not.toBeInTheDocument();
+    expect(terminalViewProps.current?.stats).toEqual(defaultStats);
   });
 
   it('a thrown network error during refresh does not redirect to login (VC6)', async () => {
@@ -869,5 +905,45 @@ describe('RiderDashboardPage', () => {
         weekDeliveries: 18,
       }),
     );
+  });
+
+  it('forwards the 4th deliveryCode argument to markOrderAsDeliveredRider without storing it in web storage', async () => {
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        watchPosition: vi.fn(() => 1),
+        clearWatch: vi.fn(),
+        getCurrentPosition: vi.fn((ok: (pos: GeolocationPosition) => void) =>
+          ok({ coords: { latitude: 24.79, longitude: 85.01 } } as GeolocationPosition),
+        ),
+      },
+    });
+    vi.mocked(updateLocation).mockResolvedValueOnce({ success: true });
+    vi.mocked(markOrderAsDeliveredRider).mockResolvedValueOnce({ success: true });
+    mocks.refreshRiderSessionToken.mockResolvedValue({ success: false });
+
+    render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+
+    const onDelivered = terminalViewProps.current?.onDelivered as (
+      orderId: string,
+      code?: string,
+    ) => Promise<{ success: boolean; error?: string }>;
+    let res!: { success: boolean; error?: string };
+    await act(async () => {
+      res = await onDelivered('11111111-1111-4111-8111-111111111111', '246810');
+    });
+
+    expect(res).toEqual({ success: true });
+    expect(updateLocation).toHaveBeenCalledWith('test-jwt-token', riderSession.id, 24.79, 85.01);
+    expect(markOrderAsDeliveredRider).toHaveBeenCalledWith(
+      'test-jwt-token',
+      '11111111-1111-4111-8111-111111111111',
+      riderSession.id,
+      '246810',
+    );
+    expect(JSON.stringify(localStorage)).not.toContain('246810');
+    expect(JSON.stringify(sessionStorage)).not.toContain('246810');
   });
 });

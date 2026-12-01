@@ -14,6 +14,14 @@ function buildKOT(printer, dto, width = 48) {
     printer.println(`${name.padEnd(nameWidth)}${qty}`);
   }
   printer.drawLine();
+  if (dto.pickupCode) {
+    printer.alignCenter();
+    printer.bold(true);
+    printer.setTextDoubleHeight();
+    printer.println(`PICKUP CODE: ${dto.pickupCode}`);
+    printer.setTextNormal();
+    printer.bold(false);
+  }
   printer.cut();
 }
 

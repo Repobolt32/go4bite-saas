@@ -31,7 +31,7 @@ vi.mock('@/lib/razorpay', () => ({
   getRazorpayClient: vi.fn(async () => ({ payments: { fetch: vi.fn() } })),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(),
   getGoogleMapsTripRouteData: vi.fn(),
 }));

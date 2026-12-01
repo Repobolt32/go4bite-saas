@@ -48,11 +48,14 @@ describe('GAP-4 [C4.7]: /checkout/success deep link', () => {
   });
 
   it('deep-links Track button to /track/order/${order_id} when order_id is present', async () => {
-    await renderPage('ord-abc-789');
+    const liveOrderId = '22222222-2222-4222-8222-222222222222';
+    db.maybeSingle.mockResolvedValue({ data: { order_status: 'confirmed', payment_status: 'paid' }, error: null });
+
+    await renderPage(liveOrderId);
 
     const trackLink = screen.getByRole('link', { name: /Track Your Order/i });
     expect(trackLink).toBeInTheDocument();
-    expect(trackLink).toHaveAttribute('href', '/track/order/ord-abc-789');
+    expect(trackLink).toHaveAttribute('href', `/track/order/${liveOrderId}`);
   });
 
   it('falls back to /track when order_id query parameter is missing', async () => {
@@ -61,6 +64,20 @@ describe('GAP-4 [C4.7]: /checkout/success deep link', () => {
     const trackLink = screen.getByRole('link', { name: /Track Your Order/i });
     expect(trackLink).toBeInTheDocument();
     expect(trackLink).toHaveAttribute('href', '/track');
+  });
+
+  it('does not claim an order was placed when order_id is missing', async () => {
+    await renderPage();
+
+    expect(screen.getByText(/no order found/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Order Placed!/i)).toBeNull();
+  });
+
+  it('does not claim an order was placed when order_id is not a valid id', async () => {
+    await renderPage('not-an-order-id');
+
+    expect(screen.getByText(/no order found/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Order Placed!/i)).toBeNull();
   });
 
   it('provides Back to Menu link to /', async () => {

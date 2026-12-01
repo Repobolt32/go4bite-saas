@@ -40,7 +40,10 @@ vi.mock('@/lib/supabaseAdmin', () => {
     maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
     single: vi.fn().mockResolvedValue({ data: { token_version: 0 }, error: null }),
   };
-  return { supabaseAdmin: { from: vi.fn(() => chain) } };
+  const rpc = vi
+    .fn()
+    .mockResolvedValue({ data: [{ allowed: true, remaining: 4, retry_after_seconds: 0 }], error: null });
+  return { supabaseAdmin: { from: vi.fn(() => chain), rpc } };
 });
 
 vi.mock('@/lib/license', () => ({

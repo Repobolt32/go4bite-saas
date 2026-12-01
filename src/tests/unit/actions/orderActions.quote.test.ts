@@ -5,7 +5,7 @@ const svc = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 const dist = vi.hoisted(() => ({ getGoogleMapsRouteData: vi.fn() }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: svc.from, rpc: svc.rpc } }));
-vi.mock('@/app/actions/distanceActions', () => ({ getGoogleMapsRouteData: dist.getGoogleMapsRouteData }));
+vi.mock('@/lib/distanceRoutes', () => ({ getGoogleMapsRouteData: dist.getGoogleMapsRouteData }));
 const licenseMock = vi.hoisted(() => ({ getLicenseState: vi.fn() }));
 const rateLimitMock = vi.hoisted(() => ({ rateLimit: vi.fn() }));
 

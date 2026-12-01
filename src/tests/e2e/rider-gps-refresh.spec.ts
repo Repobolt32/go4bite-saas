@@ -174,7 +174,7 @@ test.describe.serial('Rider GPS refresh before settlement', () => {
     expect(await orderStatus(orderId)).toBe('out_for_delivery');
   });
 
-  test('denied geolocation falls back to the stale stored fix and refuses delivery', async ({ page, context }) => {
+  test('denied geolocation refuses delivery because the stored fix is stale', async ({ page, context }) => {
     test.setTimeout(120000);
     await resetRiderLocation(STALE_FAR);
     const orderId = await seedDeliverableOrder();
@@ -206,7 +206,7 @@ test.describe.serial('Rider GPS refresh before settlement', () => {
     await deliverViaModal(page);
 
     await expect(
-      page.getByRole('dialog').getByText(/not at the delivery address|rider location unavailable/i),
+      page.getByRole('dialog').getByText(/rider location unavailable/i),
     ).toBeVisible({ timeout: 20000 });
     expect(await orderStatus(orderId)).toBe('out_for_delivery');
   });

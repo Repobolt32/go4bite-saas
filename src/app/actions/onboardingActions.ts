@@ -69,7 +69,7 @@ export async function provisionRestaurant(
     if (step3.error) return { success: false, error: `Failed to write coordinates: ${step3.error.message}` };
     // 4. owner dashboard defaults (online_status kept for backward compat only — spec D1)
     const step4 = await db.from('restaurant_settings')
-      .upsert({ id: 1, online_status: true, prep_time_minutes: 20, auto_reject_minutes: 5, updated_at: now });
+      .upsert({ id: 1, online_status: true, prep_time_minutes: 20, auto_reject_minutes: 30, updated_at: now });
     if (step4.error) return { success: false, error: `Failed to write restaurant_settings: ${step4.error.message}` };
     // 5. restaurant record (local)
     const step5 = await db.from('restaurants').upsert({

@@ -32,6 +32,7 @@ jobs:
       NEXT_PUBLIC_RESTO_NAME: Resto
       NEXT_PUBLIC_RESTO_LAT: '24.8'
       NEXT_PUBLIC_RESTO_LNG: '85.0'
+      CAPACITOR_SERVER_URL: https://ci.example.com/rider
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

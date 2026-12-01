@@ -12,13 +12,14 @@ interface ActiveOrder {
   delivery_address: string;
   distance_km: number | null;
   rider_earning: number | null;
+  delivery_code_required?: boolean | null;
 }
 
 interface DeliveryConfirmationModalProps {
   order?: ActiveOrder | null;
   isOpen: boolean;
   onClose: () => void;
-  onConfirm: () => Promise<{ success: boolean; error?: string }>;
+  onConfirm: (deliveryCode?: string) => Promise<{ success: boolean; error?: string }>;
 }
 
 export default function DeliveryConfirmationModal({
@@ -29,7 +30,24 @@ export default function DeliveryConfirmationModal({
 }: DeliveryConfirmationModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deliveryCode, setDeliveryCode] = useState('');
   const modalRef = useRef<HTMLDivElement>(null);
+
+  const handleClose = () => {
+    setDeliveryCode('');
+    setError(null);
+    onClose();
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      setDeliveryCode('');
+      setError(null);
+      return;
+    }
+    setDeliveryCode('');
+    setError(null);
+  }, [isOpen, order?.id]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -85,14 +103,20 @@ export default function DeliveryConfirmationModal({
 
   if (!isOpen || !order) return null;
 
+  const requiresDeliveryCode = Boolean(order.delivery_code_required);
+
   const handleConfirm = async () => {
     if (loading) return; // Only first tap counts
+    if (requiresDeliveryCode && deliveryCode.length !== 6) {
+      setError('Enter the 6-digit delivery code from the customer.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const res = await onConfirm();
+      const res = await onConfirm(requiresDeliveryCode ? deliveryCode : undefined);
       if (res.success) {
-        onClose();
+        handleClose();
       } else {
         setError(res.error || 'Failed to complete delivery. Please try again.');
       }
@@ -130,7 +154,7 @@ export default function DeliveryConfirmationModal({
             <h3 id="modal-title" className="text-base font-bold text-white tracking-wide">Confirm Delivery</h3>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             disabled={loading}
             className="p-1 text-[#696969] hover:text-white transition-colors disabled:opacity-50"
             aria-label="Close"
@@ -169,9 +193,43 @@ export default function DeliveryConfirmationModal({
             </div>
           </div>
 
+          {/* Delivery Handover Code (when required for this order) */}
+          {requiresDeliveryCode && (
+            <div>
+              <label
+                htmlFor={`delivery-code-${order.id}`}
+                className="block text-xs font-semibold text-[#9C9C9C] mb-2"
+              >
+                Customer delivery code
+              </label>
+              <input
+                id={`delivery-code-${order.id}`}
+                type="text"
+                value={deliveryCode}
+                onChange={(e) => {
+                  setDeliveryCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  if (error) setError(null);
+                }}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                placeholder="000000"
+                disabled={loading}
+                aria-invalid={error ? true : undefined}
+                className="w-full px-4 py-3 bg-[#1C1C1C] border border-[#363636] rounded-xl text-white text-center text-2xl tracking-[0.4em] focus:outline-none focus:border-[#3AB757] disabled:opacity-50"
+              />
+              <p className="text-[11px] text-[#9C9C9C] mt-1.5">
+                Ask the customer for the 6-digit code shown on their tracking page.
+              </p>
+            </div>
+          )}
+
           {/* Error Banner */}
           {error && (
-            <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl flex items-start gap-2.5 text-xs text-red-400 font-bold leading-normal">
+            <div
+              role="alert"
+              className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl flex items-start gap-2.5 text-xs text-red-400 font-bold leading-normal"
+            >
               <AlertTriangle size={16} className="shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -181,7 +239,7 @@ export default function DeliveryConfirmationModal({
         {/* Footer Actions */}
         <div className="p-5 border-t border-[#363636] flex gap-3">
           <button
-            onClick={onClose}
+            onClick={handleClose}
             disabled={loading}
             className="flex-1 py-3.5 bg-[#252525] border border-[#363636] text-[#9C9C9C] hover:text-white transition-colors rounded-xl font-bold text-xs uppercase tracking-wider disabled:opacity-50"
           >

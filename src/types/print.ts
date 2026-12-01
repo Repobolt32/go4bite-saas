@@ -33,5 +33,6 @@ export interface PrintDTO {
   taxRate?: number;
   paymentMethod: string;
   paymentStatus: string; // 'paid' | 'pending' | 'failed' | 'requires_refund' | 'refunded'
+  pickupCode?: string; // active handover code; omitted when none/closed
   restaurant: PrintRestaurant;
 }

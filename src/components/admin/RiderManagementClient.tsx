@@ -425,7 +425,7 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
                     <div className="relative">
                       <input
                         type={showAddPassword ? 'text' : 'password'}
-                        placeholder="min 4 characters"
+                        placeholder="min 8 characters"
                         className="w-full bg-slate-50 border border-slate-100 rounded-2xl p-4 pr-12 text-slate-900 placeholder:text-slate-300 focus:ring-2 focus:ring-primary focus:border-transparent transition-all outline-none text-sm font-semibold"
                         value={addForm.password}
                         onChange={(e) => setAddForm({ ...addForm, password: e.target.value })}
@@ -510,7 +510,7 @@ export default function RiderManagementClient({ initialRiders }: RiderManagement
                     <div className="relative">
                       <input
                         type={showResetPassword ? 'text' : 'password'}
-                        placeholder="min 4 characters"
+                        placeholder="min 8 characters"
                         className="w-full bg-slate-50 border border-slate-100 rounded-2xl p-4 pr-12 text-slate-900 placeholder:text-slate-300 focus:ring-2 focus:ring-primary focus:border-transparent transition-all outline-none text-sm font-semibold"
                         value={passwordForm.password}
                         onChange={(e) => setPasswordForm({ ...passwordForm, password: e.target.value })}

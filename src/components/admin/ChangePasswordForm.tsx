@@ -15,8 +15,8 @@ export default function ChangePasswordForm() {
     e.preventDefault();
     setError('');
     setDone(false);
-    if (newPassword.length < 8) {
-      setError('New password must be at least 8 characters');
+    if (newPassword.length < 12) {
+      setError('New password must be at least 12 characters');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -45,7 +45,7 @@ export default function ChangePasswordForm() {
     <form onSubmit={handleSubmit} className="max-w-lg space-y-4 bg-white p-6 rounded-2xl border border-slate-200">
       <h2 className="font-heading text-xl font-bold tracking-tight text-slate-900">Change password</h2>
       <p className="text-sm text-slate-500">
-        Applies to the owner login. Already-open sessions stay valid until they expire.
+        Applies to the owner login. Changing the password signs out every admin session, including this one.
       </p>
 
       {error && (
@@ -59,9 +59,13 @@ export default function ChangePasswordForm() {
         </p>
       )}
 
-      <label className="block text-xs font-bold uppercase text-slate-500">
-        Current password
+      <div>
+        <label htmlFor="current-password" className="block text-xs font-bold uppercase text-slate-500">
+          Current password
+        </label>
         <input
+          id="current-password"
+          name="currentPassword"
           aria-label="Current password"
           type="password"
           value={currentPassword}
@@ -70,10 +74,14 @@ export default function ChangePasswordForm() {
           required
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
-      </label>
-      <label className="block text-xs font-bold uppercase text-slate-500">
-        New password
+      </div>
+      <div>
+        <label htmlFor="new-password" className="block text-xs font-bold uppercase text-slate-500">
+          New password
+        </label>
         <input
+          id="new-password"
+          name="newPassword"
           aria-label="New password"
           type="password"
           value={newPassword}
@@ -82,10 +90,14 @@ export default function ChangePasswordForm() {
           required
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
-      </label>
-      <label className="block text-xs font-bold uppercase text-slate-500">
-        Confirm new password
+      </div>
+      <div>
+        <label htmlFor="confirm-password" className="block text-xs font-bold uppercase text-slate-500">
+          Confirm new password
+        </label>
         <input
+          id="confirm-password"
+          name="confirmPassword"
           aria-label="Confirm new password"
           type="password"
           value={confirmPassword}
@@ -94,7 +106,7 @@ export default function ChangePasswordForm() {
           required
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
-      </label>
+      </div>
 
       <button
         type="submit"

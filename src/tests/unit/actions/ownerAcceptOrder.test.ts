@@ -20,13 +20,13 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(async () => null),
   getGoogleMapsTripRouteData: vi.fn(async () => null),
 }));
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { getGoogleMapsRouteData } from '@/app/actions/distanceActions';
+import { getGoogleMapsRouteData } from '@/lib/distanceRoutes';
 
 const ORDER_ID = '11111111-1111-4111-8111-111111111111';
 const RESTO = { lat: 24.79, lng: 79.35 };

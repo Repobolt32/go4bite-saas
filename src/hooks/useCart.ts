@@ -6,6 +6,13 @@ import { logger } from '@/lib/logger';
 
 const STORAGE_KEY = 'resto_cart_v2';
 const LEGACY_KEY = 'resto_cart';
+export const MAX_ITEM_QUANTITY = 20;
+
+function clampQuantity(item: CartItem): CartItem {
+  return item.quantity > MAX_ITEM_QUANTITY
+    ? { ...item, quantity: MAX_ITEM_QUANTITY }
+    : item;
+}
 
 function persistCart(items: CartItem[]): void {
   try {
@@ -43,7 +50,7 @@ export const useCart = () => {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          const valid = parsed.filter(isValidCartItem);
+          const valid = parsed.filter(isValidCartItem).map(clampQuantity);
           // drop invalid entries; if payload was entirely invalid, valid stays empty
           setItems(valid);
           if (valid.length !== parsed.length) {
@@ -92,7 +99,7 @@ export const useCart = () => {
         let next: CartItem[];
         try {
           const parsed = JSON.parse(e.newValue);
-          next = Array.isArray(parsed) ? parsed.filter(isValidCartItem) : [];
+          next = Array.isArray(parsed) ? parsed.filter(isValidCartItem).map(clampQuantity) : [];
         } catch {
           next = [];
         }
@@ -108,7 +115,9 @@ export const useCart = () => {
       const existing = prev.find((i) => i.id === item.id);
       const next = existing
         ? prev.map((i) =>
-            i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i
+            i.id === item.id
+              ? { ...i, quantity: Math.min(i.quantity + 1, MAX_ITEM_QUANTITY) }
+              : i
           )
         : [...prev, { ...item, quantity: 1 }];
       persistCart(next);

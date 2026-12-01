@@ -446,7 +446,7 @@ export default function OfferManager({ initialOffers }: { initialOffers: Offer[]
                             id="discountPercent"
                             type="number"
                             min="1"
-                            max="100"
+                            max="99"
                             placeholder="e.g. 10"
                             className="w-full bg-slate-50 border-0 rounded-2xl p-4 text-slate-900 placeholder:text-slate-300 focus:ring-2 focus:ring-primary transition-all outline-none"
                             value={formData.percent}

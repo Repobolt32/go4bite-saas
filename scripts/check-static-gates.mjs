@@ -3,6 +3,11 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { verifyCapacitorConfig } from './check-capacitor-config.mjs';
 
+function isSensitiveKeyFile(fileName) {
+  const base = String(fileName).toLowerCase();
+  return /\.(keystore|p12|jks|pfx)$/.test(base) || /keystore.*password/.test(base);
+}
+
 const root = process.cwd();
 const read = (p) => readFileSync(join(root, p), 'utf8');
 const migrationsDir = join(root, 'supabase', 'migrations');
@@ -87,6 +92,29 @@ check('HUNT-018 purge RPC is re-revoked after 20260917020000', () => {
 
 check('HUNT-016 electron packaging excludes .env files', () => {
   assert.ok(read('package.json').includes('!**/.env*'));
+});
+
+check('signing keystores and plaintext passwords are not in the working tree', () => {
+  const skipDirs = new Set([
+    'node_modules', '.git', '.next', 'release', 'coverage', 'test-results',
+    'playwright-report', 'artifacts', 'out',
+  ]);
+  const offenders = [];
+  const scan = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      if (skipDirs.has(entry) || entry.startsWith('.next-')) continue;
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        const relDir = relative(root, full).replace(/\\/g, '/');
+        if (relDir === 'android/.gradle' || relDir === 'android/app/build') continue;
+        scan(full);
+      } else if (isSensitiveKeyFile(entry)) {
+        offenders.push(relative(root, full));
+      }
+    }
+  };
+  scan(root);
+  assert.deepEqual(offenders, [], `Sensitive signing files found: ${offenders.join(', ')}`);
 });
 
 check('HUNT-001 cancel path nulls delivered_at', () => {

@@ -38,7 +38,7 @@ describe('pricing utility logic', () => {
     it('should calculate per-km delivery fee dynamically for distance > 5km', () => {
       const distance = 7.2;
       const fee = calculateDeliveryFee(distance);
-      // fee(7.2km)=15 + ceil(7.2)*7 = 15+56 = 71 per canonical doc docs/rider_earning.md:105
+      // fee(7.2km)=15 + ceil(7.2)*7 = 15+56 = 71
       expect(fee).toBe(AFTER_5KM_BASE + Math.ceil(distance) * AFTER_5KM_PER_KM);
       expect(fee).toBe(71);
     });

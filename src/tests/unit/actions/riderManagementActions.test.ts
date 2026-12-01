@@ -40,11 +40,13 @@ import {
 } from '@/app/actions/riderManagementActions';
 
 describe('riderManagementActions', () => {
+  let chain: Record<string, unknown>;
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
 
-    const chain = {
+    chain = {
       select: mocks.mockSelect,
       insert: mocks.mockInsert,
       update: mocks.mockUpdate,
@@ -108,7 +110,7 @@ describe('riderManagementActions', () => {
       // First check for username: mock username already registered
       mocks.mockMaybeSingle.mockResolvedValueOnce({ data: { id: 'existing' }, error: null });
 
-      const result = await createRider('John', 'john', '+911234567890', 'pass1234');
+      const result = await createRider('John', 'john', '+911234567890', 'SecureP@ss2026!');
       expect(result.success).toBe(false);
       expect(result.error).toContain('Username already registered');
     });
@@ -122,7 +124,7 @@ describe('riderManagementActions', () => {
       const newRider = { id: 'new-uuid', name: 'John', username: 'john', phone: '+911234567890' };
       mocks.mockSingle.mockResolvedValueOnce({ data: newRider, error: null });
 
-      const result = await createRider('John', 'john', '+911234567890', 'pass1234');
+      const result = await createRider('John', 'john', '+911234567890', 'SecureP@ss2026!');
       expect(result.success).toBe(true);
       expect(result.data).toEqual(newRider);
     });
@@ -160,16 +162,18 @@ describe('riderManagementActions', () => {
 
   describe('resetRiderPassword', () => {
     it('should reset rider password successfully', async () => {
-      mocks.mockEq.mockResolvedValueOnce({ error: null });
+      mocks.mockSingle.mockResolvedValueOnce({ data: { name: 'John', username: 'john', phone: '+911234567890' }, error: null });
+      mocks.mockEq.mockReturnValueOnce(chain).mockResolvedValueOnce({ error: null });
 
-      const result = await resetRiderPassword('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'newpassword');
+      const result = await resetRiderPassword('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'SecureP@ss2026!');
       expect(result.success).toBe(true);
     });
 
     it('BUG-011: bumps token_version when resetting the password', async () => {
-      mocks.mockEq.mockResolvedValueOnce({ error: null });
+      mocks.mockSingle.mockResolvedValueOnce({ data: { name: 'John', username: 'john', phone: '+911234567890' }, error: null });
+      mocks.mockEq.mockReturnValueOnce(chain).mockResolvedValueOnce({ error: null });
 
-      const result = await resetRiderPassword('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'newpassword');
+      const result = await resetRiderPassword('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'SecureP@ss2026!');
       expect(result.success).toBe(true);
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ token_version: expect.any(Number) })

@@ -226,6 +226,46 @@ describe('useCart', () => {
     expect(result.current.totalPrice).toBe(550); // 400 + 150
   });
 
+  it('should cap a cart line at the server maximum of 20', async () => {
+    const { useCart } = await import('@/hooks/useCart');
+    const { result } = renderHook(() => useCart());
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    const item = {
+      id: '1',
+      name: 'Pizza',
+      price: 200,
+      category: 'Main Course' as const,
+      tags: [],
+      is_available: true,
+    };
+
+    await act(async () => {
+      for (let i = 0; i < 21; i += 1) result.current.addToCart(item);
+    });
+
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0].quantity).toBe(20);
+    expect(result.current.totalPrice).toBe(4000);
+  });
+
+  it('should clamp quantities above 20 loaded from storage', async () => {
+    localStorage.setItem(
+      'resto_cart_v2',
+      JSON.stringify([{ id: '1', name: 'Pizza', price: 200, quantity: 25 }])
+    );
+
+    const { useCart } = await import('@/hooks/useCart');
+    const { result } = renderHook(() => useCart());
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    expect(result.current.items[0].quantity).toBe(20);
+  });
+
   it('should drop cart lines whose dish no longer exists on reconcile', async () => {
     const { useCart } = await import('@/hooks/useCart');
     const { result, unmount } = renderHook(() => useCart());

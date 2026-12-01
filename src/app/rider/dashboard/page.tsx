@@ -58,6 +58,7 @@ interface ActiveOrder {
   batch_id: string | null;
   batch_index: number | null;
   rider_accepted_at?: string | null;
+  delivery_code_required?: boolean | null;
 }
 
 interface HistoryOrder {
@@ -397,7 +398,10 @@ export default function RiderDashboardPage() {
     }
   };
 
-  const handleDelivered = async (orderId: string): Promise<{ success: boolean; error?: string }> => {
+  const handleDelivered = async (
+    orderId: string,
+    deliveryCode?: string,
+  ): Promise<{ success: boolean; error?: string }> => {
     if (!rider) return { success: false, error: 'No active session' };
     setActionLoading(true);
     try {
@@ -416,7 +420,7 @@ export default function RiderDashboardPage() {
       } catch (gpsErr) {
         logger.warn('[RiderDashboard] Deliver-tap GPS refresh failed; using last known fix:', gpsErr);
       }
-      const result = await markOrderAsDeliveredRider(rider.token, orderId, rider.id);
+      const result = await markOrderAsDeliveredRider(rider.token, orderId, rider.id, deliveryCode);
       if (result.success) {
         try { await refreshData(); } catch (e) {
           logger.error('[RiderDashboard] refreshData after delivery failed (delivery succeeded):', e);

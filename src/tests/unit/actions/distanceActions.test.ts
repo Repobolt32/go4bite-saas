@@ -19,7 +19,7 @@ import {
   getGoogleMapsRouteData,
   getGoogleMapsTripRouteData,
   getGoogleMapsRouteMatrixData,
-} from '@/app/actions/distanceActions';
+} from '@/lib/distanceRoutes';
 import { fetchRoutePolyline } from '@/lib/routePolyline';
 
 describe('distanceActions', () => {

@@ -14,6 +14,7 @@ for (const path of [
   '/api/cron/reconcile-payments',
   '/api/cron/returns-sla',
   '/api/cron/reconcile-webhook-events',
+  '/api/cron/whatsapp-outbox',
 ]) {
   if (!scheduled.has(path)) {
     failures.push(`vercel.json is missing a cron entry for ${path}`);

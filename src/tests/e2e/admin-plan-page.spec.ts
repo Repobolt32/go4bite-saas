@@ -23,13 +23,10 @@ test.describe('admin plan page statement', () => {
     await expect(planCard).toContainText('₹999 / month');
     await expect(planCard).toContainText('1 orders included');
 
-    const usageCard = page.getByTestId('usage-card');
-    await expect(usageCard).toContainText('orders this month');
-    await expect(usageCard).toContainText(/Day \d+ of \d+/);
-
-    const statement = page.getByTestId('statement-card');
-    await expect(statement).toContainText('Plan — ₹999');
-    await expect(statement).toContainText('× ₹2.50');
-    await expect(statement).toContainText('Total due — ₹');
+    const trialCard = page.getByTestId('trial-card');
+    await expect(trialCard).toContainText(
+      /(\d+ days? left in your trial|Trial ended|Trial period not set)/
+    );
+    await expect(page.getByTestId('statement-card')).toHaveCount(0);
   });
 });

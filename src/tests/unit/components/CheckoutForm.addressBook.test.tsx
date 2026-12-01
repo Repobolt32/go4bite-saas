@@ -49,6 +49,8 @@ vi.mock('@/app/actions/settingsActions', () => ({
 }));
 vi.mock('@/app/actions/distanceActions', () => ({
   quoteDeliveryFee: vi.fn(),
+}));
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn().mockResolvedValue(null),
 }));
 vi.mock('@/lib/validation', () => ({

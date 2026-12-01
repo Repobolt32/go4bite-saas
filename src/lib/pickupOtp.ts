@@ -1,5 +1,6 @@
-import { randomInt, timingSafeEqual, createHmac, createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { randomInt, timingSafeEqual, createHmac } from 'node:crypto';
 import { envInt } from '@/lib/envNumber';
+import { sealSecret, unsealSecret } from '@/lib/sealedSecret';
 
 export const PICKUP_OTP_TTL_SECONDS = envInt('PICKUP_OTP_TTL_SECONDS', 180);
 export const PICKUP_OTP_MAX_ATTEMPTS = envInt('PICKUP_OTP_MAX_ATTEMPTS', 3);
@@ -71,31 +72,14 @@ export function pickupOtpMatches(input: string, stored: string, orderId: string)
   return timingSafeEqual(expected, actual);
 }
 
-function encryptionKey(): Buffer {
-  return createHash('sha256').update(`pickup-otp-enc:${otpKeyMaterial()}`).digest();
-}
+const PICKUP_OTP_PURPOSE = 'pickup-otp-enc';
 
 /** AES-256-GCM sealed code for the owner panel; never stored as plaintext. */
 export function encryptPickupOtp(code: string): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', encryptionKey(), iv);
-  const ciphertext = Buffer.concat([cipher.update(code, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${ciphertext.toString('base64url')}`;
+  return sealSecret(code, PICKUP_OTP_PURPOSE, otpKeyMaterial());
 }
 
 export function decryptPickupOtp(sealed: string | null | undefined): string | null {
   if (!sealed) return null;
-  const parts = sealed.split('.');
-  if (parts.length !== 4 || parts[0] !== 'v1') return null;
-  try {
-    const iv = Buffer.from(parts[1], 'base64url');
-    const tag = Buffer.from(parts[2], 'base64url');
-    const ciphertext = Buffer.from(parts[3], 'base64url');
-    const decipher = createDecipheriv('aes-256-gcm', encryptionKey(), iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-  } catch {
-    return null;
-  }
+  return unsealSecret(sealed, PICKUP_OTP_PURPOSE, otpKeyMaterial());
 }

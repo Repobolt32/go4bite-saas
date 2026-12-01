@@ -135,6 +135,13 @@ export async function updateOrderStatus(
     return { success: false, error: `Cannot transition from '${currentStatus}' to '${status}'` };
   }
 
+  if (status === 'delivered' && order.rider_id) {
+    return {
+      success: false,
+      error: 'Rider completes delivery — use the rider app or the delivery override flow.',
+    };
+  }
+
   if (status === 'confirmed') {
     const paymentMethod = (order as { payment_method?: string | null }).payment_method;
     const isOnline = paymentMethod !== 'cod';

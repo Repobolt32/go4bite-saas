@@ -110,6 +110,7 @@ export default defineConfig({
         GOOGLE_MAPS_API_KEY: process.env.GOOGLE_MAPS_API_KEY || '',
         // COD defaults off in production; E2E exercises the COD flows.
         NEXT_PUBLIC_ENABLE_COD: 'true',
+        NEXT_PUBLIC_RESTO_APP_URL: 'http://localhost:3000',
       },
       stdout: 'pipe',
       stderr: 'pipe',

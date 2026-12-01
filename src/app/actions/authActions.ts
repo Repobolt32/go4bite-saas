@@ -5,10 +5,21 @@ import { cookies, headers } from 'next/headers';
 import bcrypt from 'bcryptjs';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { signAdminSession, verifyAdminSession } from '@/lib/auth';
+import { signTotpChallenge } from '@/lib/totpChallenge';
 import { rateLimit } from '@/lib/rateLimit';
 import { getClientIp } from '@/lib/clientIp';
 import { logger } from '@/lib/logger';
 import { checkLicense } from '@/lib/license';
+import {
+  consumeAuthAttempt,
+  clearAuthAttempts,
+  tenantScopedThrottleKey,
+  ADMIN_LOGIN_IP_POLICY,
+  ADMIN_LOGIN_GLOBAL_POLICY,
+} from '@/lib/authThrottle';
+import { resolveAuthTenant } from '@/lib/authTenant';
+import { validatePasswordPolicy } from '@/lib/passwordPolicy';
+import { checkBreachedPassword } from '@/lib/breachedPassword';
 
 /**
  * Auth secrets are read per request, never at module scope.
@@ -41,13 +52,14 @@ function timingSafePasswordCompare(a: string, b: string): boolean {
  * ADMIN_PASSWORD so a rotated password actually retires the old one.
  * Returns null when no verifier exists (config error upstream).
  */
-async function verifyOwnerPassword(
+export async function verifyOwnerPassword(
   password: string,
-  envPassword: string | null
+  envPassword?: string | null
 ): Promise<boolean | null> {
+  const resolvedEnv = envPassword !== undefined ? envPassword : (process.env.ADMIN_PASSWORD ?? null);
   const hash = await getOwnerPasswordHash();
   if (hash) return bcrypt.compare(password, hash);
-  if (envPassword) return timingSafePasswordCompare(password, envPassword);
+  if (resolvedEnv) return timingSafePasswordCompare(password, resolvedEnv);
   return null;
 }
 
@@ -78,11 +90,28 @@ export async function login(password: string) {
       return { success: false, error: 'Invalid password' };
     }
 
+    const tenantRes = await resolveAuthTenant();
+    if (!tenantRes.ok) {
+      return { success: false, error: tenantRes.error };
+    }
+    const tenantId = tenantRes.tenant?.id ?? null;
+
     const clientHeaders = await headers();
     const ip = getClientIp(clientHeaders);
     const limitResult = rateLimit(`login_${ip}`, 5);
     if (!limitResult.allowed) {
       return { success: false, error: 'Too many login attempts. Please try again in 1 minute.' };
+    }
+
+    const ipKey = tenantScopedThrottleKey(tenantId, `admin:login:ip:${ip}`);
+    const globalKey = tenantScopedThrottleKey(tenantId, 'admin:login:global');
+    const ipThrottle = await consumeAuthAttempt(ipKey, ADMIN_LOGIN_IP_POLICY);
+    if (!ipThrottle.allowed) {
+      return { success: false, error: 'Too many login attempts. Please try again later.' };
+    }
+    const globalThrottle = await consumeAuthAttempt(globalKey, ADMIN_LOGIN_GLOBAL_POLICY);
+    if (!globalThrottle.allowed) {
+      return { success: false, error: 'Too many login attempts. Please try again later.' };
     }
 
     const passwordOk = await verifyOwnerPassword(password, config.adminPassword);
@@ -94,12 +123,28 @@ export async function login(password: string) {
       return { success: false, error: 'Invalid password' };
     }
 
+    await clearAuthAttempts(ipKey);
+
     const license = await checkLicense();
     // Grace means expired-but-recoverable: the owner must still be able to
     // log in to renew. Only a hard lock keeps the admin out (B2).
     if (license.state === 'locked') {
       logger.error('[login] Refusing login: restaurant license is locked');
       return { success: false, error: license.message ?? 'Plan expired or deactivated. Contact support to renew.' };
+    }
+
+    // Check if 2FA is active for this tenant
+    if (tenantId) {
+      const { data: totpData } = await supabaseAdmin
+        .from('owner_totp')
+        .select('confirmed_at')
+        .eq('restaurant_id', tenantId)
+        .maybeSingle();
+
+      if (totpData?.confirmed_at) {
+        const challengeToken = await signTotpChallenge(tenantId);
+        return { success: true, data: { requiresTotp: true, challengeToken } };
+      }
     }
 
     // Create JWT session bound to the current revocation epoch.
@@ -150,9 +195,6 @@ export async function changePassword(currentPassword: string, newPassword: strin
     if (typeof currentPassword !== 'string' || currentPassword.length === 0) {
       return { success: false, error: 'Current password is required' };
     }
-    if (typeof newPassword !== 'string' || newPassword.length < 8) {
-      return { success: false, error: 'New password must be at least 8 characters' };
-    }
 
     const config = getAuthConfig();
     const currentOk = await verifyOwnerPassword(currentPassword, config?.adminPassword ?? null);
@@ -161,6 +203,25 @@ export async function changePassword(currentPassword: string, newPassword: strin
     }
     if (!currentOk) {
       return { success: false, error: 'Current password is incorrect' };
+    }
+
+    const policyResult = validatePasswordPolicy(newPassword, {
+      currentPassword,
+      identifiers: ['owner', 'admin'],
+    });
+    if (!policyResult.valid) {
+      return { success: false, error: policyResult.error };
+    }
+
+    const breachStatus = await checkBreachedPassword(newPassword);
+    if (breachStatus === 'breached') {
+      return {
+        success: false,
+        error: 'This password has appeared in a data breach. Choose a stronger password.',
+      };
+    }
+    if (breachStatus === 'unavailable') {
+      logger.warn('[changePassword] Breached password check unavailable, proceeding');
     }
 
     const hashed = await bcrypt.hash(newPassword, 10);

@@ -87,7 +87,7 @@ describe('getCancelPreview', () => {
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 3,
-      refundAmount: 500,
+      refundAmount: 476.19,
       keptDeliveryFee: 45,
       foodGst: 23.81,
       cancellationFee: 0,
@@ -158,7 +158,7 @@ describe('getCancelPreview', () => {
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 3,
-      refundAmount: 210,
+      refundAmount: 200,
       keptDeliveryFee: 40,
       foodGst: 10,
       cancellationFee: 0,

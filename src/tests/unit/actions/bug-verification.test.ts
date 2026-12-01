@@ -8,7 +8,15 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.mockFrom },
+  supabaseAdmin: {
+    from: mocks.mockFrom,
+    rpc: vi.fn(async (fn: string) => {
+      if (fn === 'consume_auth_attempt') {
+        return { data: { allowed: true, remaining: 5, retry_after_seconds: 0 }, error: null };
+      }
+      return { error: null };
+    }),
+  },
 }));
 
 vi.mock('@/lib/validation', () => ({
@@ -16,7 +24,7 @@ vi.mock('@/lib/validation', () => ({
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(),
 }));
 
@@ -41,6 +49,7 @@ const cookieMocks = vi.hoisted(() => ({
 
 vi.mock('next/headers', () => ({
   cookies: vi.fn(async () => ({ set: cookieMocks.set, get: cookieMocks.get, delete: cookieMocks.delete })),
+  headers: vi.fn(async () => ({ get: () => '127.0.0.1' })),
 }));
 
 vi.mock('@/lib/auth', () => ({

@@ -108,6 +108,12 @@ async function main() {
   'supabase/migrations/20261111000100_auto_cancel_refund_amount.sql',
   'supabase/migrations/20261112000000_rapido_cod_settlement.sql',
   'supabase/migrations/20261112000100_drop_awaiting_pickup_otp_status.sql',
+  'supabase/migrations/20261122000000_raise_auto_reject_default.sql',
+  'supabase/migrations/20261122000001_webhook_event_processed_note.sql',
+  'supabase/migrations/20261122000002_create_order_items_snapshot_guard.sql',
+  'supabase/migrations/20261127000001_delivery_handover_proof.sql',
+  'supabase/migrations/20261127000002_auth_hardening.sql',
+  'supabase/migrations/20261127000003_whatsapp_outbox.sql',
 ];
 
   // Drop old settle_rider_week if return type differed
