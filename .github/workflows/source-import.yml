@@ -117,7 +117,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_BASE_URL: https://opencode.ai/inference/anthropic
-          ANTHROPIC_CUSTOM_HEADERS: x-opencode-plugin: opencode-console/0.1.16
+          ANTHROPIC_CUSTOM_HEADERS: "x-opencode-plugin: opencode-console/0.1.16"
           ANTHROPIC_MODEL: opencode-go/deepseek-v4.1-flash
           ANTHROPIC_DEFAULT_SONNET_MODEL: opencode-go/deepseek-v4.1-flash
           ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/deepseek-v4.1-flash
