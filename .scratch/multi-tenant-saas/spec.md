@@ -11,22 +11,35 @@
 
 ---
 
-## Current phase (migrated from GOAL.md, 2026-11-30)
+## Current phase (updated 2026-12-01)
 
-P1 foundation complete. Next: P2 (order graph tenancy, M4), then P3 (rider memberships, M5), P4 (accounts/auth, M6-M7), P4.5 (Petpooja POS, M12; blocked until P1-P4), P5 (lockdown, M8-M9), P6 (finish).
+P1 foundation complete and **common work imported through `85e9e30`** (Wave 1 `1f8bf31` in `b0fbd99`, Wave 2 `85e9e30` in `b5b7dce`, follow-up fixes & regenerated schema types in `3043cbb`). **Next: P2 resumes on the merged schema** (order graph tenancy, M4), then P3 (rider memberships, M5), P4 (accounts/auth, M6-M7), P4.5 (Petpooja POS, M12; blocked until P1-P4), P5 (lockdown, M8-M9), P6 (finish).
 
-P1 evidence: commits `5b58072..7f509df`; migrations `20261111000000`-`20261111000002`; `npm run verify:static` passes; the 25-test tenant unit slice re-run 25/25 on 2026-11-30. The 122/122 P1 figure is from 2026-11-20 and was not re-run (DB integration required).
+P1 + import evidence: P1 commits `5b58072..7f509df` (`20261111000000`-`20261111000002`); Wave 1+2 import commits `b0fbd99`, `b5b7dce`, `3043cbb` (`128` migrations replaying cleanly in embedded Postgres); `npm run db:types`, `npm run typecheck`, `npm run lint`, `npm run verify:static`, `npm run verify:scheduler`, `npm run build`, `npm run verify:build-secrets`, and `375/375` Vitest unit files (`3301/3301` tests) pass locally. Live DB migrations, `npm run test:integration`, and Playwright E2E remain pending a throwaway Supabase instance (`.env` points at live `bgwzvaprkorvfzxdigpj`).
 
 References in this document to `AGENTS.md`, `GOAL.md`, `todo.md`, and `docs/plans|specs|archive` are historical — those files were retired on 2026-11-30 and are recoverable from git history only. Current operating rules live in `CLAUDE.md`; open work lives in `.scratch/<feature>/issues/`.
 
 ## Traps
 
-- `npm run verify:scheduler` fails with ENOENT — this fork has no `vercel.json`. Don't treat it as a regression until a scheduler config exists.
+- `vercel.json` is now present (5 scheduled crons) and `npm run verify:scheduler` passes; keep B's and imported crons in sync when editing `vercel.json`.
+- WhatsApp credentials/templates (`WHATSAPP_*`) remain deployment-level for now (outbox rows and `claim_whatsapp_outbox` are tenant-scoped); per-tenant WhatsApp credentials are P4+ debt.
+- Pre-existing owner dashboard queries (`getOrdersForOwner`, `getConfirmedOrders`, `getWeeklyRiderPayouts`), `rider_settlements` (`(rider_id, week_start)` key), and `verifyAdminSession()` without a `restaurant_id` claim remain P2/P3/P4 scope (not yet tenant-keyed).
 - `docs/central-license-plan-fields.sql` is still referenced by `scripts/check-clone-license.mjs`; the central license DB is being dropped (§10 Q1).
 - `redirect-app/` is a legacy domain bridge; only tests and the clone skip-list reference it.
 - `config/restaurant.ts` is still env-driven branding (a sanctioned `NEXT_PUBLIC_RESTO_*` consumer); DB branding lands in P6.
 - Pre-SaaS root docs were deleted on 2026-11-30; do not recreate them (git history retains).
 - Petpooja POS is blocked until P1-P4; see `.scratch/petpooja-pos/spec.md` and `.scratch/petpooja-pos/plan.md`.
+
+### Source import & future re-import procedure
+
+- **Kept source remote:** `source` → `E:\desktop\go4bite\go4bite-code` (common work imported through `main` at `85e9e30`).
+- **History linkage:** `git replace --graft 5342114 8cf7d80` was used only to stage Wave 1 and has been removed (`git for-each-ref refs/replace` is empty). Merge commits `b0fbd99` (parent2 `1f8bf31`) and `b5b7dce` (parent2 `85e9e30`) link the histories permanently, so future imports merge directly without any graft.
+- **Re-import steps for future source A commits:**
+  1. `git fetch source main` and branch from `master`: `git checkout -B import/source-common-next`.
+  2. `git merge --no-commit --no-ff <target-sha>` (verify `git merge-base master <target-sha>` equals the previous imported source SHA).
+  3. Run `bash .github/import/scripts/apply-exclusions.sh` to restore `TENANT_CORE`, clone/license files, and retired docs/agent trees per `.github/import/exclusions.list`.
+  4. Resolve remaining conflicts per `.scratch/multi-tenant-saas/import/source-plan.md`, adapt any new migrations/actions per-tenant, register new migrations in `scripts/apply_migrations.mjs`, and add phase-labeled `DEBT_ALLOWLIST` entries in `scripts/check-tenant-scoping.mjs` only where P2+ work is intentionally deferred.
+  5. Regenerate types (`npm run db:types`), verify `npm run lint`, `npm run typecheck`, `npm run verify:static`, `npm run verify:scheduler`, `npm test`, `npm run build`, throwaway-DB migrations + `npm run test:integration` + E2E smoke, and run `PHASE=wave2 bash .github/import/scripts/guard.sh` (note: source A's uncommitted batch-dissolution feature from 2026-11-30 was excluded and can be imported once committed in A).
 
 ## 0. Situation
 
@@ -86,12 +99,19 @@ Verified by live web research on 2026-10-30 (Tavily). Sources: workos.com "A dev
 
 ## 3. What already exists (build on this, don't redo)
 
-- `orders.restaurant_id` (nullable FK + index) with stamping in `create_order_with_items` — `supabase/migrations/20260930000000_orders_restaurant_id.sql:8-11`, `20261027000000_orders_tax_amount.sql:62,91`. It stamps what the payload says — no validation that menu items/offers belong to that tenant.
-- Correctly tenant-keyed tables: `restaurant_payment_settings` (`20261004010000:6-14`), `restaurant_profile` (`20261004020000:7-22`).
-- The only tenant-enforcement in code: `resolveRazorpayCredentials` hard-rejects tenant mismatch — `src/lib/razorpayCredentials.ts:88-93`.
-- Tenant-correct action modules: `paymentSettingsActions.ts` (54,129,172 scoped), most of `restaurantProfileActions.ts` (180,237,299,374 scoped), plus scoped `restaurant_profile` reads in `adminActions.ts:184`, `orderActions.ts:164,1141`, `trackActions.ts:100-104`.
-- Prior art (not present in this fork): `docs/plans/2026-10-23-multi-tenant-saas-ANALYSIS.md` (5-phase build order, same conclusions), `docs/superpowers/specs/2026-09-30-tenant-scoped-razorpay-design.md`.
-- Known repo inconsistency: `src/types/database.types.ts:1074-1091` declares `plan_id/included_orders/overage_rate` on `restaurants` but no local migration creates them (they exist only in the central license DB). Regenerate types after M1 and decide whether plan columns live locally.
+- **P1 tenant core:** `src/proxy.ts` (slug path extraction + header spoofing strip + `/<slug>/admin/login` redirect), `src/lib/tenant.ts` (`requireTenant`, `resolveTenantBySlug`, `resolveBridgeTenant`), `src/lib/tenantDb.ts` (`tenantDb(tenantId)` gatekeeper), `src/lib/tenantSlug.ts`, `scripts/check-tenant-scoping.mjs`, `20261111000000_tenant_registry.sql` (`restaurants` slug/status/timezone/currency + `provision_tenant` RPC), `20261111000001_restaurant_settings_v2.sql` (`restaurant_settings_v2`), `20261111000002_catalog_tenancy.sql`, `homeMenu.ts` (`loadHomeMenuForTenant` + per-tenant cache), and the A-vs-B tenancy integration suite (`src/tests/integration/tenancy/`).
+- **Merged Wave 1 + Wave 2 schema & tenant adaptations (through `85e9e30` + `3043cbb`):**
+  - `orders.restaurant_id` (nullable FK + index) stamped server-side in `create_order_with_items` via path-resolved `requireTenant()` with apex bridge fallback (`src/app/actions/orderActions.ts`, never from client payload), plus `order_items` post-placement `UPDATE`/direct `DELETE` immutability trigger (`guard_order_items_immutable` in `20261128000001_tenant_batch_and_item_guards.sql`).
+  - `batches.restaurant_id` + cross-tenant combining guards in `ownerActions.ts` (`getBatchRecommendations`, `combineAndDispatch`, `getLostBatchAlerts`, `combineHeldPair`) and `join_batch` / `join_batch_held_pair` (`20261128000001_tenant_batch_and_item_guards.sql`).
+  - Per-tenant `restaurant_settings_v2` reads/writes for `auto_reject_minutes`, `cancellation_fee`, and `min_order_amount` (`ownerActions.ts`, `src/lib/orderSettings.ts`, `20261111000006`, `20261111000100`, `20261122000000`).
+  - Pickup-code replacement (`order_pickup_codes`, `dispatch_pickup_order`, `verify_pickup_code`, `record_pickup_code_failure`, `PickupCodePanel`; legacy `PickupOtpPanel` / `awaiting_pickup_otp` removed) with tenant-ownership checks in `ownerActions.ts`.
+  - Delivery handover proof (`20261127000001_delivery_handover_proof.sql`, `src/lib/deliveryCode.ts`, `src/lib/sealedSecret.ts`) preserving `restaurant_id`.
+  - Signed tracking links (`src/lib/trackingToken.ts`, `src/app/t/[token]/route.ts`) constructing request-host `/<slug>/t/<token>` links with `restaurant_id` claim + order validation.
+  - Tenant-keyed owner TOTP & recovery codes + `auth_throttle` (`20261127000002_auth_hardening.sql`, `src/lib/authTenant.ts`, `src/lib/authThrottle.ts`, `src/lib/totpChallenge.ts`, `src/app/actions/authActions.ts`, `src/app/actions/totpActions.ts`).
+  - WhatsApp confirmation outbox (`20261127000003_whatsapp_outbox.sql`, `src/lib/whatsappOutbox.ts`, `src/app/api/cron/whatsapp-outbox/route.ts`) with `whatsapp_outbox.restaurant_id` and `claim_whatsapp_outbox(..., p_restaurant_id)` filtering (credentials remain deployment-level).
+  - Webhook event lifecycle & tenant-guarded replay (`20261101000001`, `20261122000001`, `src/lib/webhookReplay.ts`, `src/lib/webhookHandlers.ts`) and 5-cron `vercel.json` validated by `npm run verify:scheduler`.
+- **Tenant-keyed billing & profile:** `restaurant_payment_settings` (`20261004010000`), `restaurant_profile` (`20261004020000`), `resolveRazorpayCredentials` mismatch rejection (`src/lib/razorpayCredentials.ts`), `paymentSettingsActions.ts`, and `restaurantProfileActions.ts`.
+- **Generated DB types:** `src/types/database.types.ts` is regenerated from all 128 repo migrations via `npm run db:types` (`scripts/gen-db-types.mjs`); central-license plan columns (`plan_id`, `included_orders`, `overage_rate`) are no longer declared locally on `restaurants`.
 
 ---
 
