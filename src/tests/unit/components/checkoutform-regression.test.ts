@@ -106,7 +106,6 @@ describe('BUG-063: Checkout Razorpay-readiness hydration mismatch', () => {
   it('render is deterministic: Pay button disabled when Razorpay not yet ready even if window.Razorpay exists', async () => {
     // Simulate Razorpay present before render - buggy code would set isRazorpayReady true immediately (hydration mismatch)
     // Fixed code must start false and only become true after effect
-    (globalThis as unknown as { window: unknown }).window = globalThis.window;
     // Ensure window.Razorpay exists before render
     (window as unknown as { Razorpay: unknown }).Razorpay = class MockRazorpay {};
     const mod = await import('@/components/CheckoutForm');

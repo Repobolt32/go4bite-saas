@@ -21,7 +21,7 @@ let testsSeen = 0;
 const passthrough = process.argv.slice(2);
 const hasReporter = passthrough.some((a) => a === '--reporter' || a.startsWith('--reporter='));
 const args = ['run', ...(hasReporter ? [] : ['--reporter=verbose']), ...passthrough];
-const vitestBin = path.join(process.cwd(), 'node_modules', 'vitest', 'vitest.mjs');
+const vitestBin = path.join(process.cwd(), 'scripts', 'run-vitest.mjs');
 
 const child = spawn(process.execPath, [vitestBin, ...args], {
   cwd: process.cwd(),

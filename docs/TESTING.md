@@ -18,7 +18,8 @@ E2E is for critical flows that lower layers cannot cover. Do not use E2E as the 
 
 | Command | Does |
 |---------|------|
-| `npm run test` | Full Vitest unit run (`vitest run`) |
+| `npm run test` | Full Vitest unit run (`vitest run`); excludes the embedded-Postgres replay |
+| `npm run test:db` | Embedded-Postgres migration replay (`bootstrapReplay.test.ts`) |
 | `npm run test:progress` | Unit run with a live files/tests progress counter |
 | `npx vitest run <path>` | Targeted unit run (Tier 1 default) |
 | `npm run test:cod:unit` | Fixed seven-file COD unit slice |
@@ -38,7 +39,9 @@ E2E is for critical flows that lower layers cannot cover. Do not use E2E as the 
 
 ## Unit Setup
 
-[`vitest.config.ts`](../vitest.config.ts) uses the React plugin, `globals: true`, `clearMocks: true`, and alias `@` → `src`. It defines two projects: `node` for pure logic/server suites (actions, migrations, security, api, config, printer, types, redirect, rider, electron, design, `src/lib`) and `jsdom` for anything that renders or touches browser globals. Both share [`src/tests/envBootstrap.ts`](../src/tests/envBootstrap.ts), which injects safe placeholder env values for Supabase, auth, Razorpay, maps, and restaurant coordinates; the jsdom project's [`src/tests/setup.ts`](../src/tests/setup.ts) also adds jest-dom and a localStorage mock. Keeping non-DOM suites out of jsdom avoids constructing a browser window per file, the dominant unit-test cost.
+[`vitest.config.ts`](../vitest.config.ts) uses the React plugin, `globals: true`, `clearMocks: true`, and alias `@` → `src`. It defines three projects: `node` (`threads` pool) for pure logic/server suites (actions, migrations, security, api, config, printer, types, redirect, rider, electron, design, `src/lib`), `jsdom` (`vmForks` pool) for anything that renders or touches browser globals, and `jsdom-forks` (single `forks` worker) for the one hook test that replaces `window.location` wholesale. `vmForks` builds the DOM environment once per worker instead of once per file, which was the dominant cost on Windows; avoid moving files back to `forks` without checking that. [`vitest.db.config.ts`](../vitest.db.config.ts) isolates the embedded-Postgres migration replay from the everyday unit run.
+
+All Vitest npm scripts go through [`scripts/run-vitest.mjs`](../scripts/run-vitest.mjs), which normalizes the Windows drive-letter casing of the working directory. Without that, Vitest can load two copies of its runtime (`e:\...` vs `E:\...`) and every suite fails with "Vitest failed to find the runner" — see [vitest#11872](https://github.com/vitest-dev/vitest/issues/11872). Both share [`src/tests/envBootstrap.ts`](../src/tests/envBootstrap.ts), which injects safe placeholder env values for Supabase, auth, Razorpay, maps, and restaurant coordinates; the jsdom project's [`src/tests/setup.ts`](../src/tests/setup.ts) also adds jest-dom and a localStorage mock. Keeping non-DOM suites out of jsdom avoids constructing a browser window per file, the dominant unit-test cost.
 
 Unit discovery uses Vitest's default glob (`*.test.ts` / `*.test.tsx`), so it picks up both [`src/tests/unit/`](../src/tests/unit/) and co-located tests under `src/components/`, `src/lib/`, `src/hooks/`, and `src/app/`. The config excludes `src/tests/e2e/`, `src/tests/integration/`, `tests/`, build output, and worktree/profile directories.
 
@@ -120,7 +123,7 @@ Isolation is best-effort: unit mocks I/O, integration serializes against one tes
 
 | Job | Trigger | Steps |
 |-----|---------|-------|
-| `quality` | Every PR/push | `npm ci`, lint, `verify:static`, unit, build, `verify:build-secrets` (placeholder env) |
+| `quality` | Every PR/push | `npm ci`, lint, `verify:static`, unit, DB replay (`test:db`), build, `verify:build-secrets` (placeholder env) |
 | `smoke` | PR when `vars.E2E_ENABLED=true` | Install Playwright, run smoke suite against test Supabase |
 | `integration` | Nightly when `vars.INTEGRATION_ENABLED=true` | Integration JSON report; fails if zero tests pass |
 

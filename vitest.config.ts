@@ -57,8 +57,17 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
+          // Threads avoid spawning a fresh child process per test file. Tests
+          // do not use process.chdir or native addons at module scope.
+          pool: 'threads',
           setupFiles: ['./src/tests/setup.node.ts'],
           include: nodeInclude,
+          // Replays all 128 migrations against embedded Postgres (~76s). Run it
+          // with `npm run test:db` (vitest.db.config.ts) instead.
+          exclude: [
+            ...sharedExclude,
+            'src/tests/unit/migrations/bootstrapReplay.test.ts',
+          ],
         },
       },
       {
@@ -66,8 +75,27 @@ export default defineConfig({
         test: {
           name: 'jsdom',
           environment: 'jsdom',
+          // vmForks creates the DOM environment once per worker instead of once
+          // per file. jsdom setup is the dominant unit-suite cost on Windows.
+          pool: 'vmForks',
           setupFiles: ['./src/tests/setup.ts'],
-          exclude: [...sharedExclude, ...nodeExclude],
+          exclude: [
+            ...sharedExclude,
+            ...nodeExclude,
+            // Replaces window.location wholesale; vm contexts expose
+            // non-configurable globals. See the jsdom-forks project.
+            'src/tests/unit/hooks/useBackgroundLocation.test.tsx',
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'jsdom-forks',
+          environment: 'jsdom',
+          pool: 'forks',
+          setupFiles: ['./src/tests/setup.ts'],
+          include: ['src/tests/unit/hooks/useBackgroundLocation.test.tsx'],
         },
       },
     ],
