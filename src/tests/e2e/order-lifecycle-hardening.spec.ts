@@ -130,56 +130,80 @@ async function openRiderDashboard(page: Page) {
 }
 
 test.describe.serial('Order lifecycle hardening', () => {
-  test('rider-assigned pickup OTP gate is enforced server-side (flip: rider shows, owner verifies)', async ({ page, context }) => {
+  test('stable pickup code: accept mints, owner shows it, rider enters it to dispatch', async ({ page, context }) => {
     test.setTimeout(120000);
-    const orderId = await seedOrder({ order_status: 'ready', rider_id: testRiderId, manual_dispatch: true });
+    const orderId = await seedOrder({ order_status: 'confirmed', rider_id: testRiderId });
     const riderToken = await mintRiderToken({ id: testRiderId, name: `${TEST_PREFIX}_Rider`, phone: TEST_RIDER_PHONE });
     await context.addCookies([{ name: 'rider_session', value: riderToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' }]);
     await openRiderDashboard(page);
 
-    const arrived = page.locator('button:has-text("Arrived at restaurant")');
-    await arrived.waitFor({ timeout: 30000 });
-    await arrived.click();
-
-    await expect.poll(async () => {
-      const { data } = await supabase.from('orders').select('order_status').eq('id', orderId).single();
-      return data?.order_status;
-    }, { timeout: 20000 }).toBe('awaiting_pickup_otp');
-
-    // Rider now SHOWS the code (no typing input on this page).
-    await expect(page.getByTestId('pickup-code-display')).toBeVisible({ timeout: 20000 });
-    const realCode = (await page.getByTestId('pickup-code-display').locator('p').first().innerText()).trim();
-    expect(realCode).toMatch(/^\d{4,10}$/);
-
-    // Owner panel verifies.
     const adminPage = await context.newPage();
     const adminToken = await mintAdminToken();
     await context.addCookies([{ name: 'admin_session', value: adminToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' }]);
     await adminPage.goto('/admin/orders');
     const ownerCard = adminPage.locator('.glass-card', { hasText: `${TEST_PREFIX}_C` });
-    await ownerCard.getByLabel('Owner pickup code').waitFor({ timeout: 20000 });
 
-    await ownerCard.getByLabel('Owner pickup code').fill(realCode === '000000' ? '111111' : '000000');
-    await ownerCard.getByRole('button', { name: 'Verify' }).click();
-    await expect(ownerCard.getByText(/Incorrect code|Too many wrong codes/i)).toBeVisible({ timeout: 15000 });
-    const { data: afterWrong } = await supabase.from('orders').select('order_status').eq('id', orderId).single();
-    expect(afterWrong?.order_status).toBe('awaiting_pickup_otp');
+    // Accept mints the stable code and moves the order to preparing.
+    await ownerCard.getByRole('button', { name: /Accept/ }).click();
+    await expect(ownerCard.getByText('Pickup Code')).toBeVisible({ timeout: 20000 });
+    const ownerCode = (
+      await ownerCard.locator('p').filter({ hasText: /^\d{6}$/ }).first().innerText()
+    ).trim();
+    expect(ownerCode).toMatch(/^\d{6}$/);
 
-    await ownerCard.getByLabel('Owner pickup code').fill(realCode);
-    await ownerCard.getByRole('button', { name: 'Verify' }).click();
-    await ownerCard.getByText('Pickup verified').waitFor({ timeout: 20000 });
+    await ownerCard.getByRole('button', { name: /Food Ready/ }).click();
+    await expect.poll(async () => {
+      const { data } = await supabase
+        .from('orders')
+        .select('order_status')
+        .eq('id', orderId)
+        .single();
+      return data?.order_status;
+    }, { timeout: 20000 }).toBe('ready');
+
+    // The rider sees an entry box, never the code.
+    await expect(page.locator('button:has-text("Arrived at restaurant")')).toHaveCount(0);
+    const input = page.getByLabel('Pickup code');
+    await expect(input).toBeEnabled({ timeout: 30000 });
+    await expect(page.getByText(ownerCode, { exact: false })).toHaveCount(0);
+
+    await input.fill('000000');
+    await page.getByRole('button', { name: /confirm pickup/i }).click();
+    await expect(
+      page.getByTestId('pickup-code-entry').getByRole('alert'),
+    ).toContainText(/incorrect/i);
+
+    await input.fill(ownerCode);
+    await page.getByRole('button', { name: /confirm pickup/i }).click();
 
     await expect.poll(async () => {
-      const { data } = await supabase.from('orders').select('order_status').eq('id', orderId).single();
-      return data?.order_status;
-    }, { timeout: 20000 }).toBe('out_for_delivery');
-    const { data: orderRow } = await supabase.from('orders').select('rider_started_at, pickup_otp_verified_at').eq('id', orderId).single();
-    expect(orderRow?.pickup_otp_verified_at).toBeTruthy();
-    expect(orderRow?.rider_started_at).toBeNull();
+      const { data } = await supabase
+        .from('orders')
+        .select('order_status, pickup_otp_verified_at, manual_dispatch, rider_started_at')
+        .eq('id', orderId)
+        .single();
+      return data;
+    }, { timeout: 20000 }).toMatchObject({
+      order_status: 'out_for_delivery',
+      manual_dispatch: false,
+    });
 
-    // The single-use code is consumed.
-    const { data: remainingOtp } = await supabase.from('order_pickup_otps').select('order_id').eq('order_id', orderId);
-    expect(remainingOtp ?? []).toHaveLength(0);
+    const { data: orderRow } = await supabase
+      .from('orders')
+      .select('pickup_otp_verified_at, rider_started_at')
+      .eq('id', orderId)
+      .single();
+    expect(orderRow?.pickup_otp_verified_at).toBeTruthy();
+    expect(orderRow?.rider_started_at).toBeTruthy();
+
+    const { data: codeRow } = await supabase
+      .from('order_pickup_codes')
+      .select('closed_at, closed_reason, closed_by')
+      .eq('order_id', orderId)
+      .single();
+    expect(codeRow?.closed_at).toBeTruthy();
+    expect(codeRow?.closed_reason).toBe('dispatched');
+    expect(codeRow?.closed_by).toBe('rider');
   });
 
   test('rider with a pending return is shown the handback card', async ({ page, context }) => {

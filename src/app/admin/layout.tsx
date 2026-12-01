@@ -33,6 +33,7 @@ import { Database } from '@/types/database.types';
 import { toOrderRecord, type OrderRecord } from '@/types/orders';
 import BellNotification from '@/components/owner/BellNotification';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { markNavClick } from '@/lib/perf';
 import { useToast } from '@/components/ui/ToastProvider';
 import { logger } from '@/lib/logger';
 import { recordsEqual, listsEqualById } from '@/lib/listEquality';
@@ -424,6 +425,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               <Link
                 key={item.name}
                 href={item.href}
+                prefetch={true}
+                onClick={() => markNavClick(item.href)}
                 className={`flex items-center group gap-3 px-4 py-3.5 rounded-2xl font-semibold transition-all relative active:scale-[0.98] ${isActive
                     ? 'bg-primary text-white shadow-md shadow-primary/25'
                     : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900 group'
@@ -656,17 +659,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
         {/* Dynamic Page Content */}
         <section className="p-4 md:p-10 flex-1 overflow-x-hidden max-w-7xl mx-auto w-full">
-          <AnimatePresence mode="popLayout">
-            <motion.div
-              key={pathname}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.2 }}
-            >
-              {children}
-            </motion.div>
-          </AnimatePresence>
+          <div key={pathname} className="transition-opacity duration-150">
+            {children}
+          </div>
         </section>
       </main>
       <BellNotification orders={confirmedOrders} onAccept={handleAcceptFromBell} />

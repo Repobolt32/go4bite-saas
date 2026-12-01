@@ -50,6 +50,9 @@ describe('BUG-064 — tracking reader ideal behavior', () => {
   }
 
   beforeEach(() => {
+    // trackActions.clientKey uses the trusted-IP helper (getClientIp); distinct
+    // mocked x-real-ip values only map to distinct buckets when a proxy is trusted.
+    process.env.TRUST_PROXY = '1';
     _store.clear();
     mockAuth.verifyCustomerSession.mockResolvedValue({
       success: true,
@@ -63,7 +66,10 @@ describe('BUG-064 — tracking reader ideal behavior', () => {
     installTables();
   });
 
-  afterEach(() => _store.clear());
+  afterEach(() => {
+    delete process.env.TRUST_PROXY;
+    _store.clear();
+  });
 
   it('two different clients do NOT share one budget', async () => {
     let ip = '1.1.1.1';

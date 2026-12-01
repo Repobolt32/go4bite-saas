@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent } from '@testing-library/react';
 import React from 'react';
 
 const mockRestaurant = vi.hoisted(() => ({
@@ -163,6 +163,10 @@ describe('VC3 — Malformed locationTs keeps last known good age (covers P4)', (
     // Badge is hidden (no prior valid fixTs)
     expect(screen.queryByTestId('rider-fix-age')).toBeNull();
     // Marker / map is still rendered
+    fireEvent.click(screen.getByTestId('show-map-button'));
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(screen.getByTestId('mock-live-rider-map')).toBeDefined();
   });
 });

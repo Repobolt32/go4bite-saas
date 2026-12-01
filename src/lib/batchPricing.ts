@@ -17,5 +17,5 @@ export function priceTrip(
   const feeA = calculateRiderPayout(distA, config);
   const feeB = calculateRiderPayout(distB, config);
   const tripEarning = feeA + feeB;
-  return { feeA, feeB, tripDeadMiles: 0, tripEarning, ownerSaving: 0 };
+  return { feeA, feeB, tripDeadMiles: 0, tripEarning };
 }

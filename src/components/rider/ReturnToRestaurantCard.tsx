@@ -88,10 +88,10 @@ export default function ReturnToRestaurantCard({
               inputMode="numeric"
               autoComplete="one-time-code"
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder="Enter 6-digit code"
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 10))}
+              placeholder="Enter handback code"
               aria-label="Handback code"
-              maxLength={6}
+              maxLength={10}
               data-testid={`return-otp-input-${orderId}`}
               className="w-full py-4 px-4 bg-[#1C1C1C] border border-[#363636] rounded-xl text-white text-center text-2xl tracking-[0.3em] outline-none focus:border-[#3AB757] placeholder:text-[#696969] placeholder:text-base placeholder:tracking-normal"
             />

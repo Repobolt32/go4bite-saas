@@ -1,318 +1,315 @@
-import { render, screen, fireEvent, act } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import type { ComponentProps } from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import EarningsView from './EarningsView';
-
-vi.mock('framer-motion', () => ({
-  motion: {
-    div: 'div',
-    button: 'button',
-    p: 'p',
-    span: 'span',
-    section: 'section',
-  },
-  AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
-}));
+import type { RiderEarningsSummary } from '@/app/actions/riderActions';
 
 vi.mock('./WeeklyChart', () => ({
-  default: ({ data }: { data: Array<{ date: string; deliveries: number; total: number }> }) => (
-    <div data-testid="weekly-chart" data-days={String(data.length)}>
-      WeeklyChart Mock
+  default: ({ bars, tone }: {
+    bars: Array<{ label: string; total: number; highlight?: boolean }>;
+    tone?: string;
+  }) => (
+    <div data-testid="weekly-chart" data-bars={String(bars.length)} data-tone={tone ?? 'dark'}>
+      {bars.map((bar) => `${bar.label}:${bar.total}${bar.highlight ? ':today' : ''}`).join('|')}
     </div>
   ),
 }));
 
-const mocks = vi.hoisted(() => ({
-  getRiderEarningHistory: vi.fn(),
-  getRiderWeekSettlementStatus: vi.fn(),
-}));
+const mocks = vi.hoisted(() => ({ getRiderEarningHistory: vi.fn() }));
 
 vi.mock('@/app/actions/riderActions', () => ({
   getRiderEarningHistory: mocks.getRiderEarningHistory,
 }));
 
-vi.mock('@/app/actions/settlementActions', () => ({
-  getRiderWeekSettlementStatus: mocks.getRiderWeekSettlementStatus,
-}));
-
-vi.mock('@/lib/weekRange', () => ({
-  getCurrentWeekRange: () => ({ weekStart: '2026-05-25', weekEnd: '2026-05-31' }),
-}));
-
 vi.mock('@/lib/payout', () => ({
   getPayoutWeekday: () => 4,
-  getNextPayoutDate: () => '2026-05-28',
-  formatPayoutDate: () => 'Thursday, 28 May',
+  getNextPayoutDate: () => '2026-11-12',
+  formatPayoutDate: () => 'Thursday, 12 Nov',
 }));
 
-const emptyResult = {
-  weekly: [
-    { date: '2026-05-25', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-26', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-27', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-28', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-29', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-30', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-31', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-  ],
-  weekTotal: { deliveries: 0, earnings: 0, bonus: 0, total: 0 },
+const zero = {
+  deliveredEarnings: 0,
+  cancelledEarnings: 0,
+  otherEarnings: 0,
+  penaltyTotal: 0,
+  netTotal: 0,
+  deliveries: 0,
 };
 
-const populatedResult = {
-  weekly: [
-    { date: '2026-05-25', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-26', deliveries: 3, deliveryFees: 250, pickupPay: 30, bonus: 0, total: 280 },
-    { date: '2026-05-27', deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, total: 0 },
-    { date: '2026-05-28', deliveries: 5, deliveryFees: 400, pickupPay: 50, bonus: 0, total: 450 },
-    { date: '2026-05-29', deliveries: 6, deliveryFees: 500, pickupPay: 60, bonus: 100, total: 660 },
-    { date: '2026-05-30', deliveries: 2, deliveryFees: 150, pickupPay: 20, bonus: 0, total: 170 },
-    { date: '2026-05-31', deliveries: 4, deliveryFees: 300, pickupPay: 40, bonus: 0, total: 340 },
+const baseData: RiderEarningsSummary = {
+  weekDays: [
+    { date: '2026-11-09', deliveredEarnings: 105, cancelledEarnings: 0, otherEarnings: 25, penaltyTotal: 100, netTotal: 30, deliveries: 2 },
+    { date: '2026-11-10', deliveredEarnings: 0, cancelledEarnings: 60, otherEarnings: 24, penaltyTotal: 50, netTotal: 34, deliveries: 0 },
+    { date: '2026-11-11', ...zero },
+    { date: '2026-11-12', ...zero },
+    { date: '2026-11-13', ...zero },
+    { date: '2026-11-14', ...zero },
+    { date: '2026-11-15', ...zero },
   ],
-  weekTotal: { deliveries: 20, earnings: 1600, bonus: 100, total: 1700 },
+  monthWeeks: [
+    { startDate: '2026-11-01', endDate: '2026-11-01', label: 'W1', ...zero },
+    { startDate: '2026-11-02', endDate: '2026-11-08', label: 'W2', deliveredEarnings: 20, cancelledEarnings: 0, otherEarnings: 0, penaltyTotal: 25, netTotal: -5, deliveries: 1 },
+    { startDate: '2026-11-09', endDate: '2026-11-15', label: 'W3', deliveredEarnings: 105, cancelledEarnings: 60, otherEarnings: 49, penaltyTotal: 150, netTotal: 64, deliveries: 2 },
+    { startDate: '2026-11-16', endDate: '2026-11-22', label: 'W4', ...zero },
+    { startDate: '2026-11-23', endDate: '2026-11-29', label: 'W5', ...zero },
+    { startDate: '2026-11-30', endDate: '2026-11-30', label: 'W6', ...zero },
+  ],
+  penalties: [
+    { id: 'p1', orderId: 'order-r1', reference: 'R1', at: '2026-11-09T05:30:00.000Z', amount: 100, reason: 'Late handback' },
+    { id: 'p2', orderId: 'order-r2', reference: 'R2', at: '2026-11-09T02:30:00.000Z', amount: 50, reason: '410' },
+    { id: 'p3', orderId: 'order-r3', reference: 'R3', at: '2026-11-08T07:30:00.000Z', amount: 25, reason: 'Handback never completed' },
+  ],
+  recentOrders: [
+    { orderId: 'order-d1', reference: 'D1', at: '2026-11-09T04:30:00.000Z', amount: 45 },
+    { orderId: 'order-d2', reference: 'D2', at: '2026-11-09T03:30:00.000Z', amount: 60 },
+    { orderId: 'order-d3', reference: 'D3', at: '2026-11-08T06:30:00.000Z', amount: 20 },
+    { orderId: 'order-d4', reference: 'D4', at: '2026-11-07T06:30:00.000Z', amount: 25 },
+    { orderId: 'order-d5', reference: 'D5', at: '2026-11-06T06:30:00.000Z', amount: 30 },
+  ],
+  settlement: null,
 };
 
 const defaultProps = {
-  riderId: '00000000-0000-0000-0000-000000000001',
+  riderId: 'rider-1',
+  sessionToken: 'token-1',
   todayEarnings: 500,
   todayDeliveries: 3,
-  todayDistanceKm: 12.5,
+  todayDistanceKm: 10,
 };
 
+async function renderView(overrides: Partial<ComponentProps<typeof EarningsView>> = {}) {
+  let result!: ReturnType<typeof render>;
+  await act(async () => {
+    result = render(<EarningsView {...defaultProps} {...overrides} />);
+  });
+  return result;
+}
+
+beforeEach(() => {
+  vi.setSystemTime(new Date('2026-11-09T12:00:00+05:30'));
+  window.localStorage.clear();
+  mocks.getRiderEarningHistory.mockReset();
+  mocks.getRiderEarningHistory.mockResolvedValue({ success: true, data: baseData });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('EarningsView', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.getRiderEarningHistory.mockResolvedValue(emptyResult);
-    mocks.getRiderWeekSettlementStatus.mockResolvedValue({ success: true, data: null });
+  it('defaults to Month and renders month-to-date KPIs', async () => {
+    await renderView();
+
+    expect(screen.getByTestId('earnings-view')).toHaveAttribute('data-theme', 'dark');
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹234')).toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-orders')).getByText('3')).toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-order-amount')).getByText('₹125')).toBeInTheDocument();
+    expect(screen.getByTestId('weekly-chart')).toHaveAttribute('data-bars', '6');
+    expect(screen.getByTestId('weekly-chart').textContent).toContain('W3:214');
+    expect(mocks.getRiderEarningHistory).toHaveBeenCalledWith('rider-1', 'token-1');
   });
 
-  // ─── Loading State ────────────────────────────────────────────────
-  it('should show loading skeleton initially', async () => {
-    // Don't resolve the promise yet
-    mocks.getRiderEarningHistory.mockReturnValue(new Promise(() => { }));
+  it('switches to Week without refetching', async () => {
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('period-week')); });
 
-    render(<EarningsView {...defaultProps} />);
-
-    // Loading skeleton has animate-pulse class
-    expect(screen.getByText(/Today's Earnings/i)).toBeInTheDocument();
-    const loadingBars = document.querySelectorAll('.animate-pulse');
-    expect(loadingBars.length).toBeGreaterThanOrEqual(1);
-  });
-
-  // ─── Today Summary Card ────────────────────────────────────────────
-  it('should render today earnings summary card', async () => {
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(screen.getByText("Today's Earnings")).toBeInTheDocument();
-    // formatCurrency(500) = ₹500
-    expect(screen.getByText('₹500')).toBeInTheDocument();
-    expect(screen.getByText(/3 deliveries/)).toBeInTheDocument();
-    expect(screen.getByText(/12.5 km/)).toBeInTheDocument();
-  });
-
-  it('should not show bonus or fee breakdown in summary', async () => {
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(screen.queryByText(/Bonus:/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Pickup Pay/)).not.toBeInTheDocument();
-  });
-
-  // ─── Weekly Chart Integration ─────────────────────────────────────
-  it('should render WeeklyChart when loaded', async () => {
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(screen.getByTestId('weekly-chart')).toBeInTheDocument();
-  });
-
-  it('should pass correct number of days to WeeklyChart', async () => {
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    const chart = screen.getByTestId('weekly-chart');
-    expect(chart.getAttribute('data-days')).toBe('7');
-  });
-
-  // ─── Daily Breakdown Accordion ─────────────────────────────────────
-  it('should render daily breakdown accordion headers', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(populatedResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(screen.getByText('Daily Breakdown')).toBeInTheDocument();
-
-    // Only days with deliveries > 0 should appear, reversed order
-    // populatedResult has deliveries on days: 26, 28, 29, 30, 31
-    // Reversed => 31, 30, 29, 28, 26
-    expect(screen.getByText(/4 orders/)).toBeInTheDocument();
-    expect(screen.getByText(/2 orders/)).toBeInTheDocument();
-    expect(screen.getByText(/6 orders/)).toBeInTheDocument();
-    expect(screen.getByText(/5 orders/)).toBeInTheDocument();
-    expect(screen.getByText(/3 orders/)).toBeInTheDocument();
-  });
-
-  it('should expand accordion on click', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(populatedResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    // Click on the first accordion header (latest day with deliveries = day 31, 4 orders)
-    const headers = screen.getAllByRole('button');
-    const firstDayBtn = headers[0]; // First accordion button
-
-    await act(async () => {
-      fireEvent.click(firstDayBtn);
-    });
-
-    // Should show expanded content
-    expect(screen.getByText('Orders')).toBeInTheDocument();
-  });
-
-  it('should collapse accordion on second click', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(populatedResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    const headers = screen.getAllByRole('button');
-    const firstDayBtn = headers[0];
-
-    await act(async () => {
-      fireEvent.click(firstDayBtn);
-    });
-    expect(screen.getByText('Orders')).toBeInTheDocument();
-
-    await act(async () => {
-      fireEvent.click(firstDayBtn);
-    });
-    // After AnimatePresence exit, we need to wait; in mock, children are always rendered
-    // The key check is that the expanded state toggles
-    // Since we mock AnimatePresence to always render children, we check for presence
-    expect(screen.queryByText('Orders')).not.toBeInTheDocument();
-  });
-
-  it('should not show Nightly Bonus in expanded accordion', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(populatedResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    // Find the day with bonus (day 29, 6 deliveries, bonus 100)
-    // In reversed order, it should be the 3rd button
-    const headers = screen.getAllByRole('button');
-
-    // Click the day with 6 orders (bonus day)
-    const bonusDayBtn = headers[2]; // 3rd in reversed list = day 29
-    await act(async () => {
-      fireEvent.click(bonusDayBtn);
-    });
-
-    expect(screen.getByText('Orders')).toBeInTheDocument();
-    expect(screen.queryByText('Nightly Bonus')).not.toBeInTheDocument();
-  });
-
-  it('should not show Nightly Bonus when bonus is 0', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(populatedResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    const headers = screen.getAllByRole('button');
-
-    // Click day with 4 orders (day 31, no bonus)
-    const noBonusDayBtn = headers[0];
-    await act(async () => {
-      fireEvent.click(noBonusDayBtn);
-    });
-
-    expect(screen.queryByText('Nightly Bonus')).not.toBeInTheDocument();
-  });
-
-  // ─── Empty State ──────────────────────────────────────────────────
-  it('should show "No deliveries this week yet" when all days are empty', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(emptyResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(screen.getByText('No deliveries this week yet')).toBeInTheDocument();
-  });
-
-  // ─── Week Total Footer ────────────────────────────────────────────
-  it('should show week total footer when total > 0', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(populatedResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(screen.getByText('This Week')).toBeInTheDocument();
-    expect(screen.getByText('₹1,700')).toBeInTheDocument();
-    expect(screen.getByText(/20 deliveries/)).toBeInTheDocument();
-  });
-
-  it('should not show week total footer when total is 0', async () => {
-    mocks.getRiderEarningHistory.mockResolvedValue(emptyResult);
-
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(screen.queryByText(/This Week.*₹/)).toBeNull();
-  });
-
-  // ─── Edge Cases ──────────────────────────────────────────────────
-  it('should handle zero today earnings', async () => {
-    await act(async () => {
-      render(<EarningsView {...defaultProps} todayEarnings={0} todayDeliveries={0} todayDistanceKm={0} />);
-    });
-
-    expect(screen.getByText('₹0')).toBeInTheDocument();
-    expect(screen.getByText(/0 deliveries/)).toBeInTheDocument();
-  });
-
-  it('should fetch earning history on mount', async () => {
-    await act(async () => {
-      render(<EarningsView {...defaultProps} />);
-    });
-
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledWith(defaultProps.riderId, undefined);
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹214')).toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-orders')).getByText('2')).toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-order-amount')).getByText('₹105')).toBeInTheDocument();
+    expect(screen.getByTestId('weekly-chart')).toHaveAttribute('data-bars', '7');
+    expect(screen.getByTestId('weekly-chart').textContent).toContain('Mon:130');
+    expect(screen.getByTestId('weekly-chart').textContent).toContain('Tue:84');
     expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(1);
   });
 
-  it('should refresh when riderId changes', async () => {
-    const { rerender } = await act(async () => {
-      return render(<EarningsView {...defaultProps} />);
+  it('switches to Day and highlights today only', async () => {
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('period-day')); });
+
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹130')).toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-orders')).getByText('2')).toBeInTheDocument();
+    expect(within(screen.getByTestId('kpi-order-amount')).getByText('₹105')).toBeInTheDocument();
+    expect(screen.getByTestId('weekly-chart').textContent).toContain('Mon:130:today');
+    expect(screen.getByTestId('weekly-chart').textContent).toContain('Tue:84');
+    expect(screen.getByTestId('weekly-chart').textContent).not.toContain('Wed:0:today');
+  });
+
+  it('expands and collapses the penalty strip', async () => {
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('penalty-strip')); });
+
+    const list = screen.getByTestId('penalty-list');
+    expect(within(list).getByText(/Order #R1/)).toHaveTextContent('Late handback');
+    expect(within(list).getByText(/Order #R2/)).toHaveTextContent('Food return penalty');
+    expect(within(list).getByText(/Order #R3/)).toHaveTextContent('Handback never completed');
+    expect(within(list).getByText('−₹100')).toBeInTheDocument();
+
+    await act(async () => { fireEvent.click(screen.getByTestId('penalty-strip')); });
+    expect(screen.queryByTestId('penalty-list')).not.toBeInTheDocument();
+  });
+
+  it('shows the five newest activity items for Month', async () => {
+    await renderView();
+
+    const activity = screen.getByTestId('recent-activity');
+    const rows = within(activity).getAllByTestId(/^activity-/);
+    expect(rows).toHaveLength(5);
+    expect(rows[0]).toHaveTextContent('#R1');
+    expect(rows[1]).toHaveTextContent('#D1');
+    expect(rows[4]).toHaveTextContent('#R3');
+    expect(rows[4]).toHaveTextContent('Penalty');
+  });
+
+  it('shows the empty activity state and hides a zero penalty strip', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        weekDays: baseData.weekDays.map((day) => ({ date: day.date, ...zero })),
+        monthWeeks: baseData.monthWeeks.map((week) => ({
+          startDate: week.startDate,
+          endDate: week.endDate,
+          label: week.label,
+          ...zero,
+        })),
+        penalties: [],
+        recentOrders: [],
+        settlement: null,
+      },
     });
+    await renderView();
 
-    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('activity-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('penalty-strip')).not.toBeInTheDocument();
+  });
 
-    mocks.getRiderEarningHistory.mockResolvedValue(populatedResult);
-    await act(async () => {
-      rerender(<EarningsView {...defaultProps} riderId="different-rider-id" />);
+  it('shows the payout tab and hides overview sections', async () => {
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    expect(screen.getByTestId('tab-payout')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('tab-overview')).toHaveAttribute('aria-selected', 'false');
+    expect(screen.queryByTestId('period-month')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('weekly-chart')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('recent-activity')).not.toBeInTheDocument();
+
+    const card = screen.getByTestId('payout-card');
+    expect(within(card).getByTestId('final-payable')).toHaveTextContent('₹64');
+    expect(within(card).getByText('Earned')).toBeInTheDocument();
+    expect(within(card).getByText('₹214')).toBeInTheDocument();
+    expect(within(card).getByText('−₹150')).toBeInTheDocument();
+    expect(within(card).getByTestId('payout-status')).toHaveTextContent('Unsettled · next payout Thursday, 12 Nov');
+  });
+
+  it('keeps the partial state and renders settlement notes', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        settlement: { settledAmount: 20, settledAt: '2026-11-09T07:30:00.000Z', notes: 'cash' },
+      },
     });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
 
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹44');
+    expect(screen.getByTestId('payout-partial')).toHaveTextContent('₹44');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Partial · remaining ₹44');
+    expect(screen.getByText(/cash/)).toBeInTheDocument();
+  });
+
+  it('keeps the owes state when settled exceeds net', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        settlement: { settledAmount: 100, settledAt: '2026-11-09T07:30:00.000Z', notes: null },
+      },
+    });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('payout-owes')).toHaveTextContent('₹36');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Rider owes owner · ₹36');
+    expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
+  });
+
+  it('shows the settled state with the settlement date', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValue({
+      success: true,
+      data: {
+        ...baseData,
+        settlement: { settledAmount: 64, settledAt: '2026-11-09T07:30:00.000Z', notes: null },
+      },
+    });
+    await renderView();
+    await act(async () => { fireEvent.click(screen.getByTestId('tab-payout')); });
+
+    expect(screen.getByTestId('final-payable')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('payout-status')).toHaveTextContent('Settled · 9 Nov');
+    expect(screen.queryByTestId('payout-owes')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('payout-partial')).not.toBeInTheDocument();
+  });
+
+  it('persists the theme locally and only on the Earnings root', async () => {
+    const { unmount } = await renderView();
+    expect(screen.getByTestId('earnings-view')).toHaveAttribute('data-theme', 'dark');
+    expect(screen.getByTestId('weekly-chart')).toHaveAttribute('data-tone', 'dark');
+    expect(document.documentElement).not.toHaveAttribute('data-theme');
+
+    await act(async () => { fireEvent.click(screen.getByTestId('theme-toggle')); });
+    expect(screen.getByTestId('earnings-view')).toHaveAttribute('data-theme', 'light');
+    expect(screen.getByTestId('weekly-chart')).toHaveAttribute('data-tone', 'light');
+    expect(window.localStorage.getItem('rider-earnings-theme')).toBe('light');
+
+    unmount();
+    await act(async () => { render(<EarningsView {...defaultProps} />); });
+    expect(screen.getByTestId('earnings-view')).toHaveAttribute('data-theme', 'light');
+  });
+
+  it('shows a generic error, clears data, and retries', async () => {
+    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: false, error: 'Could not load earnings' });
+    await renderView();
+
+    expect(screen.getByTestId('earnings-error')).toHaveTextContent('Could not load earnings');
+    expect(screen.queryByTestId('kpi-total-income')).not.toBeInTheDocument();
+
+    mocks.getRiderEarningHistory.mockResolvedValueOnce({ success: true, data: baseData });
+    await act(async () => { fireEvent.click(screen.getByTestId('earnings-retry')); });
+
+    expect(screen.getByTestId('kpi-total-income')).toHaveTextContent('₹234');
     expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
-    expect(mocks.getRiderEarningHistory).toHaveBeenLastCalledWith('different-rider-id', undefined);
   });
 
-  it('shows the next payout date line', async () => {
+  it('shows a loading skeleton while fetching', async () => {
+    let resolve!: (value: unknown) => void;
+    mocks.getRiderEarningHistory.mockReturnValue(new Promise((res) => { resolve = res; }));
+    await act(async () => { render(<EarningsView {...defaultProps} />); });
+
+    expect(screen.getByTestId('earnings-loading')).toBeInTheDocument();
+
     await act(async () => {
-      render(<EarningsView riderId="r1" todayEarnings={0} todayDeliveries={0} todayDistanceKm={0} />);
+      resolve({ success: true, data: baseData });
+      await Promise.resolve();
     });
-    expect(screen.getByText(/next payout/i)).toBeInTheDocument();
-    expect(screen.getByTestId('next-payout-date')).toHaveTextContent('Thursday, 28 May');
+    expect(screen.getByTestId('kpi-total-income')).toBeInTheDocument();
+  });
+
+  it('refetches when riderId or sessionToken changes', async () => {
+    const { rerender } = await renderView();
+
+    await act(async () => {
+      rerender(<EarningsView {...defaultProps} riderId="rider-2" />);
+    });
+
+    expect(mocks.getRiderEarningHistory).toHaveBeenLastCalledWith('rider-2', 'token-1');
+    expect(mocks.getRiderEarningHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not render the legacy today props', async () => {
+    await renderView();
+
+    expect(screen.queryByText("Today's Earnings")).not.toBeInTheDocument();
+    expect(screen.queryByText('₹500')).not.toBeInTheDocument();
   });
 });

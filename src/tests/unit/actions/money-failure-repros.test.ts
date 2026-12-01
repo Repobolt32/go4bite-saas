@@ -54,7 +54,7 @@ vi.mock('razorpay', () => {
   return { default: MockRazorpay };
 });
 
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (fn: unknown) => fn }));
 
 vi.mock('next/headers', () => ({
   cookies: vi.fn().mockResolvedValue({ set: vi.fn(), get: vi.fn(), delete: vi.fn() }),
@@ -171,7 +171,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   db.from.mockReset();
   db.rpc.mockReset();
-  db.rpc.mockResolvedValue({ data: true, error: null });
+  db.rpc.mockImplementation((name: string) => {
+    if (name === 'claim_webhook_event') return Promise.resolve({ data: 'claimed', error: null });
+    return Promise.resolve({ data: true, error: null });
+  });
   auth.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
   auth.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: '1234567890', orderIds: ['order-1'] } });
   sigVerify.validate.mockReturnValue(true);
@@ -424,6 +427,7 @@ describe('5.2 auto-cancel racing payment completion', () => {
 
     expect(result.success).toBe(true);
     expect(result.message).toMatch(/payment reference stored/i);
+    expect(result.data?.outcome).toBe('refund_pending');
     expect(idCaptured[0]).toMatchObject({ razorpay_payment_id: 'pay_race_id' });
   });
 });
@@ -434,11 +438,13 @@ describe('4.2 owner cancels a paid order', () => {
       order_status: 'confirmed',
       payment_status: 'pending',
       batch_id: null,
+      restaurant_id: 'tenant-1',
     });
     const updateCaptured: Record<string, unknown>[] = [];
     const upd = updateCapturing(updateCaptured, { data: { id: VALID_UUID, payment_status: 'pending' }, error: null });
     db.from
       .mockReturnValueOnce({ select: lookup.select })
+      .mockReturnValueOnce(profileStub())
       .mockReturnValueOnce(profileStub())
       .mockReturnValueOnce({ update: upd.update });
 

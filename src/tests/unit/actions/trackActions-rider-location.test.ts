@@ -76,4 +76,22 @@ describe('getRiderLocationForOrder — locationTs (BUG-064)', () => {
   it('returns null for an invalid uuid', async () => {
     expect(await getRiderLocationForOrder('not-a-uuid')).toBeNull();
   });
+
+  it.each(['delivered', 'cancelled'])('returns null for %s orders', async (status) => {
+    const singleResults: Record<string, unknown> = {
+      orders: { rider_id: 'r1', order_status: status },
+      riders: { current_location: { lat: 24.7, lng: 85.0 }, location_updated_at: '2026-10-12T11:00:00Z' },
+    };
+    mockFrom.mockImplementation((table: string) => {
+      const b: Record<string, unknown> = {};
+      b.select = vi.fn().mockReturnValue(b);
+      b.eq = vi.fn().mockReturnValue(b);
+      b.single = vi.fn().mockResolvedValue({ data: singleResults[table], error: null });
+      return b;
+    });
+
+    const res = await getRiderLocationForOrder('ce829371-28e3-4095-be54-7cbd25aa3ce7');
+    expect(res).toBeNull();
+    expect(mockFrom.mock.calls.filter((c) => c[0] === 'riders').length).toBe(0);
+  });
 });

@@ -56,7 +56,7 @@ export default function MenuView({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {items.map((item) => (
+              {items.map((item, index) => (
                 <MenuItemCard
                   key={item.id}
                   item={item}
@@ -64,6 +64,7 @@ export default function MenuView({
                   onAdd={() => onAdd(item)}
                   onRemove={() => onRemove(item.id)}
                   rating={ratings?.[item.id]}
+                  priority={index < 3}
                 />
               ))}
             </div>

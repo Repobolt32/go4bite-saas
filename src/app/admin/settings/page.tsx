@@ -1,4 +1,4 @@
-import { verifyAdminSession } from '@/lib/auth';
+import { requireAdminSession } from '@/lib/adminGuard';
 import ChangePasswordForm from '@/components/admin/ChangePasswordForm';
 import PaymentsSettingsForm from '@/components/admin/PaymentsSettingsForm';
 import RestaurantInfoForm from '@/components/admin/RestaurantInfoForm';
@@ -18,15 +18,7 @@ export default async function AdminSettingsPage({
 }: {
   searchParams: Promise<{ tab?: string }>;
 }) {
-  const auth = await verifyAdminSession();
-  if (!auth.success) {
-    return (
-      <div className="p-8 bg-red-50 text-red-500 rounded-2xl border border-red-100">
-        <h2 className="font-bold mb-2">Access Denied</h2>
-        <p>You must be logged in as an admin to view this page.</p>
-      </div>
-    );
-  }
+  await requireAdminSession();
 
   const coords = await getRestoCoordinatesFromDb().catch(() => null);
   const params = await searchParams;

@@ -107,7 +107,6 @@ const mergeAlert = {
   soloA: 34,
   soloB: 39,
   tripEarning: 65,
-  ownerSaving: 8,
 };
 
 describe('OwnerDashboardClient lost-batch alerts', () => {
@@ -128,7 +127,7 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
     ];
     render(<OwnerDashboardClient initialOrders={orders} initialOnlineStatus={true} />);
 
-    expect(await screen.findByText(/Both stops already with Rider X/)).toBeDefined();
+    expect(await screen.findByText(/Solo ₹34\+₹39 → Trip ₹65/)).toBeDefined();
     expect(mocks.mockGetLostBatchAlerts).toHaveBeenCalled();
     expect(mocks.mockGetBatchRecommendations).toHaveBeenCalled();
   });
@@ -139,6 +138,6 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
     render(<OwnerDashboardClient initialOrders={orders} initialOnlineStatus={true} />);
 
     await screen.findByText('Held Customer');
-    expect(screen.queryByText(/Both stops already with/)).toBeNull();
+    expect(screen.queryByText(/Solo ₹/)).toBeNull();
   });
 });

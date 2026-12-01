@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent } from '@testing-library/react';
 import React from 'react';
 
 const mockRestaurant = vi.hoisted(() => ({ name: 'Resto', phone: '+919999988888' }));
@@ -76,6 +76,10 @@ describe('BUG-064 — freshness detection is robust to a bad clock anchor', () =
       vi.advanceTimersByTime(1000);
     });
     expect(screen.queryByTestId('rider-fix-age')?.textContent).toBe('Location updated 5 min ago');
+    fireEvent.click(screen.getByTestId('show-map-button'));
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(screen.getByTestId('mock-live-rider-map')).toBeDefined();
   });
 

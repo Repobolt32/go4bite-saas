@@ -5,6 +5,7 @@ import { motion } from 'framer-motion';
 import Link from 'next/link';
 import { Search } from 'lucide-react';
 import { restaurant } from '../../config/restaurant';
+import { markNavClick } from '@/lib/perf';
 
 export default function Header({
   variant = 'dark',
@@ -18,7 +19,7 @@ export default function Header({
   return (
     <header className="absolute top-0 left-0 right-0 z-50 pt-[clamp(0.75rem,3vw,1.5rem)] pb-6 px-6 md:px-12 flex items-center justify-between pointer-events-none">
       <div className="pointer-events-auto">
-        <Link href="/">
+        <Link href="/" onClick={() => markNavClick('/')} prefetch={true}>
           <div className={`text-xl sm:text-2xl md:text-4xl font-black tracking-tight mb-2 ${isDark ? "text-white" : "text-gray-900"}`}>
             {restaurant.name}
           </div>
@@ -28,7 +29,7 @@ export default function Header({
       {rightSlot ? (
         <div className="pointer-events-auto">{rightSlot}</div>
       ) : (
-        <Link href="/track" className="pointer-events-auto">
+        <Link href="/track" className="pointer-events-auto" onClick={() => markNavClick('/track')} prefetch={true}>
           <motion.button
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}

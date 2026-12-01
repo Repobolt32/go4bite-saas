@@ -34,7 +34,7 @@ function chain(result: unknown) {
   return q;
 }
 
-function stubDb(orderOverrides: Record<string, unknown> = {}) {
+function stubDb(orderOverrides: Record<string, unknown> = {}, settings?: { cancellation_fee: number }) {
   const order = {
     id: ORDER_ID,
     items: [{ name: 'Thali', quantity: 1, price: 500 }],
@@ -54,6 +54,7 @@ function stubDb(orderOverrides: Record<string, unknown> = {}) {
   mocks.from.mockImplementation((table: string) => {
     if (table === 'orders') return chain(order);
     if (table === 'restaurant_profile') return chain(profile);
+    if (table === 'restaurant_settings_v2') return chain(settings ?? { cancellation_fee: 0 });
     return chain(null);
   });
 }
@@ -64,16 +65,17 @@ describe('getCancelPreview', () => {
     mocks.rateLimit.mockReturnValue({ allowed: true, remaining: 9 });
   });
 
-  it('returns the exact stage-2 refund, retained delivery fee, and food GST', async () => {
+  it('returns the exact stage-2 refund, zero kept delivery fee, and food GST', async () => {
     stubDb();
     const res = await getCancelPreview(ORDER_ID);
     expect(res.success).toBe(true);
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 2,
-      refundAmount: 500,
-      keptDeliveryFee: 45,
+      refundAmount: 545,
+      keptDeliveryFee: 0,
       foodGst: 23.81,
+      cancellationFee: 0,
       totalAmount: 545,
     });
   });
@@ -85,9 +87,10 @@ describe('getCancelPreview', () => {
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 3,
-      refundAmount: 476.19,
+      refundAmount: 500,
       keptDeliveryFee: 45,
       foodGst: 23.81,
+      cancellationFee: 0,
       totalAmount: 545,
     });
   });
@@ -104,7 +107,7 @@ describe('getCancelPreview', () => {
     stubDb({ restaurant_id: null });
     const res = await getCancelPreview(ORDER_ID);
     expect(res.success).toBe(true);
-    const profileCalls = mocks.from.mock.calls.filter((t: string) => t === 'restaurant_profile');
+    const profileCalls = mocks.from.mock.calls.filter((t: string) => t[0] === 'restaurant_profile');
     expect(profileCalls.length).toBe(0);
   });
 
@@ -118,7 +121,7 @@ describe('getCancelPreview', () => {
     expect(res.success).toBe(false);
   });
 
-  it('uses stored tax in exclusive mode and refunds food+GST for stage 2 without querying profile', async () => {
+  it('uses stored tax in exclusive mode and refunds total minus fee for stage 2 without querying profile', async () => {
     stubDb({
       items: [{ name: 'Thali', quantity: 1, price: 200 }],
       total_amount: 250,
@@ -131,16 +134,17 @@ describe('getCancelPreview', () => {
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 2,
-      refundAmount: 210,
-      keptDeliveryFee: 40,
+      refundAmount: 250,
+      keptDeliveryFee: 0,
       foodGst: 10,
+      cancellationFee: 0,
       totalAmount: 250,
     });
-    const profileCalls = mocks.from.mock.calls.filter((t: string) => t === 'restaurant_profile');
+    const profileCalls = mocks.from.mock.calls.filter((t: string) => t[0] === 'restaurant_profile');
     expect(profileCalls.length).toBe(0);
   });
 
-  it('uses stored tax in exclusive mode and refunds food excl GST for stage 3 without querying profile', async () => {
+  it('uses stored tax in exclusive mode and keeps delivery fee for stage 3 without querying profile', async () => {
     stubDb({
       items: [{ name: 'Thali', quantity: 1, price: 200 }],
       total_amount: 250,
@@ -154,12 +158,22 @@ describe('getCancelPreview', () => {
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 3,
-      refundAmount: 200,
+      refundAmount: 210,
       keptDeliveryFee: 40,
       foodGst: 10,
+      cancellationFee: 0,
       totalAmount: 250,
     });
-    const profileCalls = mocks.from.mock.calls.filter((t: string) => t === 'restaurant_profile');
+    const profileCalls = mocks.from.mock.calls.filter((t: string) => t[0] === 'restaurant_profile');
     expect(profileCalls.length).toBe(0);
+  });
+
+  it('preview subtracts the configured fee (stage 2)', async () => {
+    stubDb(undefined, { cancellation_fee: 45 });
+    const res = await getCancelPreview(ORDER_ID);
+    expect(res).toMatchObject({
+      success: true,
+      data: { stage: 2, refundAmount: 500, keptDeliveryFee: 0, foodGst: 23.81, cancellationFee: 45, totalAmount: 545 },
+    });
   });
 });

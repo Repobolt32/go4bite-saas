@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useRouter } from 'next/navigation';
 import { loginRider, getRiderSession } from '@/app/actions/riderActions';
+import { hideRiderSplash } from '@/lib/capacitorSplash';
 import { Eye, EyeOff } from 'lucide-react';
 import { logger } from '@/lib/logger';
 
@@ -35,6 +36,7 @@ export default function RiderLoginPage() {
   // httpOnly rider_session cookie — without this check the rider would be forced
   // to re-type their password on every relaunch even though the session is valid.
   useEffect(() => {
+    router.prefetch?.('/rider/dashboard');
     let cancelled = false;
     (async () => {
       try {
@@ -43,6 +45,9 @@ export default function RiderLoginPage() {
           router.replace('/rider/dashboard');
         }
       } catch { /* offline / server error — stay on the form */ }
+      finally {
+        hideRiderSplash();
+      }
     })();
     return () => { cancelled = true; };
   }, [router]);

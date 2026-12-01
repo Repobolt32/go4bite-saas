@@ -42,7 +42,7 @@ vi.mock('razorpay', () => {
   return { default: MockRazorpay };
 });
 
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (fn: unknown) => fn }));
 
 vi.mock('next/headers', () => ({
   cookies: vi.fn().mockResolvedValue({ set: vi.fn(), get: vi.fn(), delete: vi.fn() }),
@@ -267,8 +267,8 @@ describe('Issue 2 — cron refund throws and verify fetch also throws', () => {
 
 describe('Issue 3 — zero-refund paid order must not be flagged requires_refund', () => {
   it('zero entitlement → primary payload keeps payment_status, executeRefund never called (FIXED)', async () => {
-    // Stage 2 (rider assigned, outside free window), discount covers entire food cost
-    // => computeOrderCancellation returns refundAmount = 0 (taxable = subtotal - discount = 0)
+    // Stage 2 (rider assigned, outside free window), cancellation fee >= totalAmount
+    // => computeOrderCancellation returns refundAmount = 0
     const now = new Date();
     const tenMinAgo = new Date(now.getTime() - 10 * 60_000).toISOString();
     const orderRow = {
@@ -283,7 +283,7 @@ describe('Issue 3 — zero-refund paid order must not be flagged requires_refund
       items: [{ price: 200, quantity: 1 }],
       delivery_fee: 40,
       discount_amount: 200, // discount eats the whole 200 food cost
-      restaurant_id: null,
+      restaurant_id: 'tenant-1',
       distance_km: 3,
       batch_id: null,
       razorpay_payment_id: 'pay_abc',
@@ -293,6 +293,7 @@ describe('Issue 3 — zero-refund paid order must not be flagged requires_refund
     const updates: Record<string, unknown>[] = [];
     const lookupSingle = vi.fn().mockResolvedValue({ data: orderRow, error: null });
     const profileMaybe = vi.fn().mockResolvedValue({ data: { tax_enabled: false, gst_rate: 0 }, error: null });
+    const settingsMaybe = vi.fn().mockResolvedValue({ data: { cancellation_fee: 240 }, error: null });
     const upd = updateCapturing(updates, { data: { ...orderRow, order_status: 'cancelled' }, error: null });
 
     db.from.mockImplementation((table: string) => {
@@ -300,6 +301,11 @@ describe('Issue 3 — zero-refund paid order must not be flagged requires_refund
         return {
           select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single: lookupSingle }) }),
           update: upd.update,
+        };
+      }
+      if (table === 'restaurant_settings_v2') {
+        return {
+          select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ maybeSingle: settingsMaybe }) }),
         };
       }
       if (table === 'restaurant_profile') {

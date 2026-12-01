@@ -9,13 +9,14 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { validatePaymentVerification } from 'razorpay/dist/utils/razorpay-utils';
 import { CartItem } from '@/types/menu';
 import { Database } from '@/types/database.types';
-import { RazorpayPaymentCallback } from '@/types/payment';
+import { RazorpayPaymentCallback, VerifyPaymentResult } from '@/types/payment';
 import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from './distanceActions';
-import { fetchLegRouteCached } from '@/lib/tripRouteCache';
+import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
+import { closePickupCode } from '@/lib/pickupCode';
 import { customerSessionAllowsOrder } from '@/lib/customerSession';
 import {
   isValidUUID,
@@ -31,6 +32,7 @@ import { applyOffers } from '@/lib/offers';
 import { toPaise, fromPaise, computeBillMath } from '@/lib/billMath';
 import { getLicenseState } from '@/lib/license';
 import { computeOrderCancellation, resolveCancelStage } from '@/lib/cancellation';
+import { loadCancellationFee } from '@/lib/orderSettings';
 import {
   getDeploymentTenantId,
   resolveRazorpayCredentials,
@@ -45,7 +47,6 @@ const CUSTOMER_CANCELLABLE_STATUSES = [
   'confirmed',
   'preparing',
   'ready',
-  'awaiting_pickup_otp',
   'out_for_delivery',
 ];
 
@@ -274,7 +275,7 @@ async function computeOrderPricing(
   } catch {
     return { ok: false, error: 'Restaurant location not configured. Contact support.' };
   }
-  const legKey = `leg:${restoCoords.lat.toFixed(4)},${restoCoords.lng.toFixed(4)}:${input.lat.toFixed(4)},${input.lng.toFixed(4)}`;
+  const legKey = legRouteKey(restoCoords, { lat: input.lat, lng: input.lng });
   const routeData = await fetchLegRouteCached(legKey, () =>
     getGoogleMapsRouteData(restoCoords.lat, restoCoords.lng, input.lat, input.lng)
   );
@@ -664,6 +665,10 @@ export async function generateRazorpayOrder(orderId: string) {
       logger.warn(`[generateRazorpayOrder] FAILURE: Order ${orderId} already paid`);
       return { success: false, error: 'Order already paid' };
     }
+    if (order.order_status === 'cancelled') {
+      logger.warn(`[generateRazorpayOrder] FAILURE: Order ${orderId} is cancelled`);
+      return { success: false, error: 'This order has been cancelled' };
+    }
 
     const ownsOrder = customerSessionAllowsOrder(
       customerSession.session,
@@ -805,7 +810,7 @@ export async function generateRazorpayOrder(orderId: string) {
  * Context7: validatePaymentVerification({ order_id, payment_id }, signature, secret)
  * Uses SDK utility instead of manual HMAC for correctness.
  */
-export async function verifyPaymentSignature(response: RazorpayPaymentCallback) {
+export async function verifyPaymentSignature(response: RazorpayPaymentCallback): Promise<VerifyPaymentResult> {
   try {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = response;
 
@@ -872,7 +877,7 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
 
     if (order.payment_status === 'paid') {
       logger.log(`[verifyPaymentSignature] Order ${order.id} already paid — idempotent response.`);
-      return { success: true, message: 'Already processed' };
+      return { success: true, message: 'Already processed', data: { outcome: 'paid' } };
     }
 
     // HUNT-012: a valid signature proves the callback came from Razorpay, not
@@ -923,7 +928,7 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
 
       if (revived) {
         logger.log(`[verifyPaymentSignature] Order ${order.id} revived as confirmed after auto-cancel.`);
-        return { success: true, message: 'Revived after auto-cancel' };
+        return { success: true, message: 'Revived after auto-cancel', data: { outcome: 'paid' } };
       }
 
       const { error: refundError } = await supabaseAdmin
@@ -938,7 +943,11 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
       } else {
         logger.warn(`[verifyPaymentSignature] Payment captured for cancelled order ${order.id} — flagged requires_refund.`);
       }
-      return { success: true, message: 'Cancelled order — flagged requires_refund' };
+      return {
+        success: true,
+        message: 'Cancelled order — flagged requires_refund',
+        data: { outcome: 'refund_pending' },
+      };
     }
 
     // The client callback can also be the first place we learn the payment id
@@ -963,7 +972,11 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
         logger.warn(`[verifyPaymentSignature] Payment id already stored or order terminal for ${order.id}.`);
       }
 
-      return { success: true, message: 'Cancelled order — payment reference stored for refund' };
+      return {
+        success: true,
+        message: 'Cancelled order — payment reference stored for refund',
+        data: { outcome: 'refund_pending' },
+      };
     }
 
     logger.log(`[verifyPaymentSignature] Updating DB to mark order ${order.id} as paid...`);
@@ -1009,7 +1022,11 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
           logger.error(`[verifyPaymentSignature] Failed to flag requires_refund after lost race for order ${order.id}:`, raceRefundError);
           return { success: false, error: 'Failed to record refund flag' };
         }
-        return { success: true, message: 'Cancelled order — flagged requires_refund' };
+        return {
+          success: true,
+          message: 'Cancelled order — flagged requires_refund',
+          data: { outcome: 'refund_pending' },
+        };
       }
 
       if (
@@ -1032,7 +1049,11 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
           return { success: false, error: 'Failed to record payment reference' };
         }
 
-        return { success: true, message: 'Cancelled order — payment reference stored for refund' };
+        return {
+          success: true,
+          message: 'Cancelled order — payment reference stored for refund',
+          data: { outcome: 'refund_pending' },
+        };
       }
 
       // Another request already updated this order
@@ -1045,7 +1066,7 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback) 
     }
 
     logger.log(`[verifyPaymentSignature] SUCCESS: Order ${order.id} marked as paid in DB.`);
-    return { success: true };
+    return { success: true, data: { outcome: 'paid' } };
   } catch (err) {
     if (err instanceof PaymentTenantError) {
       return { success: false, error: err.message };
@@ -1127,6 +1148,8 @@ export async function cancelOrder(orderId: string, reason?: string) {
       createdAt: order.created_at ?? null,
     });
 
+    const cancellationFee = stage >= 1 ? await loadCancellationFee(order.restaurant_id) : 0;
+
     const storedTaxAmount = Number(order.tax_amount ?? 0);
     const storedTaxRate = Number(order.tax_rate ?? 0);
 
@@ -1161,6 +1184,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
       totalAmount: Number(order.total_amount ?? 0),
       taxEnabled,
       gstRate,
+      fee: cancellationFee,
       stage,
       taxMode,
     });
@@ -1220,6 +1244,10 @@ export async function cancelOrder(orderId: string, reason?: string) {
       return { success: false, error: 'Order status changed concurrently — please refresh.' };
     }
 
+    if (order.order_status === 'preparing' || order.order_status === 'ready') {
+      void closePickupCode(orderId, 'cancelled', 'customer');
+    }
+
     // A payment can be captured between the SELECT above and the guarded UPDATE
     // (webhook race). The guarded update's returned row is authoritative; flag
     // it only when a refund is actually owed (BUG-4).
@@ -1238,8 +1266,10 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     // Part C: a stage-3 cancellation (food already picked up) requires the
     // rider to bring it back. Mirror the admin path.
+    const deferRefund = stage === 3 && Boolean(order.rider_id);
     let returnLegFailed = false;
-    if (stage === 3 && order.rider_id) {
+    let returnFailureMessage = '';
+    if (deferRefund && order.rider_id) {
       const distanceKm = Number(order.distance_km ?? 0);
       const payoutConfig = await getRiderPayoutConfig();
       let returnLegEarning = 0;
@@ -1258,34 +1288,39 @@ export async function cancelOrder(orderId: string, reason?: string) {
       });
       if (returnError && returnError.code !== '23505') {
         // F7: flag the failure so refundWarning can surface it to the caller.
-        // The cancel itself succeeds but the rider has no return leg —
-        // support must coordinate the pickup manually.
+        // Money never moves before food is confirmed returned; an insert failure
+        // holds the refund for manual return recording or admin refund override.
         logger.error('[cancelOrder] Return record creation failed during stage-3 cancellation:', returnError);
         returnLegFailed = true;
+        returnFailureMessage = returnError.message || 'Unknown database error';
       } else {
         const otpRes = await ensureReturnOtp(orderId);
         if (!otpRes.success) logger.warn('[stage3] return OTP not issued:', otpRes.error);
       }
     }
 
-    // Stage 0 must refund immediately, not after the 30-40 minute recovery
-    // sweep. Stages 1-3 refund their computed partial amount through the same
-    // executor. Failure keeps the order cancelled + requires_refund so the
-    // cron retries with the stored amount.
-    // BUG-6: warnings accumulate — a failed rider return leg AND a failed
-    // refund must BOTH reach the customer/support.
-    const warnings: string[] = [];
-    if (returnLegFailed) {
-      warnings.push('Rider return leg could not be created — please contact support to arrange food pickup.');
-    }
-
+    // Stage 0-2 (and stage-3 owner delivery with no rider) refund immediately;
+    // stage-3 with a rider defers payout until the food return is confirmed.
+    // Failure keeps the order cancelled + requires_refund so the cron retries.
     // moneyCaptured is derived from the DB-confirmed post-update row (the
     // guarded update's return value), never from the stale in-memory snapshot.
     const moneyCaptured =
       updatedOrder.payment_status === 'paid' ||
       updatedOrder.payment_status === 'requires_refund' ||
       (updatedOrder.payment_status === 'pending' && !!updatedOrder.razorpay_payment_id);
-    if (order.payment_method !== 'cod' && moneyCaptured && refundAmount > 0) {
+
+    const warnings: string[] = [];
+    if (returnLegFailed) {
+      if (order.payment_method !== 'cod' && moneyCaptured && refundAmount > 0) {
+        warnings.push(
+          `Order cancelled, but the return record failed: ${returnFailureMessage}. The refund is held until the food return is recorded — record it manually or use the admin refund override.`,
+        );
+      } else {
+        warnings.push('Rider return leg could not be created — please contact support to arrange food pickup.');
+      }
+    }
+
+    if (order.payment_method !== 'cod' && moneyCaptured && refundAmount > 0 && !deferRefund) {
       try {
         const refundRes = await executeRefund(orderId, refundAmount);
         if (!refundRes.success) {
@@ -1308,7 +1343,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
       }
     } else {
       logger.log(
-        `[cancelOrder] no-money cancel order=${orderId} stage=${stage} method=${order.payment_method} amount=${refundAmount}`,
+        `[cancelOrder] ${deferRefund ? 'deferred-stage3' : 'no-money'} cancel order=${orderId} stage=${stage} method=${order.payment_method} amount=${refundAmount}`,
       );
     }
     const refundWarning = warnings.length > 0 ? warnings.join(' ') : undefined;
@@ -1340,6 +1375,9 @@ export async function sendHelpMessage(orderId: string, message: string) {
   try {
     if (!message || message.trim() === '') {
       return { success: false, error: 'Help message cannot be empty' };
+    }
+    if (message.length > 500) {
+      return { success: false, error: 'Help message too long (max 500 characters).' };
     }
 
     const auth = await verifyCustomerSession();

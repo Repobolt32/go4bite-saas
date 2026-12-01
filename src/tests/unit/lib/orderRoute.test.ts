@@ -10,7 +10,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: hoisted.from },
 }));
 
-vi.mock('@/app/actions/distanceActions', () => ({
+vi.mock('@/lib/routePolyline', () => ({
   fetchRoutePolyline: hoisted.fetchRoutePolyline,
 }));
 

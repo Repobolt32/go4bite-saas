@@ -1,35 +1,54 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
+import type { Json } from '@/types/database.types';
 
-export type WebhookClaim = 'claimed' | 'duplicate' | 'unavailable';
+export type WebhookClaim = 'claimed' | 'reclaim' | 'in_flight' | 'duplicate' | 'unavailable';
 
-/**
- * Atomically claim a provider webhook event id.
- *
- * The DB function inserts into `webhook_events` with a PRIMARY KEY on
- * event_id and returns whether this caller won the insert. Concurrent
- * deliveries of the same event therefore see exactly one `claimed`.
- *
- * Fails closed: if the ledger cannot be reached we return `unavailable`
- * and the route answers 5xx so the provider retries instead of applying
- * an event that may already have been applied.
- */
+export function toWebhookClaim(value: unknown): WebhookClaim {
+  if (value === 'claimed' || value === 'reclaim' || value === 'in_flight' || value === 'duplicate') return value;
+  return 'unavailable';
+}
+
 export async function claimWebhookEvent(
   eventId: string,
   eventType: string,
+  payload?: unknown
 ): Promise<WebhookClaim> {
   try {
     const { data, error } = await supabaseAdmin.rpc('claim_webhook_event', {
       p_event_id: eventId,
       p_event_type: eventType,
+      p_payload: (payload ?? null) as Json,
     });
     if (error) {
-      logger.error(`[Webhook] event ledger write failed for ${eventId}:`, error);
+      logger.error(`[Webhook] ledger write failed for ${eventId}:`, error);
       return 'unavailable';
     }
-    return data === true ? 'claimed' : 'duplicate';
+    return toWebhookClaim(data);
   } catch (err) {
-    logger.error(`[Webhook] event ledger unavailable for ${eventId}:`, err);
+    logger.error(`[Webhook] ledger unavailable for ${eventId}:`, err);
     return 'unavailable';
+  }
+}
+
+export async function finalizeWebhookEvent(
+  eventId: string,
+  status: 'processed' | 'failed',
+  lastError?: string
+): Promise<boolean> {
+  try {
+    const { data, error } = await supabaseAdmin.rpc('finalize_webhook_event', {
+      p_event_id: eventId,
+      p_status: status,
+      p_last_error: lastError ?? null,
+    });
+    if (error) {
+      logger.error(`[Webhook] ledger finalize failed for ${eventId}:`, error);
+      return false;
+    }
+    return data === true;
+  } catch (err) {
+    logger.error(`[Webhook] ledger finalize threw for ${eventId}:`, err);
+    return false;
   }
 }

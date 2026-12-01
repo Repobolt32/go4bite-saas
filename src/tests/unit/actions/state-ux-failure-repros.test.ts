@@ -57,7 +57,7 @@ vi.mock('razorpay', () => {
   return { default: MockRazorpay };
 });
 
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (fn: unknown) => fn }));
 
 vi.mock('next/headers', () => ({
   cookies: vi.fn().mockResolvedValue({ set: vi.fn(), get: vi.fn(), delete: vi.fn() }),

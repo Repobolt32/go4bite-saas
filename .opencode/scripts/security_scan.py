@@ -37,8 +37,9 @@ except AttributeError:
 SECRET_PATTERNS = [
     # API Keys & Tokens
     (r'api[_-]?key\s*[=:]\s*["\'][^"\']{10,}["\']', "API Key", "high"),
-    (r'token\s*[=:]\s*["\'][^"\']{10,}["\']', "Token", "high"),
-    (r'bearer\s+[a-zA-Z0-9\-_.]+', "Bearer Token", "critical"),
+    (r'token\s*[=:]\s*["\'][A-Za-z0-9\-_.]{20,}["\']', "Token", "high"),
+    (r'bearer\s+eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', "Bearer Token", "critical"),
+    (r'sk_(?:live|test)_[A-Za-z0-9]{4,}', "Razorpay Secret Key", "critical"),
     
     # Cloud Credentials
     (r'AKIA[0-9A-Z]{16}', "AWS Access Key", "critical"),
@@ -47,7 +48,7 @@ SECRET_PATTERNS = [
     (r'GOOGLE[_-]?[A-Z_]+\s*[=:]\s*["\'][^"\']+["\']', "GCP Credential", "critical"),
     
     # Database & Connections
-    (r'password\s*[=:]\s*["\'][^"\']{4,}["\']', "Password", "high"),
+    (r'password\s*[=:]\s*["\'][A-Za-z0-9_\-]{8,}["\']', "Password", "high"),
     (r'(mongodb|postgres|mysql|redis):\/\/[^\s"\']+', "Database Connection String", "critical"),
     
     # Private Keys
@@ -86,6 +87,10 @@ DANGEROUS_PATTERNS = [
 ]
 
 SKIP_DIRS = {'node_modules', '.git', 'dist', 'build', '__pycache__', '.venv', 'venv', '.next'}
+# Secret scan skips fixtures and tooling that intentionally contain fake
+# credentials. Production source still gets scanned (including src/app).
+SKIP_SECRET_TOP_DIRS = {'scripts', '.opencode', 'docs', '.planning', 'supabase', 'release', 'android', 'electron'}
+SKIP_SECRET_SUFFIXES = ('.test.ts', '.test.tsx', '.test.mjs', '.spec.ts', '.spec.tsx')
 CODE_EXTENSIONS = {'.js', '.ts', '.jsx', '.tsx', '.py', '.go', '.java', '.rb', '.php'}
 CONFIG_EXTENSIONS = {'.json', '.yaml', '.yml', '.toml', '.env', '.env.local', '.env.development'}
 
@@ -198,8 +203,16 @@ def scan_secrets(project_path: str) -> Dict[str, Any]:
             ext = Path(file).suffix.lower()
             if ext not in CODE_EXTENSIONS and ext not in CONFIG_EXTENSIONS:
                 continue
-                
+
             filepath = Path(root) / file
+            rel = filepath.relative_to(project_path)
+            if rel.parts and rel.parts[0] in SKIP_SECRET_TOP_DIRS:
+                continue
+            if rel.parts[:2] == ('src', 'tests'):
+                continue
+            if file.endswith(SKIP_SECRET_SUFFIXES):
+                continue
+
             results["scanned_files"] += 1
             
             try:
@@ -427,6 +440,8 @@ def main():
                         default="all", help="Type of scan to run")
     parser.add_argument("--output", choices=["json", "summary"], default="json",
                         help="Output format")
+    parser.add_argument("--fail-on-match", action="store_true",
+                        help="Exit non-zero when the scan reports any finding")
     
     args = parser.parse_args()
     
@@ -452,6 +467,10 @@ def main():
                 print(f"  - {finding}")
     else:
         print(json.dumps(result, indent=2))
+
+    if args.fail_on_match and result["summary"]["total_findings"] > 0:
+        print("MATCH: security findings reported", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

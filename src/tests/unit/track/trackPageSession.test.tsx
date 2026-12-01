@@ -1,12 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import React from 'react';
 import type { ReactNode } from 'react';
 
-const navMocks = vi.hoisted(() => ({ redirect: vi.fn(), refresh: vi.fn() }));
+const navMocks = vi.hoisted(() => ({ redirect: vi.fn() }));
 const trackMocks = vi.hoisted(() => ({
   getRecentOrdersForSession: vi.fn(),
-  recoverOrdersByPhone: vi.fn(),
 }));
 const authMocks = vi.hoisted(() => ({ verifyCustomerSession: vi.fn() }));
 
@@ -17,12 +16,10 @@ vi.mock('next/navigation', () => ({
     (err as unknown as { digest: string }).digest = `NEXT_REDIRECT;replace;${url};307;`;
     throw err;
   },
-  useRouter: () => ({ refresh: navMocks.refresh }),
 }));
 
 vi.mock('@/app/actions/trackActions', () => ({
   getRecentOrdersForSession: trackMocks.getRecentOrdersForSession,
-  recoverOrdersByPhone: trackMocks.recoverOrdersByPhone,
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -60,9 +57,7 @@ describe('GAP-4 [C4.5, C4.6]: /track session-driven page', () => {
     vi.clearAllMocks();
     localStorage.clear();
     trackMocks.getRecentOrdersForSession.mockReset();
-    trackMocks.recoverOrdersByPhone.mockReset();
     navMocks.redirect.mockClear();
-    navMocks.refresh.mockClear();
   });
 
   it('redirects to /track/{phone} when valid customer session exists', async () => {
@@ -118,7 +113,7 @@ describe('GAP-4 [C4.5, C4.6]: /track session-driven page', () => {
     expect(container.querySelectorAll('input').length).toBe(0);
   });
 
-  it('no session → empty state h1 "No orders to track yet", Browse Menu link to /, exactly one tel input', async () => {
+  it('no session → empty state h1 "No orders to track yet", Browse Menu link to /, session-only guidance, no inputs', async () => {
     authMocks.verifyCustomerSession.mockResolvedValue({
       success: false,
       error: 'Unauthorized',
@@ -135,14 +130,11 @@ describe('GAP-4 [C4.5, C4.6]: /track session-driven page', () => {
     expect(browseLink).toBeInTheDocument();
     expect(browseLink).toHaveAttribute('href', '/');
 
-    // exactly one tel input (recovery form)
-    await waitFor(() => {
-      expect(container.querySelectorAll('input[type="tel"]').length).toBe(1);
-    });
-    expect(container.querySelectorAll('input[type="tel"]').length).toBe(1);
+    expect(screen.getByText(/device you ordered from/i)).toBeInTheDocument();
+    expect(container.querySelectorAll('input').length).toBe(0);
   });
 
-  it('session { phone: "", orderIds: [] } → empty + recovery form, no redirect, action not called', async () => {
+  it('session { phone: "", orderIds: [] } → empty + session-only guidance, no redirect, action not called', async () => {
     authMocks.verifyCustomerSession.mockResolvedValue({
       success: true,
       session: {
@@ -159,10 +151,8 @@ describe('GAP-4 [C4.5, C4.6]: /track session-driven page', () => {
     expect(trackMocks.getRecentOrdersForSession).not.toHaveBeenCalled();
 
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('No orders to track yet');
-    await waitFor(() => {
-      expect(container.querySelectorAll('input[type="tel"]').length).toBe(1);
-    });
-    expect(container.querySelectorAll('input[type="tel"]').length).toBe(1);
+    expect(screen.getByText(/device you ordered from/i)).toBeInTheDocument();
+    expect(container.querySelectorAll('input').length).toBe(0);
   });
 
   it('no auth-leak copy in rendered text', async () => {
@@ -174,10 +164,8 @@ describe('GAP-4 [C4.5, C4.6]: /track session-driven page', () => {
     const pageElement = await TrackPage();
     const { container } = render(pageElement);
 
-    // ensure recovery form is mounted before reading text
-    await waitFor(() => {
-      expect(container.querySelectorAll('input[type="tel"]').length).toBe(1);
-    });
+    // ensure the recovery guidance is mounted before reading text
+    expect(screen.getByText(/device you ordered from/i)).toBeInTheDocument();
 
     expect(container.textContent).not.toMatch(/unauthorized|session|cookie|jwt|token|login|missing/i);
   });

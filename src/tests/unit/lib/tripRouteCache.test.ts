@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getCachedTripRoute, setCachedTripRoute, fetchTripRouteCached, fetchLegRouteCached, clearTripRouteCaches } from '@/lib/tripRouteCache';
+import { getCachedTripRoute, setCachedTripRoute, fetchTripRouteCached, fetchLegRouteCached, clearTripRouteCaches, legRouteKey, tripRouteKey } from '@/lib/tripRouteCache';
 
 const trip = { distanceKm: 5, durationSeconds: 600, legs: [{ distanceKm: 5, durationSeconds: 600 }] };
 
@@ -64,5 +64,15 @@ describe('tripRouteCache (F1)', () => {
       .mockResolvedValueOnce(trip);
     expect(await fetchTripRouteCached('k5', call)).toBeNull();
     expect(await fetchTripRouteCached('k5', call)).toEqual(trip);
+  });
+
+  it('builds directional keys rounded to 4 decimals', () => {
+    expect(legRouteKey({ lat: 24.7974716, lng: 85.0100327 }, { lat: 28.70414, lng: 77.10254 }))
+      .toBe('leg:24.7975,85.0100:28.7041,77.1025');
+    expect(tripRouteKey(
+      { lat: 24.7974716, lng: 85.0100327 },
+      { lat: 28.70414, lng: 77.10254 },
+      { lat: 28.70411, lng: 77.10251 },
+    )).toBe('trip:24.7975,85.0100|28.7041,77.1025|28.7041,77.1025');
   });
 });

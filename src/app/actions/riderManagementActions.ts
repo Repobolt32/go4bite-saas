@@ -138,7 +138,7 @@ export async function toggleRiderStatus(riderId: string, isActive: boolean) {
     if (!isActive) {
       updates.is_online = false;
       // BUG-011: bump the token epoch so outstanding 7-day JWTs die immediately.
-      updates.token_version = Date.now();
+      updates.token_version = Math.floor(Date.now() / 1000);
     }
 
     const { error } = await supabaseAdmin
@@ -179,7 +179,7 @@ export async function resetRiderPassword(riderId: string, newPassword?: string) 
     const { error } = await supabaseAdmin
       .from('riders')
       // BUG-011: bump the token epoch so outstanding sessions die immediately.
-      .update({ password_hash: hashedPassword, token_version: Date.now() })
+      .update({ password_hash: hashedPassword, token_version: Math.floor(Date.now() / 1000) })
       .eq('id', riderId);
 
     if (error) {

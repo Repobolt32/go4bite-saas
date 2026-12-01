@@ -81,7 +81,7 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
   }
 
   it('BR-A2: order_pickup_otps is never exposed to the rider/customer anon client', async () => {
-    const orderId = await seedOrder({ order_status: 'awaiting_pickup_otp' });
+    const orderId = await seedOrder({ order_status: 'ready' });
     const { error: otpErr } = await admin.from('order_pickup_otps').insert({
       order_id: orderId,
       otp_code: '123456',

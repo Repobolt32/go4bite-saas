@@ -14,22 +14,31 @@ vi.mock('@/lib/restoLocation', () => ({
     lat: Number(process.env.NEXT_PUBLIC_RESTO_LAT),
     lng: Number(process.env.NEXT_PUBLIC_RESTO_LNG),
   })),
+  getCachedRestoCoordinatesFromDb: vi.fn(async () => ({
+    lat: Number(process.env.NEXT_PUBLIC_RESTO_LAT),
+    lng: Number(process.env.NEXT_PUBLIC_RESTO_LNG),
+  })),
 }));
 vi.mock('@/lib/deliveryFeeConfig', () => ({
   getDeliveryFeeConfig: vi.fn(async () => ({
     upTo2Km: 30, upTo3Km: 35, upTo5Km: 45, after5Base: 15, after5PerKm: 7,
   })),
+  getCachedDeliveryFeeConfig: vi.fn(async () => ({
+    upTo2Km: 30, upTo3Km: 35, upTo5Km: 45, after5Base: 15, after5PerKm: 7,
+  })),
 }));
 
 let fetchMock: ReturnType<typeof vi.fn>;
-import { getDeliveryFeeConfig } from '@/lib/deliveryFeeConfig';
+import { getCachedDeliveryFeeConfig } from '@/lib/deliveryFeeConfig';
 import { quoteDeliveryFee } from '@/app/actions/distanceActions';
+import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 
 // Real slab math is exercised (no pricing mock):
 // calculateDeliveryFee(5.53) = 15 + ceil(5.53)*7 = 57; 0.01 km -> 30.
 describe('quoteDeliveryFee (read-only distance+fee preview)', () => {
   beforeEach(() => {
     rateLimitState.allow = true;
+    clearTripRouteCaches();
     process.env.NEXT_PUBLIC_RESTO_LAT = '24.797471691999753';
     process.env.NEXT_PUBLIC_RESTO_LNG = '85.0100327655486';
     process.env.GOOGLE_MAPS_API_KEY = 'mock-google-maps-api-key';
@@ -53,8 +62,24 @@ describe('quoteDeliveryFee (read-only distance+fee preview)', () => {
     expect(fetchMock).not.toHaveBeenCalled(); // proximity shortcut, no billable call
   });
 
+  it('caches the leg so repeated identical quotes within TTL hit Google once', async () => {
+    const first = await quoteDeliveryFee(28.7041, 77.1025);
+    const second = await quoteDeliveryFee(28.7041, 77.1025);
+
+    expect(first).toEqual({ success: true, data: { distanceKm: 5.53, deliveryFee: 57 } });
+    expect(second).toEqual(first);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the cache across coords that round to the same 4 decimals', async () => {
+    await quoteDeliveryFee(28.70411, 77.10251);
+    await quoteDeliveryFee(28.70414, 77.10254);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('custom fee config threads through the quote (5.53 km -> 74, not default 57)', async () => {
-    vi.mocked(getDeliveryFeeConfig).mockResolvedValueOnce({
+    vi.mocked(getCachedDeliveryFeeConfig).mockResolvedValueOnce({
       upTo2Km: 40, upTo3Km: 50, upTo5Km: 60, after5Base: 20, after5PerKm: 9,
     });
     const res = await quoteDeliveryFee(28.7041, 77.1025);

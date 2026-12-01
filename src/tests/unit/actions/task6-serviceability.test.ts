@@ -71,6 +71,7 @@ vi.mock('razorpay/dist/utils/razorpay-utils', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
 }));
 
 vi.mock('next/headers', () => ({

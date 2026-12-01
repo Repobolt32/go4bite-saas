@@ -263,128 +263,24 @@ describe('trackActions', () => {
   });
 
   describe('recoverOrdersByPhone', () => {
-    it('Invalid phone → { success: false, error: \'Invalid phone\' }, no query', async () => {
+    it('Invalid phone → error, no query or session', async () => {
       const result = await recoverOrdersByPhone('123');
       expect(result).toEqual({ success: false, error: 'Invalid phone' });
       expect(mocks.mockFrom).not.toHaveBeenCalled();
       expect(mocks.mockRateLimit).not.toHaveBeenCalled();
-    });
-
-    it('IP bucket blocked → { success: false, error: \'Too many attempts. Try again in a minute.\' }, no query', async () => {
-      mocks.mockRateLimit.mockImplementation((key: string) => {
-        if (String(key).startsWith('track_recover_ip_')) return { allowed: false, remaining: 0 };
-        return { allowed: true, remaining: 9 };
-      });
-      const result = await recoverOrdersByPhone('9876543210');
-      expect(result).toEqual({ success: false, error: 'Too many attempts. Try again in a minute.' });
-      expect(mocks.mockFrom).not.toHaveBeenCalled();
-      expect(mocks.mockRateLimit).toHaveBeenCalledTimes(2);
-      expect(mocks.mockRateLimit).toHaveBeenCalledWith(expect.stringContaining('track_recover_ip_'), 5);
-      expect(mocks.mockRateLimit).toHaveBeenCalledWith(expect.stringContaining('track_recover_phone_'), 3);
-    });
-
-    it('Phone bucket blocked (4th call / mocked allowed: false) → same error, no query', async () => {
-      mocks.mockRateLimit.mockImplementation((key: string) => {
-        if (String(key).startsWith('track_recover_phone_')) return { allowed: false, remaining: 0 };
-        return { allowed: true, remaining: 9 };
-      });
-      const result = await recoverOrdersByPhone('9876543210');
-      expect(result).toEqual({ success: false, error: 'Too many attempts. Try again in a minute.' });
-      expect(mocks.mockFrom).not.toHaveBeenCalled();
-      expect(mocks.mockRateLimit).toHaveBeenCalledTimes(2);
-      expect(mocks.mockRateLimit).toHaveBeenCalledWith(expect.stringContaining('track_recover_ip_'), 5);
-      expect(mocks.mockRateLimit).toHaveBeenCalledWith(expect.stringContaining('track_recover_phone_'), 3);
-    });
-
-    it('Found → signCustomerSession called with (\'\', recoveredIds, false); cookies().set called; response active-first', async () => {
-      const mockData = [
-        { id: 'id-delivered', friendly_id: 'F1', order_status: 'delivered', total_amount: 100, created_at: '2025-01-01T00:00:00Z', items: [] },
-        { id: 'id-confirmed', friendly_id: 'F2', order_status: 'confirmed', total_amount: 200, created_at: '2025-01-02T00:00:00Z', items: [] },
-      ];
-      let capturedSelect: string | null = null;
-      let capturedEq: unknown[] | null = null;
-      let capturedLimit: number | null = null;
-      mocks.mockFrom.mockImplementation(() => ({
-        select: (cols: string) => {
-          capturedSelect = cols;
-          return {
-            eq: (col: string, val: unknown) => {
-              capturedEq = [col, val];
-              return {
-                order: () => ({
-                  limit: (n: number) => {
-                    capturedLimit = n;
-                    return Promise.resolve({ data: mockData, error: null });
-                  },
-                }),
-              };
-            },
-          };
-        },
-      }));
-      const result = await recoverOrdersByPhone('9876543210');
-      expect(result.success).toBe(true);
-      expect(result.data).toBeDefined();
-      expect(result.data!.map((r) => r.id)).toEqual(['id-confirmed', 'id-delivered']);
-      expect(capturedSelect).toBe('id, friendly_id, order_status, total_amount, created_at, items');
-      expect(capturedEq).toEqual(['customer_phone', '9876543210']);
-      expect(capturedLimit).toBe(5);
-      const recoveredIds = result.data!.map((r) => r.id);
-      expect(authMocks.signCustomerSession).toHaveBeenCalledWith('', recoveredIds, false);
-      expect(mocks.mockCookieSet).toHaveBeenCalledWith('customer_session', 'test-token', {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'lax',
-        maxAge: 604800,
-        path: '/',
-      });
-    });
-
-    it('Unknown phone → { success: true, data: [] }, no cookie write', async () => {
-      mocks.mockFrom.mockReturnValue({
-        select: () => ({
-          eq: () => ({
-            order: () => ({
-              limit: () => Promise.resolve({ data: [], error: null }),
-            }),
-          }),
-        }),
-      });
-      const result = await recoverOrdersByPhone('9876543210');
-      expect(result).toEqual({ success: true, data: [] });
       expect(authMocks.signCustomerSession).not.toHaveBeenCalled();
       expect(mocks.mockCookieSet).not.toHaveBeenCalled();
     });
 
-    it('Response objects contain no customer_phone / customer_name / delivery_address / rider_phone keys', async () => {
-      const mockData = [
-        { id: 'id-1', friendly_id: 'F1', order_status: 'confirmed', total_amount: 100, created_at: '2025-01-02T00:00:00Z', items: [{ name: 'Pizza', quantity: 1 }] },
-      ];
-      let capturedSelect: string | null = null;
-      mocks.mockFrom.mockImplementation(() => ({
-        select: (cols: string) => {
-          capturedSelect = cols;
-          return {
-            eq: () => ({
-              order: () => ({
-                limit: () => Promise.resolve({ data: mockData, error: null }),
-              }),
-            }),
-          };
-        },
-      }));
+    it('Valid phone → lookup disabled; no DB read, no session mint, no cookie', async () => {
       const result = await recoverOrdersByPhone('9876543210');
-      expect(result.success).toBe(true);
-      const keys = Object.keys(result.data![0]);
-      expect(keys).not.toContain('customer_phone');
-      expect(keys).not.toContain('customer_name');
-      expect(keys).not.toContain('delivery_address');
-      expect(keys).not.toContain('rider_phone');
-      expect(capturedSelect).toBe('id, friendly_id, order_status, total_amount, created_at, items');
-      expect(capturedSelect).not.toContain('customer_phone');
-      expect(capturedSelect).not.toContain('customer_name');
-      expect(capturedSelect).not.toContain('delivery_address');
-      expect(capturedSelect).not.toContain('rider_phone');
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/unavailable|device|restaurant/i);
+      expect(result.data).toBeUndefined();
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(mocks.mockRateLimit).not.toHaveBeenCalled();
+      expect(authMocks.signCustomerSession).not.toHaveBeenCalled();
+      expect(mocks.mockCookieSet).not.toHaveBeenCalled();
     });
   });
 });

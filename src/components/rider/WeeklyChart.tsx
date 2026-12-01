@@ -2,17 +2,19 @@
 
 import { useState } from 'react';
 
-interface DayData {
-  date: string;
-  deliveries: number;
+export interface ChartBar {
+  key: string;
+  label: string;
   total: number;
+  deliveries: number;
+  highlight?: boolean;
 }
 
 interface WeeklyChartProps {
-  data: DayData[];
+  bars: ChartBar[];
+  title?: string;
+  tone?: 'dark' | 'light';
 }
-
-const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
@@ -22,23 +24,39 @@ function formatCurrency(amount: number): string {
   }).format(amount);
 }
 
-export default function WeeklyChart({ data }: WeeklyChartProps) {
+export default function WeeklyChart({
+  bars,
+  title = 'Income Trend',
+  tone = 'dark',
+}: WeeklyChartProps) {
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
-  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
-  const maxVal = Math.max(...data.map(d => d.total), 1);
+  const maxVal = Math.max(...bars.map((bar) => bar.total), 1);
   const chartHeight = 160;
   const barWidth = 28;
   const gap = 12;
-  const totalWidth = data.length * (barWidth + gap) - gap;
+  const totalWidth = Math.max(bars.length * (barWidth + gap) - gap, 0);
   const paddingTop = 30;
   const paddingBottom = 24;
   const svgHeight = chartHeight + paddingTop + paddingBottom;
+  const isLight = tone === 'light';
+  const surfaceClass = isLight
+    ? 'bg-white border-[#E5E5E5]'
+    : 'bg-[#252525] border-[#363636]';
+  const titleClass = isLight ? 'text-[#696969]' : 'text-[#9C9C9C]';
+  const labelClass = isLight ? 'fill-[#696969]' : 'fill-[#9C9C9C]';
+  const amountClass = isLight ? 'fill-[#1C1C1C]' : 'fill-white';
+  const mutedAmountClass = isLight ? 'fill-[#696969]' : 'fill-[#9C9C9C]';
+  const emptyFill = isLight ? '#E5E7EB' : '#2C2C2C';
 
   return (
-    <div className="bg-[#252525] border border-[#363636] rounded-2xl p-5 mb-6">
-      <h3 className="font-heading text-sm font-bold text-[#9C9C9C] normal-case tracking-wide mb-4">
-        📊 This Week
+    <div
+      data-testid="weekly-chart"
+      data-bars={bars.length}
+      className={`rounded-2xl border p-5 ${surfaceClass}`}
+    >
+      <h3 className={`font-heading mb-4 text-sm font-bold tracking-wide ${titleClass}`}>
+        {title}
       </h3>
 
       <div className="flex justify-center overflow-x-auto">
@@ -48,62 +66,61 @@ export default function WeeklyChart({ data }: WeeklyChartProps) {
           viewBox={`0 0 ${totalWidth + 20} ${svgHeight}`}
           className="mx-auto"
         >
-          {data.map((day, i) => {
-            const barHeight = maxVal > 0 ? (day.total / maxVal) * chartHeight : 0;
-            const x = 10 + i * (barWidth + gap);
+          {bars.map((bar, index) => {
+            const barHeight = maxVal > 0 ? (bar.total / maxVal) * chartHeight : 0;
+            const x = 10 + index * (barWidth + gap);
             const y = paddingTop + chartHeight - barHeight;
-            const isActive = activeIdx === i;
-            const isToday = day.date === todayIST;
+            const isActive = activeIdx === index;
+            const fill = bar.total > 0
+              ? (bar.highlight ? 'url(#barGradientToday)' : 'url(#barGradient)')
+              : emptyFill;
 
             return (
-              <g key={day.date} onPointerEnter={() => setActiveIdx(i)} onPointerLeave={() => setActiveIdx(null)}>
-                {/* Bar */}
+              <g
+                key={bar.key}
+                onMouseEnter={() => setActiveIdx(index)}
+                onMouseLeave={() => setActiveIdx(null)}
+              >
                 <rect
                   x={x}
                   y={y}
                   width={barWidth}
                   height={Math.max(barHeight, 2)}
                   rx={6}
-                  fill={day.total > 0 ? (isToday ? 'url(#barGradientToday)' : 'url(#barGradient)') : '#2C2C2C'}
+                  fill={fill}
                   className="transition-all duration-300"
                   opacity={isActive ? 1 : 0.85}
                 />
-
-                {/* Day label */}
                 <text
                   x={x + barWidth / 2}
                   y={svgHeight - 4}
                   textAnchor="middle"
-                  className="fill-[#9C9C9C] text-xs font-medium"
+                  className={`text-xs font-medium ${labelClass}`}
                 >
-                  {DAY_LABELS[i]}
+                  {bar.label}
                 </text>
-
-                {/* Amount on top */}
-                {day.total > 0 && (
+                {bar.total > 0 && (
                   <text
                     x={x + barWidth / 2}
                     y={y - 6}
                     textAnchor="middle"
-                    className={`text-xs font-medium ${isActive ? 'fill-white' : 'fill-[#9C9C9C]'}`}
+                    className={`text-xs font-medium ${isActive ? amountClass : mutedAmountClass}`}
                   >
-                    ₹{day.total}
+                    ₹{bar.total}
                   </text>
                 )}
-
-                {/* Tooltip on hover */}
-                {isActive && day.total > 0 && (
+                {isActive && bar.total > 0 && (
                   <foreignObject x={x - 40} y={y - 58} width={110} height={48}>
-                    <div className="bg-[#2C2C2C] border border-[#363636] rounded-xl px-2 py-1 text-center shadow-xl">
-                      <p className="text-xs text-white font-medium">{formatCurrency(day.total)} · {day.deliveries} orders</p>
+                    <div className={`rounded-xl border px-2 py-1 text-center shadow-xl ${surfaceClass}`}>
+                      <p className={`text-xs font-medium ${isLight ? 'text-[#1C1C1C]' : 'text-white'}`}>
+                        {formatCurrency(bar.total)} · {bar.deliveries} orders
+                      </p>
                     </div>
                   </foreignObject>
                 )}
               </g>
             );
           })}
-
-          {/* Gradients */}
           <defs>
             <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#3AB757" stopOpacity={0.9} />

@@ -35,9 +35,10 @@ vi.mock('framer-motion', () => ({
 
 const preview = {
   stage: 2 as const,
-  refundAmount: 500,
-  keptDeliveryFee: 45,
+  refundAmount: 545,
+  keptDeliveryFee: 0,
   foodGst: 23.81,
+  cancellationFee: 0,
   totalAmount: 545,
 };
 
@@ -55,7 +56,6 @@ describe('OrderTracker — Visible Cancel Button (CAN-1..10)', () => {
     'confirmed',
     'preparing',
     'ready',
-    'awaiting_pickup_otp',
     'out_for_delivery',
   ];
 
@@ -171,7 +171,7 @@ describe('OrderTracker — Visible Cancel Button (CAN-1..10)', () => {
 
     fireEvent.click(screen.getByTestId('floating-cancel-button'));
     expect(screen.getByTestId('cancel-refund-confirm')).toBeInTheDocument();
-    expect(screen.getByText(/₹500/)).toBeInTheDocument();
+    expect(screen.getByText(/₹545/)).toBeInTheDocument();
 
     unmount();
 

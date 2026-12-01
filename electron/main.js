@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification, screen, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, Notification, screen, dialog, shell } = require('electron');
 const path = require('path');
+const { decideExternalNavigation } = require('./navigation');
 
 const isDev = !app.isPackaged;
 
@@ -7,6 +8,7 @@ const isDev = !app.isPackaged;
 // assignment (e.g. remote-server mode never spawns) leaves the identifier
 // undeclared and readers like stopServer() throw ReferenceError on quit.
 let mainWindow = null;
+let splashWindow = null;
 let bellWindow = null;
 let tray = null;
 let serverProcess = null;
@@ -20,6 +22,14 @@ if (isDev) {
   app.commandLine.appendSwitch('disable-software-rasterizer');
   app.commandLine.appendSwitch('no-sandbox');
   app.commandLine.appendSwitch('disable-gpu-sandbox');
+} else if (process.platform === 'win32') {
+  // Windows 11 26xxx + Electron 42: the sandboxed GPU process CHECK-fails
+  // (exit 0x80000003) six times, then Chromium aborts with
+  // "FATAL: GPU process isn't usable" — the dashboard flashes a blank
+  // splash and exits. With only the GPU sandbox disabled the renderers
+  // still never paint. Renderer sandbox off is the only working mode;
+  // hardware acceleration stays on (BUG-063).
+  app.commandLine.appendSwitch('no-sandbox');
 }
 
 // Disable autoplay policy globally in Chromium to allow audio without user interaction
@@ -54,26 +64,65 @@ if (isDev) {
   Object.assign(process.env, loadEnvFile(userEnvPath));
 }
 
+function createSplashWindow() {
+  splashWindow = new BrowserWindow({
+    width: 360,
+    height: 280,
+    frame: false,
+    resizable: false,
+    center: true,
+    alwaysOnTop: true,
+    show: true,
+    backgroundColor: '#1C1C1C',
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+
+  splashWindow.loadFile(path.join(__dirname, 'splash.html'));
+}
+
 function createMainWindow() {
+  const serverUrl = getValidatedServerUrl(process.env.ELECTRON_SERVER_URL, isDev);
+
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 1024,
     minHeight: 700,
+    show: false,
+    backgroundColor: '#F8F9FA',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       autoplayPolicy: 'no-user-gesture-required',
+      backgroundThrottling: false,
     },
     title: `${process.env.NEXT_PUBLIC_RESTO_NAME || 'Restaurant'} — Owner Dashboard`,
     icon: path.join(__dirname, 'assets', 'icon.png'),
   });
 
-  const serverUrl = getValidatedServerUrl(process.env.ELECTRON_SERVER_URL, isDev);
-  mainWindow.loadURL(`${serverUrl}/admin/orders`);
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const decision = decideExternalNavigation(url, serverUrl);
+    if (decision === 'external') {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
 
+  mainWindow.once('ready-to-show', () => {
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.destroy();
+      splashWindow = null;
+    }
+    mainWindow.show();
+  });
+
+  mainWindow.loadURL(`${serverUrl}/admin/orders`);
 
   if (isDev) {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
@@ -187,7 +236,9 @@ function startServer() {
   });
 }
 
-function waitForReady(targetUrl, timeout = 30000) {
+function waitForReady(targetUrl, timeout) {
+  const isLocal = targetUrl.includes('127.0.0.1') || targetUrl.includes('localhost');
+  const effectiveTimeout = timeout || (isLocal ? 15000 : 30000);
   return new Promise((resolve, reject) => {
     const start = Date.now();
     const client = targetUrl.startsWith('https') ? https : http;
@@ -202,10 +253,10 @@ function waitForReady(targetUrl, timeout = 30000) {
       req.setTimeout(1000, () => { req.destroy(); retry(); });
     };
     const retry = () => {
-      if (Date.now() - start > timeout) {
-        reject(new Error(`Server at ${targetUrl} did not start within ${timeout / 1000}s`));
+      if (Date.now() - start > effectiveTimeout) {
+        reject(new Error(`Server at ${targetUrl} did not start within ${effectiveTimeout / 1000}s`));
       } else {
-        setTimeout(check, 500);
+        setTimeout(check, 200);
       }
     };
     check();
@@ -302,9 +353,14 @@ ipcMain.handle('set-print-config', (_event, config) => {
 
 // App lifecycle
 app.whenReady().then(async () => {
+  createSplashWindow();
   try {
     await startServer();
   } catch (err) {
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.destroy();
+      splashWindow = null;
+    }
     console.error('Failed to start server:', err);
     dialog.showErrorBox('Startup Error', `Failed to start backend server:\n${err.message}`);
     app.quit();

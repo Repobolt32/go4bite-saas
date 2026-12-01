@@ -22,33 +22,71 @@ import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
 import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
+import { envInt } from '@/lib/envNumber';
 import { executeRefund, loadRazorpayClient } from '@/lib/refundExecution';
-import { resolveRefundAmountPaise } from '@/lib/refundAmount';
+import { resolveStageRefundAmountPaise } from '@/lib/refundAmount';
 import { notifyRidersOfOrder } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
-import { Database } from '@/types/database.types';
-import { issuePickupOtpForOrder } from '@/lib/otpIssuer';
+import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
+import { mintPickupCode } from '@/lib/pickupCode';
+import { decryptPickupOtp } from '@/lib/pickupOtp';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
-import { verifyPickupOtpByOwner as verifyPickupOtpByOwnerCore } from './riderActions.server';
+import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
+import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
+import { tenantDb, type TenantInsert } from '@/lib/tenantDb';
 
-
-
+async function resolveAdminTenant(): Promise<
+  { ok: true; tenant: Tenant } | { ok: false; error: string }
+> {
+  try {
+    const tenant = await requireTenant();
+    return { ok: true, tenant };
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { ok: false, error: 'Unknown restaurant' };
+    }
+    throw err;
+  }
+}
 
 export async function getRestaurantSettings() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: 'Unauthorized' };
 
-  const { data, error } = await supabaseAdmin
-    .from('restaurant_settings')
-    .select('*')
-    .eq('id', 1)
-    .single();
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
 
-  if (error) {
-    logger.error('Failed to fetch restaurant settings:', error);
+  const [singletonRes, v2Res] = await Promise.all([
+    supabaseAdmin
+      .from('restaurant_settings')
+      .select('*')
+      .eq('id', 1)
+      .single(),
+    tenantDb(tenantRes.tenant.id)
+      .select('restaurant_settings_v2', 'auto_reject_minutes, cancellation_fee, min_order_amount')
+      .maybeSingle(),
+  ]);
+
+  if (singletonRes.error || v2Res.error) {
+    logger.error('Failed to fetch restaurant settings:', singletonRes.error ?? v2Res.error);
     return { success: false, error: 'Database unreachable' };
   }
+
+  const v2 = v2Res.data as {
+    auto_reject_minutes?: number | null;
+    cancellation_fee?: number | null;
+    min_order_amount?: number | null;
+  } | null;
+
+  const data = v2
+    ? {
+        ...singletonRes.data,
+        auto_reject_minutes: v2.auto_reject_minutes,
+        cancellation_fee: v2.cancellation_fee,
+        min_order_amount: v2.min_order_amount,
+      }
+    : singletonRes.data;
 
   return { success: true, data };
 }
@@ -86,7 +124,7 @@ export async function acceptOrder(orderId: string) {
   // Fetch order
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status, lat, lng, total_amount, distance_km, duration_seconds')
+    .select('id, order_status, lat, lng, total_amount, distance_km, duration_seconds, restaurant_id')
     .eq('id', orderId)
     .single();
 
@@ -116,7 +154,7 @@ export async function acceptOrder(orderId: string) {
   if ((distanceKm === null || durationSeconds === null) && order.lat != null && order.lng != null) {
     const est = estimateRoadRoute(getRestoCoordinates(), { lat: order.lat, lng: order.lng });
     if (distanceKm === null) distanceKm = est.distanceKm;
-    if (durationSeconds === null) durationSeconds = est.durationSeconds;
+    if (durationSeconds === null) durationSeconds = Math.round(est.durationSeconds);
   }
 
   // BUG-031: never accept blind — without a distance the rider payout and
@@ -142,6 +180,18 @@ export async function acceptOrder(orderId: string) {
 
   if (updateError) return { success: false, error: updateError.message };
   if (!updated) return { success: false, error: 'Order state changed — refresh and try again' };
+
+  try {
+    const mintRes = await mintPickupCode(
+      order.id,
+      (order as { restaurant_id?: string | null }).restaurant_id ?? null,
+    );
+    if (!mintRes.success) {
+      logger.error('[acceptOrder] mint pickup code failed:', mintRes.error);
+    }
+  } catch (err) {
+    logger.error('[acceptOrder] mint pickup code threw:', err);
+  }
 
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
@@ -202,7 +252,7 @@ export async function dispatchOrder(orderId: string) {
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status, rider_id, batch_id, lat, lng, duration_seconds')
+    .select('id, order_status, rider_id, batch_id, restaurant_id, lat, lng, duration_seconds')
     .eq('id', orderId)
     .single();
 
@@ -211,45 +261,9 @@ export async function dispatchOrder(orderId: string) {
     return { success: false, error: 'Can only dispatch ready orders' };
   }
 
-  // Riderless branch (Gap 1 rev. + R-7 explicit audited bypass): owner moves a
-  // ready, unassigned order to out_for_delivery themselves. Satisfies the
-  // deliver_order RPC invariant (pickup_otp_verified_at IS NOT NULL) via the
-  // audited manual_dispatch_note — never a silent bypass.
-  if (!order.rider_id) {
-    const now = new Date().toISOString();
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .update({
-        order_status: 'out_for_delivery',
-        manual_dispatch: true,
-        pickup_otp_verified_at: now,
-        manual_dispatch_note: 'Owner dispatch: pickup verified in person by owner',
-        rider_started_at: now,
-      })
-      .eq('id', orderId)
-      .eq('order_status', 'ready')
-      .is('rider_id', null)
-      .select();
-
-    if (error) return { success: false, error: error.message };
-    if (!data || (Array.isArray(data) && data.length === 0)) {
-      return { success: false, error: 'Order state changed — refresh and try again' };
-    }
-
-    revalidatePath('/admin/orders');
-    revalidatePath('/admin/reports');
-    revalidatePath(`/track/order/${orderId}`);
-    // Manual dispatch must also fetch the road route: without it the customer
-    // map shows a straight line and live ETAs have no route to measure along.
-    await ensureOrderRoutePolyline(orderId);
-    return { success: true, dispatchedVia: 'owner' as const };
-  }
-
-  // Batch-aware branch (§9.1): both stops ride one trip, so they dispatch
-  // together. Pre-checks run BEFORE any write so a failed sibling never leaves
-  // a half-dispatched trip. E4: rider online/active is re-checked here.
-  let siblingId: string | null = null;
-  if (order.batch_id) {
+  let stopIds: string[] = [orderId];
+  let siblingOrder: { id: string; restaurant_id: string | null } | null = null;
+  if (order.batch_id && order.rider_id) {
     const { data: rider } = await supabaseAdmin
       .from('riders')
       .select('name, is_online, is_active')
@@ -257,8 +271,6 @@ export async function dispatchOrder(orderId: string) {
       .single();
 
     if (!rider || rider.is_online !== true || rider.is_active === false) {
-      // Structured refusal (not just a string): the owner UI renders an
-      // inline offline chip from `code` instead of a generic alert.
       return {
         success: false,
         error: 'Rider is offline or inactive — trip not dispatched',
@@ -269,7 +281,7 @@ export async function dispatchOrder(orderId: string) {
 
     const { data: sibling } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status')
+      .select('id, order_status, restaurant_id')
       .eq('batch_id', order.batch_id)
       .neq('id', orderId)
       .single();
@@ -277,100 +289,52 @@ export async function dispatchOrder(orderId: string) {
     if (!sibling || sibling.order_status !== 'ready') {
       return { success: false, error: 'Batch sibling is not ready — trip not dispatched' };
     }
-    siblingId = sibling.id;
+    stopIds = [orderId, sibling.id];
+    siblingOrder = sibling;
   }
 
-  const updateData: Database['public']['Tables']['orders']['Update'] = {
-    manual_dispatch: true,
-    order_status: 'awaiting_pickup_otp',
-    awaiting_pickup_otp_at: new Date().toISOString(),
-    rider_started_at: new Date().toISOString(),
-  };
+  // Ensure code row exists for all stops (pre-deploy orders)
+  for (const id of stopIds) {
+    const { data: existingCode } = await supabaseAdmin
+      .from('order_pickup_codes')
+      .select('order_id')
+      .eq('order_id', id)
+      .maybeSingle();
 
-  // BUG-046: single atomic statement for main+sibling — no window for
-  // a concurrent deliver_order to leave a half-dispatched batch.
-  const idsToDispatch = siblingId ? [orderId, siblingId] : [orderId];
-  const expected = idsToDispatch.length;
-
-  const { data: updatedRows, error: dispatchError } = await supabaseAdmin
-    .from('orders')
-    .update(updateData)
-    .in('id', idsToDispatch)
-    .eq('order_status', 'ready')
-    .select();
-
-  if (dispatchError || !updatedRows || updatedRows.length !== expected) {
-    const updatedIds = (updatedRows ?? []).map((r: { id: string }) => r.id);
-    if (updatedIds.length > 0) {
-      logger.error(
-        `[BUG-015] Batch sibling dispatch failed (order ${orderId}, sibling ${siblingId}):`,
-        dispatchError,
-      );
-      const { error: revertError } = await supabaseAdmin
-        .from('orders')
-        .update({
-          order_status: 'ready',
-          manual_dispatch: false,
-          rider_started_at: null,
-          awaiting_pickup_otp_at: null,
-        })
-        .in('id', updatedIds)
-        .eq('order_status', 'awaiting_pickup_otp');
-
-      if (revertError) {
-        logger.error(
-          `[BUG-015] CRITICAL: rollback failed — order ${orderId} may be half-dispatched:`,
-          revertError,
-        );
-      }
-      return {
-        success: false,
-        error: 'Batch dispatch failed — rolled back; trip not dispatched',
-      };
-    }
-    // Zero rows updated — no revert, just surface the error.
-    if (dispatchError) {
-      logger.error(
-        `[BUG-015] Batch sibling dispatch failed (order ${orderId}, sibling ${siblingId}):`,
-        dispatchError,
-      );
-      return { success: false, error: dispatchError.message };
-    }
-    if (siblingId) {
-      return {
-        success: false,
-        error: 'Batch dispatch failed — rolled back; trip not dispatched',
-      };
-    }
-    return { success: false, error: 'Order state changed — refresh and try again' };
-  }
-
-  // R-7: rider-assigned manual dispatch must go through the OTP handshake.
-  // Issue a pickup OTP per dispatched stop; failure is logged and owner panel
-  // shows retry — the rider verifies via existing verifyPickupOtp.
-  for (const id of idsToDispatch) {
-    const otpRes = await issuePickupOtpForOrder(id);
-    if (!otpRes.success) {
-      logger.error('[dispatchOrder] OTP issue failed for', id, otpRes.error);
+    if (!existingCode) {
+      const restId = id === orderId
+        ? (order as { restaurant_id?: string | null }).restaurant_id ?? null
+        : siblingOrder?.restaurant_id ?? null;
+      await mintPickupCode(id, restId);
     }
   }
 
-  if (siblingId) {
-    revalidatePath(`/track/order/${siblingId}`);
+  const { data, error } = await supabaseAdmin.rpc('dispatch_pickup_order', {
+    p_order_ids: stopIds,
+    p_dispatched_by: 'owner',
+  });
+
+  if (error) {
+    logger.error('[dispatchOrder] dispatch_pickup_order RPC failed:', error);
+    return { success: false, error: 'Could not dispatch order' };
+  }
+
+  const missed = (data ?? []).filter((r) => !r.dispatched);
+  if (missed.length > 0) {
+    return { success: false, error: 'Order is not ready to dispatch' };
+  }
+
+  for (const id of stopIds) {
+    revalidatePath(`/track/order/${id}`);
+    await ensureOrderRoutePolyline(id);
   }
 
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
-  revalidatePath(`/track/order/${orderId}`);
-  // Same straight-line fix for the rider branch (batched or solo).
-  await Promise.all(idsToDispatch.map((id) => ensureOrderRoutePolyline(id)));
-  const mainRow = (updatedRows as Array<{ id: string } & typeof updateData>).find(
-    (r) => r.id === orderId,
-  ) ?? updatedRows[0];
+
   return {
     success: true,
-    dispatchedVia: 'rider' as const,
-    data: mainRow as unknown as (typeof updatedRows)[number],
+    dispatchedVia: (order.rider_id ? 'rider' : 'owner') as 'rider' | 'owner',
   };
 }
 
@@ -614,7 +578,6 @@ export interface BatchRecommendationResult {
   riderName: string;
   orderAId: string;
   tripKm: number;
-  ownerSaving: number;
 }
 
 interface BatchOrderRow {
@@ -652,7 +615,7 @@ function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
  * Phase 2 (batch delivery): suggest owner-confirmed combines.
  * For every `ready` + unassigned order (B-candidate), finds the best rider-held
  * anchor (A ∈ {preparing, ready}) via the batch engine. Advisory only —
- * combineAndDispatch re-validates everything server-side.
+ * combineAndDispatch re-validates everything server-side. Spec: batch_todo.md §9.1.
  */
 export async function getBatchRecommendations(): Promise<{
   success: boolean;
@@ -789,7 +752,6 @@ export async function getBatchRecommendations(): Promise<{
         riderName: riderLookup.get(riderId) || '',
         orderAId: p.orderA.id,
         tripKm: Math.round(verdict.tripKm * 100) / 100,
-        ownerSaving: 0,
       });
     }
     return { success: true, data: results };
@@ -803,7 +765,8 @@ export async function getBatchRecommendations(): Promise<{
  * Phase 2 (batch delivery): owner one-tap combine.
  * Server-side re-validates every guard (never trusts the UI chip), fetches the
  * real 2-stop waypoint route (API failure BLOCKS combine — never batch on a
- * guess), prices the trip, and joins atomically via join_batch.
+ * guess), prices the trip per §11, and joins atomically via join_batch.
+ * Spec: batch_todo.md §9.1.
  */
 export async function combineAndDispatch(orderAId: string, orderBId: string) {
   try {
@@ -881,13 +844,20 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     }
 
     // Real 2-stop route validates the combine. Failure blocks.
-    const tripRoute = await getGoogleMapsTripRouteData(
-      resto.lat,
-      resto.lng,
-      first.lat,
-      first.lng,
-      second.lat,
-      second.lng
+    const firstLat = first.lat;
+    const firstLng = first.lng;
+    const secondLat = second.lat;
+    const secondLng = second.lng;
+    const tripRoute = await fetchTripRouteCached(
+      tripRouteKey(resto, { lat: firstLat, lng: firstLng }, { lat: secondLat, lng: secondLng }),
+      () => getGoogleMapsTripRouteData(
+        resto.lat,
+        resto.lng,
+        firstLat,
+        firstLng,
+        secondLat,
+        secondLng
+      )
     );
     if (!tripRoute) {
       return { success: false, error: 'Route unavailable — combine blocked. Never batch on a guess.' };
@@ -939,7 +909,6 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     // convention: 2nd stop carries no separate pickup pay).
     const earningFirstStop = feeFirst;
     const earningSecondStop = feeSecond + tripDead;
-    const ownerSaving = 0;
 
     const batchId = randomUUID();
     const { error: rpcError } = await supabaseAdmin.rpc('join_batch', {
@@ -969,7 +938,7 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       const { error: etaError } = await supabaseAdmin
         .from('orders')
         .update(
-          { duration_seconds: tripRoute.durationSeconds, eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) },
+          { duration_seconds: Math.round(tripRoute.durationSeconds), eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) },
           { count: 'exact' },
         )
         .eq('id', secondId)
@@ -992,7 +961,6 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
         riderId: rider.id,
         riderName: rider.name || '',
         tripKm,
-        ownerSaving,
       },
     };
   } catch (err) {
@@ -1011,15 +979,14 @@ export interface LostBatchAlert {
   soloA: number;
   soloB: number;
   tripEarning: number;
-  ownerSaving: number;
 }
 
 /**
  * Post-hoc merge (B4): surface same-rider solo pairs that SHOULD be one trip.
  * Read-only advisory — polled on the existing 5 s dashboard cycle. Only
- * actionable alerts (ownerSaving > 0; a ₹0 "saving" is not a lost batch).
- * Rider online status is ignored per G1 (both stops are already held);
- * inactive riders are excluded. Spec: BATCH-NIGHTLY-PROMPT.md Phase 2c.
+ * feasible alerts are surfaced. Rider online status is ignored per G1 (both
+ * stops are already held); inactive riders are excluded.
+ * Spec: BATCH-NIGHTLY-PROMPT.md Phase 2c.
  */
 export async function getLostBatchAlerts(): Promise<{
   success: boolean;
@@ -1132,7 +1099,6 @@ export async function getLostBatchAlerts(): Promise<{
         soloA: calculateRiderPayout(verdict.distA, payoutConfig),
         soloB: calculateRiderPayout(verdict.distB, payoutConfig),
         tripEarning: priceTrip(verdict.distA, verdict.distB, payoutConfig).tripEarning,
-        ownerSaving: 0,
       });
     }
     return { success: true, data: alerts };
@@ -1252,13 +1218,20 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     }
 
     // Real 2-stop route validates the merge. Failure blocks.
-    const tripRoute = await getGoogleMapsTripRouteData(
-      resto.lat,
-      resto.lng,
-      first.lat,
-      first.lng,
-      second.lat,
-      second.lng
+    const firstLat = first.lat;
+    const firstLng = first.lng;
+    const secondLat = second.lat;
+    const secondLng = second.lng;
+    const tripRoute = await fetchTripRouteCached(
+      tripRouteKey(resto, { lat: firstLat, lng: firstLng }, { lat: secondLat, lng: secondLng }),
+      () => getGoogleMapsTripRouteData(
+        resto.lat,
+        resto.lng,
+        firstLat,
+        firstLng,
+        secondLat,
+        secondLng
+      )
     );
     if (!tripRoute) {
       return { success: false, error: 'Route unavailable — merge blocked. Never batch on a guess.' };
@@ -1309,7 +1282,6 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     // convention: 2nd stop carries no separate pickup pay).
     const earningFirstStop = feeFirst;
     const earningSecondStop = feeSecond + tripDead;
-    const ownerSaving = 0;
 
     const batchId = randomUUID();
     const { error: rpcError } = await supabaseAdmin.rpc('join_batch_held_pair', {
@@ -1339,7 +1311,7 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       const { error: etaError } = await supabaseAdmin
         .from('orders')
         .update(
-          { duration_seconds: tripRoute.durationSeconds, eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) },
+          { duration_seconds: Math.round(tripRoute.durationSeconds), eta_minutes: Math.ceil(batchedEtaMinEffective + PROMISE_BUFFER_MIN) },
           { count: 'exact' },
         )
         .eq('id', secondId)
@@ -1362,7 +1334,6 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
         riderId: rider.id,
         riderName: rider.name || '',
         tripKm,
-        ownerSaving,
       },
     };
   } catch (err) {
@@ -1403,7 +1374,7 @@ function isVerifiedWrite(res: { error: { message?: string } | null; count?: numb
 export async function runRefundRecovery(): Promise<{ success: boolean; error?: string; recovered?: number; reverted?: number; autoRefunded?: number; held?: number; failed?: number }> {
   const { data: stuckOrders, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount')
+    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount, cancellation_stage, rider_id')
     .eq('payment_status', 'refund_processing');
 
   if (fetchError) return { success: false, error: fetchError.message };
@@ -1465,10 +1436,14 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
       // `resolveRefundAmountPaise` subtraction.
       const amountRefundedPaise = Number(payment.amount_refunded ?? 0);
       const paymentAmountPaise = Number(payment.amount);
-      const entitlementPaise = resolveRefundAmountPaise({
+      const rawFee = Number((payment as { fee?: number | null }).fee ?? 0);
+      const providerFeePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
+      const entitlementPaise = resolveStageRefundAmountPaise({
         storedRefundRupees: order.cancellation_refund_amount,
         paymentAmountPaise: Number.isFinite(paymentAmountPaise) ? paymentAmountPaise : 0,
         alreadyRefundedPaise: 0,
+        cancellationStage: (order as { cancellation_stage?: number | null }).cancellation_stage ?? null,
+        providerFeePaise,
       });
       if (amountRefundedPaise > 0 && amountRefundedPaise >= entitlementPaise) {
         const recoveredRes = await supabaseAdmin
@@ -1518,7 +1493,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
 
   const { data: staleFlagged, error: staleError } = await supabaseAdmin
     .from('orders')
-    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount')
+    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount, cancellation_stage, rider_id')
     .eq('payment_status', 'requires_refund')
     .lt('updated_at', graceCutoff);
 
@@ -1535,6 +1510,21 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
         logger.warn(`[recoverStuckRefunds] leaving ${order.id} flagged: order is ${order.order_status} (delivered_at=${order.delivered_at ?? 'null'})`);
         held++;
         continue;
+      }
+      if (
+        (order as { cancellation_stage?: number | null }).cancellation_stage === 3 &&
+        (order as { rider_id?: string | null }).rider_id
+      ) {
+        const { data: returnRow, error: returnErr } = await supabaseAdmin
+          .from('order_returns')
+          .select('status')
+          .eq('order_id', order.id)
+          .maybeSingle();
+        const returnStatus = (returnRow as { status?: string | null } | null)?.status;
+        if (returnErr || (returnStatus !== 'returned' && returnStatus !== 'force_closed')) {
+          held++;
+          continue;
+        }
       }
       if (!order.razorpay_payment_id) continue;
       const razorpay = await loadRazorpayClient(order.restaurant_id ?? null);
@@ -1571,10 +1561,15 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           throw new Error('Invalid captured amount from Razorpay');
         }
 
-        refundAmount = resolveRefundAmountPaise({
+        const rawFee = Number((payment as { fee?: number | null }).fee ?? 0);
+        const providerFeePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
+
+        refundAmount = resolveStageRefundAmountPaise({
           storedRefundRupees: order.cancellation_refund_amount,
           paymentAmountPaise,
           alreadyRefundedPaise,
+          cancellationStage: (order as { cancellation_stage?: number | null }).cancellation_stage ?? null,
+          providerFeePaise,
         });
 
         if (refundAmount <= 0) {
@@ -1595,24 +1590,33 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           continue;
         }
 
-        await razorpay.payments.refund(order.razorpay_payment_id, {
+        const refundReceipt = await razorpay.payments.refund(order.razorpay_payment_id, {
           amount: refundAmount,
           speed: 'normal',
         });
 
-        const autoRes2 = await supabaseAdmin
-          .from('orders')
-          .update(
-            {
-              payment_status: 'refunded',
-              refund_status: 'refunded',
-              refunded_amount: Number(alreadyRefundedPaise + refundAmount) / 100,
-            } as unknown as Record<string, unknown>,
-            { count: 'exact' },
-          )
-          .eq('id', order.id);
-        if (isVerifiedWrite(autoRes2)) autoRefunded++;
-        else failed++;
+        // BUG-A: only a 'processed' receipt may close the order. A pending
+        // receipt keeps refund_processing so the next sweep (or the refund
+        // webhook) closes it after re-reading amount_refunded.
+        if (refundReceipt.status === 'processed') {
+          const autoRes2 = await supabaseAdmin
+            .from('orders')
+            .update(
+              {
+                payment_status: 'refunded',
+                refund_status: 'refunded',
+                refunded_amount: Number(alreadyRefundedPaise + refundAmount) / 100,
+              } as unknown as Record<string, unknown>,
+              { count: 'exact' },
+            )
+            .eq('id', order.id);
+          if (isVerifiedWrite(autoRes2)) autoRefunded++;
+          else failed++;
+        } else {
+          logger.log(
+            `[recoverStuckRefunds] Refund for order ${order.id} submitted (provider status '${refundReceipt.status}') — left in refund_processing; next sweep re-reads amount_refunded.`,
+          );
+        }
       } catch (err) {
         // F2/BUG-2: Razorpay unreachable OR the call succeeded but the response
         // was lost. A thrown refund() is NOT proof of no-refund — verify
@@ -1630,6 +1634,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
         }
         let resolvedByProvider = false;
         let verifySucceeded = false;
+        let topUpInFlight = false;
         try {
           const verifyPayment = await razorpay.payments.fetch(order.razorpay_payment_id);
           verifySucceeded = true;
@@ -1671,11 +1676,15 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
               let closed = providerRemaining <= 0;
               if (!closed) {
                 try {
-                  await razorpay.payments.refund(order.razorpay_payment_id, {
+                  const topUpReceipt = await razorpay.payments.refund(order.razorpay_payment_id, {
                     amount: providerRemaining,
                     speed: 'normal',
                   });
-                  closed = true;
+                  // BUG-A: only a 'processed' receipt closes. A pending top-up
+                  // keeps refund_processing so the next sweep re-reads
+                  // amount_refunded instead of releasing/duplicating the claim.
+                  closed = topUpReceipt.status === 'processed';
+                  topUpInFlight = !closed;
                 } catch (topUpErr) {
                   // Next sweep re-reads amount_refunded, so a lost top-up
                   // response self-heals instead of double-refunding.
@@ -1712,7 +1721,10 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           // refund_processing until next sweep; do not roll back.
           logger.error(`[recoverStuckRefunds] Verify fetch failed for order ${order.id} — keeping refund_processing:`, verifyErr);
         }
-        if (!resolvedByProvider && verifySucceeded) {
+        // BUG-A: never release the claim while a top-up refund is in flight
+        // (receipt received but not yet 'processed') — the provider is still
+        // moving money, so refund_processing stands for the next sweep.
+        if (!resolvedByProvider && verifySucceeded && !topUpInFlight) {
           // Verify SUCCEEDED and confirmed the refund did not land — release
           // the claim so the next sweep retries the remainder.
           const rollbackRes = await supabaseAdmin
@@ -1737,15 +1749,81 @@ export async function updateAutoRejectMinutes(minutes: number) {
     return { success: false, error: 'Auto-reject window must be a whole number between 1 and 120 minutes.' };
   }
 
-  const { error } = await supabaseAdmin
-    .from('restaurant_settings')
-    .update({ auto_reject_minutes: minutes, updated_at: new Date().toISOString() })
-    .eq('id', 1);
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      auto_reject_minutes: minutes,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
+  );
 
   if (error) return { success: false, error: error.message };
   revalidatePath('/admin/settings');
   revalidatePath('/admin/orders');
   return { success: true };
+}
+
+type NonNegativeRestaurantSettingColumn = 'cancellation_fee' | 'min_order_amount';
+
+async function updateNumericRestaurantSetting(
+  column: NonNegativeRestaurantSettingColumn,
+  value: number,
+  invalidError: string,
+  saveError: string,
+): Promise<{ success: boolean; error?: string }> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 9_999_999) {
+    return { success: false, error: invalidError };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const payload = {
+    restaurant_id: tenantRes.tenant.id,
+    ...(column === 'cancellation_fee' ? { cancellation_fee: parsed } : { min_order_amount: parsed }),
+    updated_at: new Date().toISOString(),
+  } as unknown as TenantInsert<'restaurant_settings_v2'>;
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    payload,
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error(`${saveError}:`, error);
+    return { success: false, error: saveError };
+  }
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/checkout');
+  return { success: true };
+}
+
+export async function updateCancellationFee(fee: number) {
+  return updateNumericRestaurantSetting(
+    'cancellation_fee',
+    fee,
+    'Invalid cancellation fee',
+    'Failed to save cancellation fee',
+  );
+}
+
+export async function updateMinOrderAmount(minAmount: number) {
+  return updateNumericRestaurantSetting(
+    'min_order_amount',
+    minAmount,
+    'Invalid minimum order value',
+    'Failed to save minimum order value',
+  );
 }
 
 const OPERATING_HOURS_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -1868,7 +1946,7 @@ export async function getWeeklyRiderPayouts() {
   const mondayDd = String(mondayIndia.getUTCDate()).padStart(2, '0');
   const mondayIso = new Date(`${mondayYyyy}-${mondayMm}-${mondayDd}T00:00:00+05:30`).toISOString();
 
-  const { data: orders } = await supabaseAdmin
+  const { data: orders, error: ordersError } = await supabaseAdmin
     .from('orders')
     .select('rider_id, rider_earning, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
@@ -1877,9 +1955,50 @@ export async function getWeeklyRiderPayouts() {
     .gte('delivered_at', mondayIso)
     .order('delivered_at', { ascending: true });
 
-  if (!orders || orders.length === 0) return { success: true, data: [] };
+  if (ordersError) {
+    logger.error('[OwnerActions] weekly payouts delivered query failed', ordersError);
+    return { success: false, error: 'Could not load rider payouts' };
+  }
 
-  // Group by rider, then by IST day (for bonus calculation)
+  const [cancelledRes, returnsRes, payoutConfig] = await Promise.all([
+    supabaseAdmin
+      .from('orders')
+      .select('rider_id, rider_earning')
+      .is('deleted_at', null)
+      .eq('order_status', 'cancelled')
+      .not('rider_id', 'is', null)
+      .not('cancellation_stage', 'is', null)
+      .gte('updated_at', mondayIso)
+      .lte('updated_at', new Date().toISOString()),
+    supabaseAdmin
+      .from('order_returns')
+      .select('rider_id, status, return_leg_earning, penalty_amount')
+      .in('status', ['returned', 'force_closed'])
+      .gte('confirmed_at', mondayIso),
+    getRiderPayoutConfig(),
+  ]);
+
+  if (cancelledRes.error) {
+    logger.error('[OwnerActions] weekly payouts cancelled query failed', cancelledRes.error);
+    return { success: false, error: 'Could not load rider payouts' };
+  }
+  if (returnsRes.error) {
+    logger.error('[OwnerActions] weekly payouts returns query failed', returnsRes.error);
+    return { success: false, error: 'Could not load rider payouts' };
+  }
+
+  const weekStartDate = `${mondayYyyy}-${mondayMm}-${mondayDd}`;
+  const { data: settlements, error: settlementsError } = await supabaseAdmin
+    .from('rider_settlements')
+    .select('rider_id, total_amount, settled_at')
+    .eq('week_start', weekStartDate);
+
+  if (settlementsError) {
+    logger.error('[OwnerActions] weekly payouts settlements query failed', settlementsError);
+    return { success: false, error: 'Could not load rider payouts' };
+  }
+
+  // Group delivered by rider
   const riderMap = new Map<string, {
     deliveries: number;
     deliveryFees: number;
@@ -1887,7 +2006,7 @@ export async function getWeeklyRiderPayouts() {
     earnings: number;
   }>();
 
-  for (const order of orders) {
+  for (const order of orders || []) {
     if (!order.rider_id) continue;
     let rider = riderMap.get(order.rider_id);
     if (!rider) {
@@ -1901,46 +2020,98 @@ export async function getWeeklyRiderPayouts() {
     rider.pickupPay += 0;
   }
 
+  const cancelledByRider = new Map<string, Array<{ rider_earning: number | null }>>();
+  for (const o of cancelledRes.data ?? []) {
+    if (!o.rider_id) continue;
+    const list = cancelledByRider.get(o.rider_id) ?? [];
+    list.push({ rider_earning: o.rider_earning });
+    cancelledByRider.set(o.rider_id, list);
+  }
+
+  const returnsByRider = new Map<string, Array<{
+    status: string | null;
+    return_leg_earning: number | null;
+    penalty_amount: number | null;
+  }>>();
+  for (const r of returnsRes.data ?? []) {
+    if (!r.rider_id) continue;
+    const list = returnsByRider.get(r.rider_id) ?? [];
+    list.push({
+      status: r.status,
+      return_leg_earning: r.return_leg_earning,
+      penalty_amount: r.penalty_amount,
+    });
+    returnsByRider.set(r.rider_id, list);
+  }
+
+  const settlementMap = new Map(
+    (settlements ?? []).map((s) => [
+      s.rider_id,
+      { totalAmount: Number(s.total_amount ?? 0), settledAt: s.settled_at ?? null },
+    ]),
+  );
+
+  const allRiderIds = new Set([
+    ...riderMap.keys(),
+    ...cancelledByRider.keys(),
+    ...returnsByRider.keys(),
+  ]);
+
+  if (allRiderIds.size === 0) return { success: true, data: [] };
+
   // Fetch rider names
-  const riderIds = Array.from(riderMap.keys());
-  const { data: riders } = await supabaseAdmin
+  const { data: riders, error: ridersError } = await supabaseAdmin
     .from('riders')
     .select('id, name, phone, is_online')
-    .in('id', riderIds);
+    .in('id', Array.from(allRiderIds));
+
+  if (ridersError) {
+    logger.error('[OwnerActions] weekly payouts rider lookup failed', ridersError);
+    return { success: false, error: 'Could not load rider payouts' };
+  }
 
   const riderLookup = new Map((riders || []).map(r => [r.id, r]));
 
-  const weekStartDate = `${mondayYyyy}-${mondayMm}-${mondayDd}`;
-  const { data: settlements } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('rider_id, total_amount')
-    .eq('week_start', weekStartDate);
+  const payouts = await Promise.all(
+    Array.from(allRiderIds).map(async (riderId) => {
+      const stats = riderMap.get(riderId) ?? { deliveries: 0, deliveryFees: 0, pickupPay: 0 };
+      const riderInfo = riderLookup.get(riderId);
+      const riderDelivered = (orders ?? []).filter((o) => o.rider_id === riderId);
+      const riderCancelled = cancelledByRider.get(riderId) ?? [];
+      const riderReturns = returnsByRider.get(riderId) ?? [];
+      const breakdown = computeSettlementBreakdown(
+        riderDelivered,
+        riderCancelled,
+        riderReturns,
+        payoutConfig,
+      );
+      const weekTotalDue = breakdown.netTotal;
+      const penaltyTotal = breakdown.penaltyTotal;
+      const payableActivity = hasSettlementActivity(riderDelivered, riderCancelled, riderReturns);
+      const settlement = settlementMap.get(riderId);
+      const settledAmount = settlement?.totalAmount ?? 0;
+      const balance = weekTotalDue - settledAmount;
+      return {
+        riderId,
+        riderName: riderInfo?.name || 'Unknown',
+        riderPhone: riderInfo?.phone || '',
+        isOnline: riderInfo?.is_online ?? null,
+        weekDeliveries: stats.deliveries,
+        weekDeliveryFees: breakdown.deliveredEarnings,
+        weekPickupPay: stats.pickupPay,
+        weekBonus: 0,
+        weekTotalDue,
+        penaltyTotal,
+        settledAmount,
+        settledAt: settlement?.settledAt ?? null,
+        balance,
+        isSettled: settlement != null && Math.abs(balance) <= 0.01,
+        hasPayableActivity: payableActivity,
+      };
+    }),
+  );
 
-  const settledMap = new Map((settlements || []).map(s => [s.rider_id, s.total_amount]));
-
-  const payouts = Array.from(riderMap.entries()).map(([riderId, stats]) => {
-    const weekBonus = 0;
-    const riderInfo = riderLookup.get(riderId);
-    const settledAmount = settledMap.get(riderId) || 0;
-    const weekTotalDue = stats.earnings;
-    const isSettled = settledMap.has(riderId) && (settledAmount >= weekTotalDue - 0.01);
-    const remainingDue = Math.max(0, weekTotalDue - (settledAmount || 0));
-    return {
-      riderId,
-      riderName: riderInfo?.name || 'Unknown',
-      riderPhone: riderInfo?.phone || '',
-      isOnline: riderInfo?.is_online ?? null,
-      weekDeliveries: stats.deliveries,
-      weekDeliveryFees: stats.deliveryFees,
-      weekPickupPay: stats.pickupPay,
-      weekBonus,
-      weekTotalDue,
-      isSettled,
-      settledAmount,
-      remainingDue,
-    };
-  }).sort((a, b) => b.weekTotalDue - a.weekTotalDue);
-
+  payouts.sort((a, b) => b.weekTotalDue - a.weekTotalDue);
   return { success: true, data: payouts };
 }
 
@@ -1959,33 +2130,50 @@ export async function getRiderInfoById(riderId: string): Promise<{ name: string;
   return { name: data.name || '', phone: data.phone || '', is_online: data.is_online ?? null };
 }
 
-export async function verifyPickupOtpByOwner(orderId: string, code: string) {
-  return verifyPickupOtpByOwnerCore(orderId, code);
-}
-
-export async function getOrderPickupOtp(orderId: string) {
+export async function getOrderPickupCode(orderId: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_pickup_otps')
-      .select('expires_at, attempts, locked_until')
-      .eq('order_id', orderId)
+    const { data: order, error: orderErr } = await supabaseAdmin
+      .from('orders')
+      .select('order_status, restaurant_id')
+      .eq('id', orderId)
       .single();
-    if (error && error.code !== 'PGRST116') return { success: false, error: error.message };
-    // The owner verifies a code the rider shows; the plaintext never leaves the
-    // rider app. Return only status metadata for the owner panel.
-    return {
-      success: true,
-      data: {
-        expiresAt: data?.expires_at ?? null,
-        attempts: data?.attempts ?? 0,
-        lockedUntil: data?.locked_until ?? null,
-      },
+
+    if (orderErr || !order) return { success: false, error: 'Order not found' };
+
+    if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
+      return { success: true, data: { code: null } };
+    }
+
+    const readCode = async () => {
+      const { data, error } = await supabaseAdmin
+        .from('order_pickup_codes')
+        .select('code_enc, closed_at')
+        .eq('order_id', orderId)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return data;
     };
+
+    let codeRow = await readCode();
+
+    // Pre-deploy orders may not have a row; mint lazily so the owner can show it.
+    if (!codeRow) {
+      const minted = await mintPickupCode(orderId, order.restaurant_id ?? null);
+      if (!minted.success) return { success: false, error: minted.error };
+      codeRow = await readCode();
+    }
+
+    if (!codeRow || codeRow.closed_at) {
+      return { success: true, data: { code: null } };
+    }
+
+    const code = decryptPickupOtp(codeRow.code_enc);
+    return { success: true, data: { code } };
   } catch (err) {
-    logger.error('[getOrderPickupOtp] failed:', err);
+    logger.error('[getOrderPickupCode] failed:', err);
     return { success: false, error: 'Failed to load pickup code' };
   }
 }
@@ -2014,25 +2202,70 @@ export async function getPendingReturnOrderIds(): Promise<{ success: boolean; da
  * Part C: owner confirms the rider handed the cancelled food back. Closes the
  * pending return so the rider can take new work again.
  */
-export async function confirmFoodReturn(orderId: string) {
+export async function confirmFoodReturn(
+  orderId: string,
+  opts: { withPenalty?: boolean; penaltyReason?: string; penaltyAmount?: number } = {},
+) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+  if (opts.withPenalty && (opts.penaltyReason ?? '').trim().length < 3) {
+    return { success: false, error: 'Penalty reason is required' };
+  }
   try {
     const { data, error } = await supabaseAdmin
       .from('order_returns')
-      .select('id, status')
+      .select('id, status, return_leg_earning, rider_id')
       .eq('order_id', orderId)
       .single();
     if (error || !data) return { success: false, error: 'No return found for this order' };
-    if (data.status !== 'pending') return { success: true };
+    if ((data as { status: string }).status !== 'pending') return { success: true };
+
+    const nowIso = new Date().toISOString();
+    const patch: Record<string, unknown> = {
+      status: 'returned',
+      confirmed_by: 'owner',
+      confirmed_at: nowIso,
+    };
+
+    if (opts.withPenalty) {
+      const { data: orderRow } = await supabaseAdmin
+        .from('orders')
+        .select('cancellation_refund_amount')
+        .eq('id', orderId)
+        .single();
+      const capRaw = (orderRow as { cancellation_refund_amount?: unknown } | null)?.cancellation_refund_amount;
+      const capNum = Number(capRaw);
+      const cap = Number.isFinite(capNum) ? Math.max(0, capNum) : 0;
+      const requested = opts.penaltyAmount ?? cap;
+      const penalty = Math.max(0, Math.min(Number.isFinite(requested) ? requested : cap, cap));
+      patch.penalty_amount = penalty;
+      patch.penalty_reason = (opts.penaltyReason ?? '').trim();
+      const riderId = (data as { rider_id: string | null }).rider_id;
+      if (riderId) {
+        const current = await getRiderPenaltyCount(riderId);
+        const next = current + 1;
+        await supabaseAdmin.from('riders').update({ penalty_count: next }).eq('id', riderId);
+        await enforcePenaltySuspension(riderId);
+      }
+    }
 
     const { error: updateError } = await supabaseAdmin
       .from('order_returns')
-      .update({ status: 'returned', confirmed_by: 'owner', confirmed_at: new Date().toISOString() })
+      .update(patch)
       .eq('order_id', orderId)
       .eq('status', 'pending');
     if (updateError) return { success: false, error: updateError.message };
+
+    const refundRes = await executeRefund(orderId);
+    if (!refundRes.success) {
+      const msg = String(refundRes.error ?? '');
+      if (!/no payment to refund|no razorpay payment/i.test(msg)) {
+        logger.warn('[confirmFoodReturn] deferred refund failed:', refundRes.error);
+        revalidatePath('/admin/orders');
+        return { success: true, warning: `Return recorded, but the refund failed: ${msg}. The recovery sweep will retry.` };
+      }
+    }
 
     revalidatePath('/admin/orders');
     return { success: true };
@@ -2046,36 +2279,116 @@ export async function confirmFoodReturn(orderId: string) {
  * Part C: owner force-closes a return the rider never completed, but only once
  * RETURN_FORCE_CLOSE_MINUTES have elapsed since the return was created.
  */
-export async function forceCloseReturn(orderId: string) {
+export async function forceCloseReturn(
+  orderId: string,
+  opts: { reason?: string; evidenceUrl?: string; deductFoodCost?: boolean } = {},
+) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+  if ((opts.reason ?? '').trim().length < 3) {
+    return { success: false, error: 'Reason is required to force-close' };
+  }
   try {
     const { data, error } = await supabaseAdmin
       .from('order_returns')
-      .select('id, status, created_at')
+      .select('id, status, created_at, return_leg_earning, rider_id')
       .eq('order_id', orderId)
       .single();
     if (error || !data) return { success: false, error: 'No return found for this order' };
-    if (data.status !== 'pending') return { success: true };
+    if ((data as { status: string }).status !== 'pending') return { success: true };
 
-    const ageMin = (Date.now() - new Date(data.created_at).getTime()) / 60_000;
+    const ageMin = (Date.now() - new Date((data as { created_at: string }).created_at).getTime()) / 60_000;
     if (!Number.isFinite(ageMin) || ageMin < RETURN_FORCE_CLOSE_MINUTES) {
       return { success: false, error: `You can force-close after ${RETURN_FORCE_CLOSE_MINUTES} minutes` };
     }
 
+    let penalty = 0;
+    if (opts.deductFoodCost) {
+      const { data: orderRow } = await supabaseAdmin
+        .from('orders')
+        .select('cancellation_refund_amount')
+        .eq('id', orderId)
+        .single();
+      const raw = (orderRow as { cancellation_refund_amount?: unknown } | null)?.cancellation_refund_amount;
+      const n = Number(raw);
+      penalty = Number.isFinite(n) ? Math.max(0, n) : 0;
+    }
+
+    const reason = (opts.reason ?? '').trim();
     const nowIso = new Date().toISOString();
     const { error: updateError } = await supabaseAdmin
       .from('order_returns')
-      .update({ status: 'force_closed', confirmed_by: 'owner_force', confirmed_at: nowIso, force_closed_at: nowIso })
+      .update({
+        status: 'force_closed',
+        confirmed_by: 'owner_force',
+        confirmed_at: nowIso,
+        force_closed_at: nowIso,
+        force_close_reason: reason,
+        evidence_url: opts.evidenceUrl?.trim() || null,
+        penalty_amount: penalty,
+        penalty_reason: penalty > 0 ? `Force-closed without handback: ${reason}` : null,
+      })
       .eq('order_id', orderId)
       .eq('status', 'pending');
     if (updateError) return { success: false, error: updateError.message };
 
+    const riderId = (data as { rider_id: string | null }).rider_id;
+    if (riderId) {
+      const current = await getRiderPenaltyCount(riderId);
+      const next = current + 1;
+      await supabaseAdmin.from('riders').update({ penalty_count: next }).eq('id', riderId);
+      await enforcePenaltySuspension(riderId);
+    }
+
+    // The deferred stage-3 refund was released only by confirmFoodReturn.
+    // Force-closing is a terminal resolution too: release it now, and let the
+    // recovery sweep retry if the provider call fails.
+    let warning: string | undefined;
+    try {
+      const refundRes = await executeRefund(orderId);
+      if (
+        !refundRes.success &&
+        refundRes.error &&
+        !/no payment to refund|no razorpay payment/i.test(refundRes.error)
+      ) {
+        warning = `Return force-closed, but the refund could not be started: ${refundRes.error}. It will be retried automatically.`;
+      }
+    } catch (err) {
+      logger.error('[forceCloseReturn] Refund release failed:', err);
+      warning = 'Return force-closed, but the refund could not be started. It will be retried automatically.';
+    }
+
     revalidatePath('/admin/orders');
-    return { success: true };
+    return { success: true, warning };
   } catch (err) {
     logger.error('[forceCloseReturn] failed:', err);
     return { success: false, error: 'Failed to force-close return' };
+  }
+}
+
+const RETURN_PENALTY_SUSPEND_THRESHOLD = envInt('RETURN_PENALTY_SUSPEND_THRESHOLD', 3);
+
+async function getRiderPenaltyCount(riderId: string): Promise<number> {
+  try {
+    const { data } = await supabaseAdmin.from('riders').select('penalty_count').eq('id', riderId).single();
+    return Number((data as { penalty_count?: unknown } | null)?.penalty_count ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+async function enforcePenaltySuspension(riderId: string): Promise<void> {
+  try {
+    const count = await getRiderPenaltyCount(riderId);
+    if (count >= RETURN_PENALTY_SUSPEND_THRESHOLD) {
+      const { error } = await supabaseAdmin
+        .from('riders')
+        .update({ is_active: false, is_online: false })
+        .eq('id', riderId);
+      if (error) logger.error('[enforcePenaltySuspension] failed:', error);
+    }
+  } catch (err) {
+    logger.warn('[enforcePenaltySuspension] failed:', err);
   }
 }

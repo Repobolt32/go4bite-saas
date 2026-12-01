@@ -2,7 +2,7 @@ import { revalidatePath } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
 import { isValidUUID } from '@/lib/validation';
-import { resolveRefundAmountPaise } from '@/lib/refundAmount';
+import { resolveStageRefundAmountPaise } from '@/lib/refundAmount';
 import type { Database } from '@/types/database.types';
 
 type RazorpayClient = Awaited<ReturnType<typeof import('@/lib/razorpay')['getRazorpayClient']>>;
@@ -37,7 +37,7 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
   }
 
   const orderSelectCols =
-    'id, payment_status, razorpay_payment_id, restaurant_id, cancellation_refund_amount, refunded_amount' as string;
+    'id, payment_status, razorpay_payment_id, restaurant_id, cancellation_refund_amount, cancellation_stage, refunded_amount' as string;
   const { data: orderRaw, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select(orderSelectCols)
@@ -69,10 +69,13 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
 
   let paymentAmountPaise = 0;
   let alreadyRefundedPaise = 0;
+  let providerFeePaise = 0;
   try {
     const payment = await razorpay.payments.fetch(order.razorpay_payment_id);
     paymentAmountPaise = Number(payment.amount);
     alreadyRefundedPaise = Number(payment.amount_refunded ?? 0);
+    const rawFee = Number((payment as { fee?: number | string | null }).fee ?? 0);
+    providerFeePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
     if (!Number.isFinite(paymentAmountPaise) || paymentAmountPaise <= 0) {
       return { success: false, error: 'Invalid captured amount from Razorpay' };
     }
@@ -86,10 +89,12 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
       ? amountOverride
       : null;
 
-  const refundAmount = resolveRefundAmountPaise({
+  const refundAmount = resolveStageRefundAmountPaise({
     storedRefundRupees: overrideRupees ?? order.cancellation_refund_amount,
     paymentAmountPaise,
     alreadyRefundedPaise,
+    providerFeePaise,
+    cancellationStage: order.cancellation_stage,
   });
 
   if (refundAmount <= 0) {
@@ -141,6 +146,20 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
       speed: 'normal',
       receipt: `refund_${order.id.slice(0, 20)}`,
     });
+
+    // BUG-A: Razorpay refunds start 'pending' and can later fail. A resolved
+    // refund() call proves the request was accepted, not that money moved, so
+    // only a 'processed' receipt may close the order. Anything else keeps the
+    // claimed refund_processing row open; the refund.processed webhook or the
+    // recovery sweep (re-reading amount_refunded) performs the close-out.
+    if (refund.status !== 'processed') {
+      logger.log(
+        `[executeRefund] Refund ${refund.id} for order ${orderId} submitted (provider status '${refund.status}') — left in refund_processing until the provider confirms.`,
+      );
+      revalidatePath('/admin/orders');
+      revalidatePath('/admin/reports');
+      return { success: true, data: refund };
+    }
 
     const { error: dbUpdateError } = await supabaseAdmin
       .from('orders')

@@ -139,6 +139,13 @@ test.describe('Razorpay checkout CSP fix', () => {
     await expect(payButton).toBeEnabled({ timeout: 20000 });
     await payButton.click();
 
+    // Seed cart price can drift from the server's DB price — consent to the
+    // price-change modal if checkout raises it, or the iframe never opens
+    // (same pattern as cod-happy-path).
+    const priceConfirm = page.locator('[data-testid="price-confirm"]');
+    await priceConfirm.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+    if (await priceConfirm.isVisible().catch(() => false)) await priceConfirm.click();
+
     // The fix's end goal: Razorpay modal iframe actually renders
     const modal = page.locator('iframe[src*="razorpay"]');
     await expect(modal).toBeVisible({ timeout: 60000 });

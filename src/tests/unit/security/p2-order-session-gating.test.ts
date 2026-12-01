@@ -50,10 +50,10 @@ const PII = {
   route_polyline: 'secret-route',
 };
 
-function chainFor(table: string) {
+function chainFor(table: string, orderOverride?: Record<string, unknown>) {
   const result =
     table === 'orders'
-      ? { data: PII, error: null }
+      ? { data: orderOverride ?? PII, error: null }
       : { data: { current_location: { lat: 24.8, lng: 85.0 }, location_updated_at: null }, error: null };
   const chain: Record<string, unknown> = {};
   chain.select = vi.fn(() => chain);
@@ -118,6 +118,14 @@ describe('P2 order lookup requires the signed customer session', () => {
 
     await expect(getOrderById(ORDER)).resolves.toEqual({ success: false, reason: 'not_found' });
     await expect(getOrderTrackingData(ORDER)).resolves.toEqual({ success: false, reason: 'not_found' });
+    await expect(getRiderLocationForOrder(ORDER)).resolves.toBeNull();
+  });
+
+  it.each(['delivered', 'cancelled'])('hides rider location for %s orders', async (status) => {
+    db.cookieStore.customer_session = await signCustomerSession('', [ORDER]);
+    db.from.mockImplementation((table: string) => chainFor(table, { ...PII, order_status: status }));
+
+    await expect(getOrderTrackingData(ORDER)).resolves.toMatchObject({ success: true, riderLocation: null });
     await expect(getRiderLocationForOrder(ORDER)).resolves.toBeNull();
   });
 });

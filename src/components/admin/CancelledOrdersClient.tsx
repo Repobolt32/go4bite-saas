@@ -354,7 +354,13 @@ export default function CancelledOrdersClient({ initialOrders, returnMap = {} }:
                       <p className="text-[11px] font-semibold text-amber-700">
                         {returnMap[order.id]?.handed_back_at ? 'Handed back — pending inspection' : 'Awaiting rider handback'}
                       </p>
-                      <ReturnControl orderId={order.id} canForceClose onDone={() => window.location.reload()} />
+                      <ReturnControl
+                        orderId={order.id}
+                        canForceClose
+                        maxPenalty={Number(order.cancellation_refund_amount ?? 0)}
+                        handedBackAt={returnMap[order.id]?.handed_back_at ?? null}
+                        onDone={() => window.location.reload()}
+                      />
                     </div>
                   )}
 

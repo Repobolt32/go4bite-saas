@@ -41,7 +41,7 @@ export default function HomeFeed({ items, loading, getQuantity, onAdd, onRemove,
               </button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {featured.map((item) => (
+              {featured.map((item, index) => (
                 <MenuItemCard
                   key={item.id}
                   item={item}
@@ -49,6 +49,7 @@ export default function HomeFeed({ items, loading, getQuantity, onAdd, onRemove,
                   onAdd={() => onAdd(item)}
                   onRemove={() => onRemove(item.id)}
                   rating={ratings?.[item.id]}
+                  priority={index < 3}
                 />
               ))}
             </div>

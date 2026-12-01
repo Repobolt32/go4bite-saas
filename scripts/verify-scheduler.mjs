@@ -9,7 +9,12 @@ const vercel = JSON.parse(readFileSync(join(root, 'vercel.json'), 'utf8'));
 const crons = Array.isArray(vercel.crons) ? vercel.crons : [];
 const scheduled = new Set(crons.map((c) => c.path));
 
-for (const path of ['/api/cron/recover-refunds', '/api/cron/reconcile-payments']) {
+for (const path of [
+  '/api/cron/recover-refunds',
+  '/api/cron/reconcile-payments',
+  '/api/cron/returns-sla',
+  '/api/cron/reconcile-webhook-events',
+]) {
   if (!scheduled.has(path)) {
     failures.push(`vercel.json is missing a cron entry for ${path}`);
     continue;
@@ -33,9 +38,9 @@ if (!/authorization/i.test(authSource) || !/Bearer/.test(authSource)) {
   failures.push('cronAuth does not accept the Vercel Authorization: Bearer header');
 }
 
-const docs = readFileSync(join(root, 'docs/archive/DEPLOY-CHECKLIST.md'), 'utf8');
+const docs = readFileSync(join(root, 'docs/DEPLOYMENT.md'), 'utf8');
 if (!docs.includes('cron_heartbeats')) {
-  failures.push('DEPLOY-CHECKLIST does not document checking cron_heartbeats');
+  failures.push('docs/DEPLOYMENT.md does not document checking cron_heartbeats');
 }
 
 if (failures.length > 0) {

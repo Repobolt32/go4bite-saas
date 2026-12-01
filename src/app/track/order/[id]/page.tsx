@@ -64,6 +64,7 @@ export default function SingleOrderPage() {
       const result = await getOrderTrackingData(params.id as string);
       if (result.success) {
         setOrder(result.order);
+        orderStatusRef.current = result.order.order_status;
         setServerNow(result.serverNow);
         setRiderLocation(result.riderLocation);
         setEtaMinutes(result.order.eta_minutes ?? null);
@@ -87,10 +88,24 @@ export default function SingleOrderPage() {
     let attempts = 0;
     const maxAttempts = 5;
     let pollForLoad: ReturnType<typeof setInterval> | null = null;
+    let pollInterval: ReturnType<typeof setInterval> | null = null;
+    let stopped = false;
+    const isTerminalStatus = (status?: string | null) =>
+      status === 'delivered' || status === 'cancelled';
+    const stopPolling = () => {
+      stopped = true;
+      if (pollInterval) {
+        clearInterval(pollInterval);
+        pollInterval = null;
+      }
+    };
 
     const init = async () => {
       const success = await fetchOrder();
-      if (success === 'ok') return;
+      if (success === 'ok') {
+        if (isTerminalStatus(orderStatusRef.current)) stopPolling();
+        return;
+      }
 
       // Poll until order appears (handles newly placed orders)
       pollForLoad = setInterval(async () => {
@@ -98,6 +113,7 @@ export default function SingleOrderPage() {
         if (found === 'ok') {
           if (pollForLoad) clearInterval(pollForLoad);
           setLoading(false);
+          if (isTerminalStatus(orderStatusRef.current)) stopPolling();
           return;
         }
         // BUG-064: rate_limited is transient — keep retrying instead of
@@ -115,26 +131,32 @@ export default function SingleOrderPage() {
     init();
 
     // IB5: Single unified poll chain fetching order + serverNow + rider location together.
-    const pollInterval = setInterval(async () => {
-      const result = await getOrderTrackingData(params.id as string);
-      if (result.success) {
-        setServerNow(result.serverNow);
-        setRiderLocation(result.riderLocation);
-        setEtaMinutes(result.order.eta_minutes ?? null);
-        setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
-        if (
-          result.order.order_status !== orderStatusRef.current ||
-          result.order.payment_status !== paymentStatusRef.current
-        ) {
-          setOrder(result.order);
+    if (!stopped) {
+      pollInterval = setInterval(async () => {
+        const result = await getOrderTrackingData(params.id as string);
+        if (result.success) {
+          setServerNow(result.serverNow);
+          setRiderLocation(result.riderLocation);
+          setEtaMinutes(result.order.eta_minutes ?? null);
+          setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
+          if (
+            result.order.order_status !== orderStatusRef.current ||
+            result.order.payment_status !== paymentStatusRef.current
+          ) {
+            setOrder(result.order);
+            orderStatusRef.current = result.order.order_status;
+          }
+          setLoading(false);
+          if (isTerminalStatus(result.order.order_status)) {
+            stopPolling();
+          }
         }
-        setLoading(false);
-      }
-    }, 10000);
+      }, 10000);
+    }
 
     return () => {
       if (pollForLoad) clearInterval(pollForLoad);
-      clearInterval(pollInterval);
+      stopPolling();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.id]); // Intentionally stable — no order.order_status dependency

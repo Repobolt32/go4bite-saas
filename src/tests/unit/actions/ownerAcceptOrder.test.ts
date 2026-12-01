@@ -136,7 +136,7 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
     expect(result.success).toBe(true);
     expect(getGoogleMapsRouteData).not.toHaveBeenCalled();
     expect(updatePayload!.distance_km).toBeCloseTo(est.distanceKm, 6);
-    expect(updatePayload!.duration_seconds).toBeCloseTo(est.durationSeconds, 6);
+    expect(updatePayload!.duration_seconds).toBe(Math.round(est.durationSeconds));
     expect(updatePayload!.eta_minutes).not.toBeNull();
   });
 });

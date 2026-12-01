@@ -20,6 +20,7 @@ import { mintAdminToken } from './authTokens';
 // 1.6 held the toggle (T-027 remnant 3). Keep the sweep sequential.
 test.describe.configure({ mode: 'serial' });
 
+
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseKey);

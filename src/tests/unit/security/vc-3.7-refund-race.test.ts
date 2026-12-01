@@ -139,6 +139,9 @@ describe('VC-3.7: concurrent refund attempts', () => {
     expect(mocks.refund).toHaveBeenCalledWith(PAYMENT, expect.objectContaining({ amount: 24000 }));
     expect(mocks.provider.refundCalls).toBe(1);
     expect(mocks.provider.amountRefunded).toBe(24000);
-    expect(mocks.state.paymentStatus).toBe('refunded');
+    // BUG-A: the winner left the claimed row in refund_processing — the status-less
+    // receipt is NOT provider confirmation. The webhook/sweep performs close-out.
+    // (One claim, one loser: refundProcessing row + one "already in progress" result.)
+    expect(mocks.state.paymentStatus).toBe('refund_processing');
   });
 });

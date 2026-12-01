@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveRefundAmountPaise } from '@/lib/refundAmount';
+import { resolveRefundAmountPaise, resolveStageRefundAmountPaise } from '@/lib/refundAmount';
 
 describe('resolveRefundAmountPaise', () => {
   // F1: null/undefined = "not recorded" → legacy full-residual path
@@ -88,5 +88,60 @@ describe('resolveRefundAmountPaise', () => {
 
   it('rounds sub-paise stored amounts to the paise boundary', () => {
     expect(resolveRefundAmountPaise({ storedRefundRupees: 0.01, paymentAmountPaise: 100 })).toBe(1);
+  });
+});
+
+describe('resolveStageRefundAmountPaise (stage-3 gateway-fee netting)', () => {
+  it('nets the provider fee from a stored stage-3 refund', () => {
+    expect(resolveStageRefundAmountPaise({
+      storedRefundRupees: 635,
+      paymentAmountPaise: 63500,
+      providerFeePaise: 1498,
+      cancellationStage: 3,
+    })).toBe(62002);
+  });
+
+  it('does not net at stages 0-2', () => {
+    for (const cancellationStage of [0, 1, 2]) {
+      expect(resolveStageRefundAmountPaise({
+        storedRefundRupees: 635,
+        paymentAmountPaise: 63500,
+        providerFeePaise: 1498,
+        cancellationStage,
+      })).toBe(63500);
+    }
+  });
+
+  it('keeps the legacy full-residual path for null stored amounts (stages 0-2)', () => {
+    expect(resolveStageRefundAmountPaise({
+      storedRefundRupees: null,
+      paymentAmountPaise: 63500,
+      cancellationStage: 2,
+    })).toBe(63500);
+  });
+
+  it('clamps to zero when the fee exceeds the residual', () => {
+    expect(resolveStageRefundAmountPaise({
+      storedRefundRupees: 20,
+      paymentAmountPaise: 2000,
+      providerFeePaise: 10000,
+      cancellationStage: 3,
+    })).toBe(0);
+  });
+
+  it('accounts for prior partial refunds and ignores invalid providerFeePaise', () => {
+    expect(resolveStageRefundAmountPaise({
+      storedRefundRupees: 635,
+      paymentAmountPaise: 63500,
+      alreadyRefundedPaise: 62002,
+      providerFeePaise: 1498,
+      cancellationStage: 3,
+    })).toBe(0);
+    expect(resolveStageRefundAmountPaise({
+      storedRefundRupees: 635,
+      paymentAmountPaise: 63500,
+      providerFeePaise: Number.NaN,
+      cancellationStage: 3,
+    })).toBe(63500);
   });
 });

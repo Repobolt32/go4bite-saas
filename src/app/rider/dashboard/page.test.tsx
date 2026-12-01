@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const terminalViewProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+const earningsViewProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 
 const mockPush = vi.fn();
 const mockRouter = { push: mockPush };
@@ -70,6 +71,14 @@ vi.mock('@/lib/supabase', () => ({
   },
 }));
 
+const splashMocks = vi.hoisted(() => ({
+  hideRiderSplash: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('@/lib/capacitorSplash', () => ({
+  hideRiderSplash: splashMocks.hideRiderSplash,
+}));
+
 vi.mock('@/app/actions/riderActions', () => ({
   getRiderDashboardData: mocks.getRiderDashboardData,
   getRiderStats: mocks.getRiderStats,
@@ -93,11 +102,19 @@ vi.mock('@/components/rider/TerminalView', () => ({
 }));
 
 vi.mock('@/components/rider/EarningsView', () => ({
-  default: () => <div data-testid="earnings-view">EarningsView Mock</div>,
+  default: (props: Record<string, unknown>) => {
+    earningsViewProps.current = props;
+    return <div data-testid="earnings-view">EarningsView Mock</div>;
+  },
 }));
 
+const historyViewProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+
 vi.mock('@/components/rider/HistoryView', () => ({
-  default: () => <div data-testid="history-view">HistoryView Mock</div>,
+  default: (props: Record<string, unknown>) => {
+    historyViewProps.current = props;
+    return <div data-testid="history-view">HistoryView Mock</div>;
+  },
 }));
 
 const riderSession = {
@@ -105,6 +122,21 @@ const riderSession = {
   name: 'Test Rider',
   phone: '9876543210',
   token: 'test-jwt-token',
+};
+
+const defaultStats = {
+  totalDeliveries: 50,
+  totalEarnings: 30000,
+  todayDeliveries: 5,
+  todayEarnings: 500,
+  todayDistanceKm: 12.5,
+  todayNightlyBonus: 0,
+  todayDeliveryFees: 400,
+  todayPickupPay: 100,
+  nextBonusMilestone: 6,
+  deliveriesUntilBonus: 1,
+  bonusProgress: 5 / 6,
+  bonusLabel: '₹100 bonus in 1 more deliveries',
 };
 
 describe('RiderDashboardPage', () => {
@@ -118,23 +150,14 @@ describe('RiderDashboardPage', () => {
     // getRiderSession() — never from localStorage.
     mocks.getRiderSession.mockResolvedValue({
       success: true,
-      rider: { id: riderSession.id, name: riderSession.name, phone: riderSession.phone },
+      rider: {
+        id: riderSession.id,
+        name: riderSession.name,
+        phone: riderSession.phone,
+        is_online: false,
+      },
       token: riderSession.token,
     });
-    const defaultStats = {
-      totalDeliveries: 50,
-      totalEarnings: 30000,
-      todayDeliveries: 5,
-      todayEarnings: 500,
-      todayDistanceKm: 12.5,
-      todayNightlyBonus: 0,
-      todayDeliveryFees: 400,
-      todayPickupPay: 100,
-      nextBonusMilestone: 6,
-      deliveriesUntilBonus: 1,
-      bonusProgress: 5 / 6,
-      bonusLabel: '₹100 bonus in 1 more deliveries',
-    };
     mocks.getRiderStats.mockResolvedValue(defaultStats);
     mocks.getRiderDashboardData.mockResolvedValue({
       success: true,
@@ -195,6 +218,24 @@ describe('RiderDashboardPage', () => {
     fireEvent.click(screen.getByText('Terminal'));
     expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
     expect(screen.queryByTestId('earnings-view')).not.toBeInTheDocument();
+  });
+
+  it('forwards the rider session token and id to EarningsView', async () => {
+    // Keep the mount-time token refresh from replacing the session token so the
+    // forwarded value is deterministic.
+    mocks.refreshRiderSessionToken.mockResolvedValue({ success: false });
+
+    render(<RiderDashboardPage />);
+
+    await screen.findByTestId('terminal-view');
+    // A cached placeholder can render with an empty token; wait until the
+    // authenticated session has hydrated and triggered the first data fetch.
+    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+    fireEvent.click(screen.getByText('Earnings'));
+
+    expect(screen.getByTestId('earnings-view')).toBeInTheDocument();
+    expect(earningsViewProps.current?.sessionToken).toBe('test-jwt-token');
+    expect(earningsViewProps.current?.riderId).toBe(riderSession.id);
   });
 
   // ─── Header ──────────────────────────────────────────────────────
@@ -273,8 +314,19 @@ describe('RiderDashboardPage', () => {
   // Policy: localStorage restores the hook's UI state at mount; DB writes
   // happen only on explicit toggle, app-resume reconcile, or logout. The
   // rollback-on-DB-failure path is covered by useRiderOnlineSync.test.tsx.
-  it('restores online=true from localStorage at mount without a DB write (F13)', async () => {
-    localStorage.setItem('rider_isOnline', 'true');
+  it('hydrates online state from the DB session even when localStorage says false', async () => {
+    localStorage.setItem('rider_isOnline', 'false');
+    mocks.getRiderSession.mockResolvedValue({
+      success: true,
+      rider: {
+        id: riderSession.id,
+        name: riderSession.name,
+        phone: riderSession.phone,
+        is_online: true,
+      },
+      token: riderSession.token,
+    });
+
     render(<RiderDashboardPage />);
 
     await screen.findByTestId('terminal-view');
@@ -282,24 +334,50 @@ describe('RiderDashboardPage', () => {
     expect(mocks.setRiderOnline).not.toHaveBeenCalled();
   });
 
-  it('mount with nothing saved stays offline without a DB write; resume sync writes false (kills stale-true) (F13)', async () => {
+  it('does not restore online from localStorage when the DB says offline', async () => {
+    localStorage.setItem('rider_isOnline', 'true');
     render(<RiderDashboardPage />);
 
     await screen.findByTestId('terminal-view');
+    expect(screen.queryByText(/Online & Ready/)).toBeNull();
     expect(mocks.setRiderOnline).not.toHaveBeenCalled();
+  });
+
+  it('resume re-reads the DB session instead of re-pushing localStorage', async () => {
+    localStorage.setItem('rider_isOnline', 'true');
+    mocks.getRiderSession
+      .mockResolvedValueOnce({
+        success: true,
+        rider: {
+          id: riderSession.id,
+          name: riderSession.name,
+          phone: riderSession.phone,
+          is_online: false,
+        },
+        token: riderSession.token,
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        rider: {
+          id: riderSession.id,
+          name: riderSession.name,
+          phone: riderSession.phone,
+          is_online: true,
+        },
+        token: riderSession.token,
+      });
+
+    render(<RiderDashboardPage />);
+
+    await screen.findByTestId('terminal-view');
+    expect(screen.queryByText(/Online & Ready/)).toBeNull();
 
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-    // The resume listener attaches in an effect that depends on the hydrated
-    // rider+token, which can commit a tick after `terminal-view` first appears.
-    // Retry the dispatch until it is observed rather than sleeping.
     await waitFor(() => {
       document.dispatchEvent(new Event('visibilitychange'));
-      expect(mocks.setRiderOnline).toHaveBeenCalledWith(
-        expect.any(String),
-        riderSession.id,
-        false,
-      );
+      expect(screen.getByText(/Online & Ready/)).toBeInTheDocument();
     });
+    expect(mocks.setRiderOnline).not.toHaveBeenCalled();
     visibility.mockRestore();
   });
 
@@ -379,6 +457,7 @@ describe('RiderDashboardPage', () => {
     // the clock jumps by 24h.
     const pending = () => new Promise<never>(() => {});
     mocks.getRiderDashboardData.mockReturnValue(pending());
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
 
     vi.useFakeTimers();
     try {
@@ -394,6 +473,7 @@ describe('RiderDashboardPage', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000); });
       expect(mocks.refreshRiderSessionToken.mock.calls.length).toBe(afterMount + 1);
     } finally {
+      visibility.mockRestore();
       vi.useRealTimers();
     }
   });
@@ -425,11 +505,13 @@ describe('RiderDashboardPage', () => {
   });
 
   it('History tab click fetches history only (no full refresh)', async () => {
+    mocks.refreshRiderSessionToken.mockResolvedValue({ success: false });
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
     const callsBefore = mocks.getRiderDashboardData.mock.calls.length;
     await act(async () => { fireEvent.click(screen.getByText('History')); });
-    expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1));
     expect(mocks.getRiderDashboardData.mock.calls.length).toBe(callsBefore);
     expect(screen.getByTestId('history-view')).toBeInTheDocument();
   });
@@ -437,10 +519,11 @@ describe('RiderDashboardPage', () => {
   it('History refetch is guarded within 30s (second click is free)', async () => {
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
     await act(async () => { fireEvent.click(screen.getByText('History')); });
     await act(async () => { fireEvent.click(screen.getByText('Terminal')); });
     await act(async () => { fireEvent.click(screen.getByText('History')); });
-    expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(1));
   });
 
   it('RD-3: History refetches after 30s TTL expiry and manual Refresh forces fresh fetch', async () => {
@@ -577,5 +660,214 @@ describe('RiderDashboardPage', () => {
     render(<RiderDashboardPage />);
     expect(await screen.findByText(/Hi, Cached Rider/)).toBeInTheDocument();
     expect(terminalViewProps.current?.activeOrders).toEqual([]);
+  });
+
+  // ─── Penalty Banner ──────────────────────────────────────────────
+  it('shows the penalty banner when the dashboard reports a current-week penalty', async () => {
+    mocks.getRiderDashboardData.mockResolvedValue({
+      success: true,
+      stats: defaultStats,
+      activeOrders: [],
+      authExpired: false,
+      penaltyNotice: { count: 1, total: 410 },
+    });
+
+    render(<RiderDashboardPage />);
+
+    const banner = await screen.findByTestId('penalty-banner');
+    expect(banner).toHaveTextContent('Penalty this week: ₹410');
+    expect(banner).toHaveTextContent(/see the Earnings tab/i);
+  });
+
+  it('dismisses the penalty banner', async () => {
+    mocks.getRiderDashboardData.mockResolvedValue({
+      success: true,
+      stats: defaultStats,
+      activeOrders: [],
+      authExpired: false,
+      penaltyNotice: { count: 1, total: 410 },
+    });
+
+    render(<RiderDashboardPage />);
+
+    await screen.findByTestId('penalty-banner');
+    fireEvent.click(screen.getByLabelText('Dismiss penalty notice'));
+    expect(screen.queryByTestId('penalty-banner')).not.toBeInTheDocument();
+  });
+
+  it('does not show the penalty banner when there is no penalty', async () => {
+    render(<RiderDashboardPage />);
+
+    await screen.findByTestId('terminal-view');
+    await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+    expect(screen.queryByTestId('penalty-banner')).not.toBeInTheDocument();
+  });
+
+  it('keeps the penalty banner dismissed across the 10s poll', async () => {
+    mocks.getRiderDashboardData.mockResolvedValue({
+      success: true,
+      stats: defaultStats,
+      activeOrders: [],
+      authExpired: false,
+      penaltyNotice: { count: 1, total: 410 },
+    });
+
+    vi.useFakeTimers();
+    try {
+      render(<RiderDashboardPage />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByTestId('penalty-banner')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByLabelText('Dismiss penalty notice'));
+      expect(screen.queryByTestId('penalty-banner')).not.toBeInTheDocument();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.queryByTestId('penalty-banner')).not.toBeInTheDocument();
+      expect(mocks.getRiderDashboardData.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hides the native splash before the session round trip resolves', async () => {
+    mocks.getRiderSession.mockReturnValue(new Promise(() => {}));
+    render(<RiderDashboardPage />);
+
+    await waitFor(() => expect(splashMocks.hideRiderSplash).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps the last active orders when a response omits them (timed-out read)', async () => {
+    const order = {
+      id: 'o1', friendly_id: 'F1', order_status: 'out_for_delivery',
+      customer_name: 'A', delivery_address: 'X', distance_km: 2,
+      rider_earning: 41, lat: 1, lng: 2, manual_dispatch: false,
+      batch_id: null, batch_index: null, rider_accepted_at: null,
+    };
+    mocks.getRiderDashboardData
+      .mockResolvedValueOnce({
+        success: true, stats: defaultStats, activeOrders: [order],
+        pendingReturns: [], penaltyNotice: null, authExpired: false,
+      })
+      .mockResolvedValueOnce({ success: true, stats: defaultStats, authExpired: false });
+
+    vi.useFakeTimers();
+    try {
+      render(<RiderDashboardPage />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(terminalViewProps.current?.activeOrders).toEqual([order]);
+
+      await act(async () => { fireEvent.click(screen.getByTitle('Refresh')); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(mocks.getRiderDashboardData).toHaveBeenCalledTimes(2);
+      expect(terminalViewProps.current?.activeOrders).toEqual([order]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not overlap poll requests (a hung poll skips the next tick)', async () => {
+    mocks.getRiderDashboardData
+      .mockResolvedValueOnce({ success: true, stats: defaultStats, activeOrders: [], authExpired: false })
+      .mockReturnValueOnce(new Promise(() => {}));
+
+    vi.useFakeTimers();
+    try {
+      render(<RiderDashboardPage />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const afterMount = mocks.getRiderDashboardData.mock.calls.length;
+
+      // t=10s: first poll starts and hangs forever.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount + 1);
+
+      // t=20s: the interval tick fires BEFORE the hung poll's 10s client
+      // timeout (verified: vitest 4.1.11 fake timers order same-deadline
+      // timers by scheduling time, and the interval reschedules before the
+      // timeout is created inside the previous tick). The tick sees
+      // pollInFlightRef true and skips; the timeout then releases the guard.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount + 1);
+
+      // t=30s: guard released at t=20s, polling resumes.
+      mocks.getRiderDashboardData.mockResolvedValue({
+        success: true, stats: defaultStats, activeOrders: [], authExpired: false,
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips the 10s poll while the app is backgrounded', async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      render(<RiderDashboardPage />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const afterMount = mocks.getRiderDashboardData.mock.calls.length;
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(mocks.getRiderDashboardData.mock.calls.length).toBe(afterMount);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the previous history list visible while revalidating (no skeleton)', async () => {
+    const first = [{
+      id: 'o1', friendly_id: 'F1', customer_name: 'A', delivery_address: 'Addr',
+      distance_km: 2, rider_earning: 41, delivered_at: new Date().toISOString(),
+    }];
+    mocks.getRider24HHistory.mockResolvedValueOnce({ success: true, data: first });
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    let resolveSecond!: (value: unknown) => void;
+    try {
+      render(<RiderDashboardPage />);
+      await screen.findByTestId('terminal-view');
+      await waitFor(() => expect(mocks.getRiderDashboardData).toHaveBeenCalled());
+
+      await act(async () => { fireEvent.click(screen.getByText('History')); });
+      await waitFor(() => expect(historyViewProps.current?.orders).toEqual(first));
+      expect(historyViewProps.current?.loading).toBe(false);
+
+      // Expire the 30s TTL and leave the refetch hanging.
+      nowSpy.mockReturnValue(1_031_000);
+      mocks.getRider24HHistory.mockReturnValueOnce(
+        new Promise((resolve) => { resolveSecond = resolve; }),
+      );
+      await act(async () => { fireEvent.click(screen.getByText('Terminal')); });
+      await act(async () => { fireEvent.click(screen.getByText('History')); });
+      await waitFor(() => expect(mocks.getRider24HHistory).toHaveBeenCalledTimes(2));
+
+      expect(historyViewProps.current?.orders).toEqual(first);
+      expect(historyViewProps.current?.loading).toBe(false);
+
+      resolveSecond({ success: true, data: first });
+      await act(async () => { await Promise.resolve(); });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('forwards this week\'s earnings to TerminalView', async () => {
+    mocks.getRiderDashboardData.mockResolvedValue({
+      success: true,
+      stats: { ...defaultStats, weekEarnings: 2450, weekDeliveries: 18 },
+      activeOrders: [],
+      authExpired: false,
+    });
+
+    render(<RiderDashboardPage />);
+    await screen.findByTestId('terminal-view');
+    await waitFor(() =>
+      expect(terminalViewProps.current?.stats).toMatchObject({
+        weekEarnings: 2450,
+        weekDeliveries: 18,
+      }),
+    );
   });
 });

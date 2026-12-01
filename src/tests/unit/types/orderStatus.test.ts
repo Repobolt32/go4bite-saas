@@ -1,14 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import type { OrderStatus } from '@/types/payment';
 
-// Must exactly match supabase/migrations/20261018000000_lifecycle_pickup_otp.sql CHECK:
-// ('created','confirmed','preparing','ready','awaiting_pickup_otp','out_for_delivery','delivered','cancelled')
+// Must exactly match supabase/migrations/20261112000100_drop_awaiting_pickup_otp_status.sql CHECK:
+// ('created','confirmed','preparing','ready','out_for_delivery','delivered','cancelled')
 const ALL_DB_ORDER_STATUSES: readonly OrderStatus[] = [
   'created',
   'confirmed',
   'preparing',
   'ready',
-  'awaiting_pickup_otp',
   'out_for_delivery',
   'delivered',
   'cancelled',
@@ -21,15 +20,14 @@ const exhaustive: ExhaustiveMap = {
   confirmed: true,
   preparing: true,
   ready: true,
-  awaiting_pickup_otp: true,
   out_for_delivery: true,
   delivered: true,
   cancelled: true,
 };
 
 describe('OrderStatus type domain', () => {
-  it('covers every DB order status (8 values)', () => {
-    expect(ALL_DB_ORDER_STATUSES.length).toBe(8);
+  it('covers every DB order status (7 values)', () => {
+    expect(ALL_DB_ORDER_STATUSES.length).toBe(7);
     expect(new Set(ALL_DB_ORDER_STATUSES).size).toBe(ALL_DB_ORDER_STATUSES.length);
   });
 
@@ -41,7 +39,7 @@ describe('OrderStatus type domain', () => {
 
   it('runtime set exactly matches the migration CHECK and excludes legacy values', () => {
     const validSet = new Set<string>(ALL_DB_ORDER_STATUSES as readonly string[]);
-    for (const s of ['created', 'confirmed', 'preparing', 'ready', 'awaiting_pickup_otp', 'out_for_delivery', 'delivered', 'cancelled']) {
+    for (const s of ['created', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled']) {
       expect(validSet.has(s)).toBe(true);
     }
     // Legacy / stale values must not be in the valid set

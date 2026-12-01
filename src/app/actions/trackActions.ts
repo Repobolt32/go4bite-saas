@@ -1,7 +1,7 @@
 "use server";
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
+import { verifyCustomerSession } from '@/lib/auth';
 import type { OrderRecord, OrderSummary, OrderRow } from '@/types/orders';
 import { toOrderRecord, toOrderSummary } from '@/types/orders';
 import { isValidUUID, isValidPhone } from '@/lib/validation';
@@ -9,7 +9,9 @@ import { customerSessionAllowsOrder } from '@/lib/customerSession';
 import { logger } from '@/lib/logger';
 import { rateLimit } from '@/lib/rateLimit';
 import { CANCEL_FREE_WINDOW_SECONDS, computeCancellationRefund, resolveCancelStage, type CancelRefundPreview } from '@/lib/cancellation';
-import { cookies, headers } from 'next/headers';
+import { loadCancellationFee } from '@/lib/orderSettings';
+import { headers } from 'next/headers';
+import { getClientIp } from '@/lib/clientIp';
 
 // BUG-064 follow-up: rate limits are scoped per (client, order) so independent
 // viewers of one shared tracking link never starve each other. The legacy
@@ -20,9 +22,7 @@ const LEGACY_READ_LIMIT = 20;
 async function clientKey(): Promise<string> {
   try {
     const h = await headers();
-    const forwarded = h.get('x-forwarded-for') ?? '';
-    const ip = forwarded.split(',')[0]?.trim();
-    return ip || 'unknown';
+    return getClientIp(h);
   } catch {
     // No request scope (e.g. direct invocation in tests): fall back to a
     // shared per-order bucket rather than failing.
@@ -58,7 +58,6 @@ const CANCELLABLE_STATUSES = [
   'confirmed',
   'preparing',
   'ready',
-  'awaiting_pickup_otp',
   'out_for_delivery',
 ];
 
@@ -83,6 +82,8 @@ async function buildCancelPreview(
     },
     Number.isFinite(nowMs) ? nowMs : Date.now()
   );
+
+  const cancellationFee = stage >= 1 ? await loadCancellationFee(order.restaurant_id) : 0;
 
   const storedTaxAmount = Number(order.tax_amount ?? 0);
   const storedTaxRate = Number(order.tax_rate ?? 0);
@@ -122,6 +123,7 @@ async function buildCancelPreview(
     taxEnabled,
     gstRate,
     taxMode,
+    fee: cancellationFee,
   });
 
   return {
@@ -129,6 +131,7 @@ async function buildCancelPreview(
     refundAmount: refund.refundAmount,
     keptDeliveryFee: refund.keptDeliveryFee,
     foodGst: refund.foodGst,
+    cancellationFee: refund.cancellationFee,
     totalAmount: Number(order.total_amount ?? 0),
   };
 }
@@ -249,6 +252,12 @@ export async function getRecentOrdersForSession(): Promise<OrderSummary[]> {
   }
 }
 
+/**
+ * Disabled until a verified recovery factor (OTP) is implemented. A phone
+ * number alone is not proof of ownership, and sessions minted here authorize
+ * order reads, cancellation, and refunds. Do not reintroduce a query or session
+ * mint without proving possession of the phone first.
+ */
 export async function recoverOrdersByPhone(
   phone: string
 ): Promise<{ success: boolean; data?: OrderSummary[]; error?: string }> {
@@ -256,62 +265,10 @@ export async function recoverOrdersByPhone(
     return { success: false, error: 'Invalid phone' };
   }
 
-  const ip = await clientKey();
-  const ipLimit = rateLimit(`track_recover_ip_${ip}`, 5);
-  const phoneLimit = rateLimit(`track_recover_phone_${phone}`, 3);
-  if (!ipLimit.allowed || !phoneLimit.allowed) {
-    return { success: false, error: 'Too many attempts. Try again in a minute.' };
-  }
-
-  try {
-    const { data, error } = await supabaseAdmin
-      .from('orders')
-      .select('id, friendly_id, order_status, total_amount, created_at, items')
-      .eq('customer_phone', phone)
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    if (error) {
-      logger.error('Error fetching orders:', error);
-      return { success: false, error: 'Failed to load orders' };
-    }
-
-    if (!data || data.length === 0) {
-      return { success: true, data: [] };
-    }
-
-    const activeStatuses = ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'created'];
-    const orders = data.map(toOrderSummary).sort((a, b) => {
-      const isAActive = activeStatuses.includes(a.order_status || '');
-      const isBActive = activeStatuses.includes(b.order_status || '');
-      if (isAActive && !isBActive) return -1;
-      if (!isAActive && isBActive) return 1;
-      return 0;
-    });
-
-    const orderIds = [...new Set(orders.map((o) => o.id))];
-    try {
-      const token = await signCustomerSession('', orderIds, false);
-      const cookieStore = await cookies();
-      cookieStore.set('customer_session', token, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'lax',
-        maxAge: 60 * 60 * 24 * 7,
-        path: '/',
-      });
-    } catch (err) {
-      logger.error('[recoverOrdersByPhone] failed to mint session:', err);
-      return { success: false, error: 'Failed to load orders' };
-    }
-
-    logger.warn('[recoverOrdersByPhone] recovered orders', { count: orderIds.length });
-
-    return { success: true, data: orders };
-  } catch (err) {
-    logger.error('Error fetching orders:', err);
-    return { success: false, error: 'Failed to load orders' };
-  }
+  return {
+    success: false,
+    error: 'Order lookup by phone is unavailable. Use the device you ordered from.',
+  };
 }
 
 export type OrderLookupResult =
@@ -395,12 +352,14 @@ export async function getRiderLocationForOrder(
 
   const { data: order } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, customer_phone')
+    .select('rider_id, customer_phone, order_status')
     .eq('id', orderId)
     .single();
 
   if (!order?.rider_id) return null;
   if (!customerSessionAllowsOrder(auth.session, orderId, order.customer_phone)) return null;
+  const status = (order as { order_status?: string | null }).order_status;
+  if (status === 'delivered' || status === 'cancelled') return null;
 
   const { data: rider } = await supabaseAdmin
     .from('riders')
@@ -481,7 +440,11 @@ export async function getOrderTrackingData(
   const serverNow = await dbServerNow();
 
   let riderLocation: RiderLocationResult | null = null;
-  if (orderRecord.rider_id) {
+  if (
+    orderRecord.rider_id &&
+    orderRecord.order_status !== 'delivered' &&
+    orderRecord.order_status !== 'cancelled'
+  ) {
     const { data: rider } = await supabaseAdmin
       .from('riders')
       .select('current_location, location_updated_at')

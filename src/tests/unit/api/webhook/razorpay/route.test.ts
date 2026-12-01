@@ -61,7 +61,10 @@ describe('razorpay webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test';
-    mocks.mockRpc.mockResolvedValue({ data: true, error: null });
+    mocks.mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_webhook_event') return { data: 'claimed', error: null };
+      return { data: true, error: null };
+    });
   });
 
   const createRequest = (body: object, signature?: string) => {
@@ -344,7 +347,7 @@ describe('razorpay webhook', () => {
 
     const updateCall = mockUpdate.mock.calls[0][0];
     expect(updateCall.payment_status).toBe('failed');
-    expect(updateCall.order_status).toBe('created');
+    expect(updateCall.order_status).toBeUndefined();
   });
 
   it('P12: persists the payment id and acks when the order is already requires_refund', async () => {
@@ -928,7 +931,16 @@ describe('razorpay webhook', () => {
     expect(res.status).toBe(200);
   });
 
-  const refundLookup = (orderData: { id: string; payment_status: string } | null) => {
+  const refundLookup = (
+    orderData:
+      | {
+          id: string;
+          payment_status: string;
+          cancellation_refund_amount?: number;
+          restaurant_id?: string | null;
+        }
+      | null
+  ) => {
     const mockSingle = vi.fn().mockResolvedValue({
       data: orderData,
       error: orderData ? null : { message: 'Not found' },
@@ -937,10 +949,21 @@ describe('razorpay webhook', () => {
     return { mockSingle, mockEqSelect };
   };
 
-  it('HUNT-015b: refund.processed marks the order refunded', async () => {
+  it('BUG-B — refund.processed closes fully-refunded: provider amount_refunded covers the entitlement', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
-    const { mockEqSelect } = refundLookup({ id: 'order-1', payment_status: 'refund_processing' });
-    const mockIn = vi.fn().mockResolvedValue({ error: null });
+    const { mockEqSelect } = refundLookup({
+      id: 'order-1',
+      payment_status: 'refund_processing',
+      cancellation_refund_amount: 450,
+      restaurant_id: 'tenant-1',
+    });
+    mocks.mockPaymentsFetch.mockResolvedValueOnce({
+      id: 'pay_1',
+      status: 'captured',
+      amount: 45000,
+      amount_refunded: 45000,
+    });
+    const mockIn = vi.fn().mockResolvedValue({ error: null, count: 1 });
     const mockEq = vi.fn().mockReturnValue({ in: mockIn });
     const mockUpdate = vi.fn().mockReturnValue({ eq: mockEq });
     mocks.mockFrom
@@ -949,12 +972,95 @@ describe('razorpay webhook', () => {
 
     const res = await POST(
       createRequest(
-        { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_1', status: 'processed' } } } },
+        { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_1', status: 'processed', amount: 45000 } } } },
         'valid-sig'
       )
     );
     expect(res.status).toBe(200);
-    expect(mockUpdate).toHaveBeenCalledWith({ payment_status: 'refunded' });
+    expect(mocks.mockPaymentsFetch).toHaveBeenCalledWith('pay_1');
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { payment_status: 'refunded', refund_status: 'refunded', refunded_amount: 450 },
+      { count: 'exact' }
+    );
+  });
+
+  it('BUG-B — partial refund.processed on requires_refund: stays requires_refund, refunded_amount recorded', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    const { mockEqSelect } = refundLookup({
+      id: 'order-1',
+      payment_status: 'requires_refund',
+      cancellation_refund_amount: 100,
+      restaurant_id: 'tenant-1',
+    });
+    mocks.mockPaymentsFetch.mockResolvedValueOnce({
+      id: 'pay_1',
+      status: 'captured',
+      amount: 24000,
+      amount_refunded: 4000,
+    });
+    const mockIn = vi.fn().mockResolvedValue({ error: null, count: 1 });
+    const mockEq = vi.fn().mockReturnValue({ in: mockIn });
+    const mockUpdate = vi.fn().mockReturnValue({ eq: mockEq });
+    mocks.mockFrom
+      .mockReturnValueOnce({ select: vi.fn().mockReturnValue({ eq: mockEqSelect }) })
+      .mockReturnValueOnce({ update: mockUpdate });
+
+    const res = await POST(
+      createRequest(
+        { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_2', payment_id: 'pay_1', status: 'processed', amount: 4000 } } } },
+        'valid-sig'
+      )
+    );
+    expect(res.status).toBe(200);
+    expect(mockUpdate).toHaveBeenCalledWith(
+      { payment_status: 'requires_refund', refunded_amount: 40 },
+      { count: 'exact' }
+    );
+  });
+
+  it('BUG-B — refund.processed provider fetch failure returns 500 so Razorpay retries', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    refundLookup({ id: 'order-1', payment_status: 'refund_processing', cancellation_refund_amount: 100 });
+    mocks.mockPaymentsFetch.mockRejectedValueOnce(new Error('provider down'));
+    mocks.mockFrom.mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: { id: 'order-1', payment_status: 'refund_processing', cancellation_refund_amount: 100 }, error: null }) }),
+      }),
+    });
+
+    const res = await POST(
+      createRequest(
+        { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_3', payment_id: 'pay_1', status: 'processed', amount: 4000 } } } },
+        'valid-sig'
+      )
+    );
+    expect(res.status).toBe(500);
+    expect(mocks.mockFrom).toHaveBeenCalledTimes(1);
+  });
+
+  it('BUG-B — partial refund.processed on an active (paid) order leaves it untouched', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    refundLookup({ id: 'order-1', payment_status: 'paid', cancellation_refund_amount: 100, restaurant_id: 'tenant-1' });
+    mocks.mockPaymentsFetch.mockResolvedValueOnce({
+      id: 'pay_1',
+      status: 'captured',
+      amount: 24000,
+      amount_refunded: 4000,
+    });
+    mocks.mockFrom.mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: { id: 'order-1', payment_status: 'paid', cancellation_refund_amount: 100, restaurant_id: 'tenant-1' }, error: null }) }),
+      }),
+    });
+
+    const res = await POST(
+      createRequest(
+        { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_4', payment_id: 'pay_1', status: 'processed', amount: 4000 } } } },
+        'valid-sig'
+      )
+    );
+    expect(res.status).toBe(200);
+    expect(mocks.mockFrom).toHaveBeenCalledTimes(1);
   });
 
   it('HUNT-015b: refund.failed flags requires_refund (never paid)', async () => {
@@ -974,7 +1080,7 @@ describe('razorpay webhook', () => {
       )
     );
     expect(res.status).toBe(200);
-    expect(mockUpdate).toHaveBeenCalledWith({ payment_status: 'requires_refund' });
+    expect(mockUpdate).toHaveBeenCalledWith({ payment_status: 'requires_refund' }, { count: 'exact' });
   });
 
   it('HUNT-015b: refund.created marks refund_processing', async () => {
@@ -994,7 +1100,7 @@ describe('razorpay webhook', () => {
       )
     );
     expect(res.status).toBe(200);
-    expect(mockUpdate).toHaveBeenCalledWith({ payment_status: 'refund_processing' });
+    expect(mockUpdate).toHaveBeenCalledWith({ payment_status: 'refund_processing' }, { count: 'exact' });
   });
 
   it('HUNT-015b: untraceable provider refund is acked without crashing', async () => {
@@ -1009,5 +1115,124 @@ describe('razorpay webhook', () => {
       )
     );
     expect(res.status).toBe(200);
+  });
+
+  it('I-2: retry-after-500: handler failure records failed then reclaim reruns handler to processed', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    let claimCount = 0;
+    const finalizeCalls: Array<{ p_event_id: string; p_status: string; p_last_error?: string | null }> = [];
+
+    mocks.mockRpc.mockImplementation(async (name: string, args: unknown) => {
+      if (name === 'claim_webhook_event') {
+        claimCount += 1;
+        return { data: claimCount === 1 ? 'claimed' : 'reclaim', error: null };
+      }
+      if (name === 'finalize_webhook_event') {
+        finalizeCalls.push(args as { p_event_id: string; p_status: string; p_last_error?: string | null });
+        return { data: true, error: null };
+      }
+      return { data: true, error: null };
+    });
+
+    mocks.mockFrom.mockReturnValueOnce({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
+          single: vi.fn().mockResolvedValue({ data: null, error: { message: 'db failure' } }),
+        }),
+      }),
+    });
+
+    const body = {
+      event: 'payment.captured',
+      payload: { payment: { entity: { id: 'pay_test_123', order_id: 'rzp_order_retry_1' } } },
+    };
+
+    const firstReq = {
+      text: () => Promise.resolve(JSON.stringify(body)),
+      headers: new Map([
+        ['x-razorpay-signature', 'valid-sig'],
+        ['x-razorpay-event-id', 'evt_retry_test'],
+      ]),
+    } as unknown as NextRequest;
+
+    const firstRes = await POST(firstReq);
+    expect(firstRes.status).toBe(500);
+    expect(finalizeCalls[0]).toEqual({
+      p_event_id: 'evt_retry_test',
+      p_status: 'failed',
+      p_last_error: 'handler exited 500',
+    });
+
+    setupSelectAndUpdateMocks({ id: 'order-retry-1', payment_status: 'pending', total_amount: 450 } as unknown as { id: string; payment_status: string });
+
+    const secondReq = {
+      text: () => Promise.resolve(JSON.stringify(body)),
+      headers: new Map([
+        ['x-razorpay-signature', 'valid-sig'],
+        ['x-razorpay-event-id', 'evt_retry_test'],
+      ]),
+    } as unknown as NextRequest;
+
+    const secondRes = await POST(secondReq);
+    expect(secondRes.status).toBe(200);
+    expect(finalizeCalls[1]).toEqual({
+      p_event_id: 'evt_retry_test',
+      p_status: 'processed',
+      p_last_error: null,
+    });
+  });
+
+  it('I-2: duplicate ack only when status is processed (handler never runs)', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    mocks.mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_webhook_event') return { data: 'duplicate', error: null };
+      return { data: true, error: null };
+    });
+
+    const body = {
+      event: 'payment.captured',
+      payload: { payment: { entity: { id: 'pay_dup_1', order_id: 'rzp_order_dup_1' } } },
+    };
+
+    const req = {
+      text: () => Promise.resolve(JSON.stringify(body)),
+      headers: new Map([
+        ['x-razorpay-signature', 'valid-sig'],
+        ['x-razorpay-event-id', 'evt_dup_test'],
+      ]),
+    } as unknown as NextRequest;
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json).toEqual({ received: true, duplicate: true });
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('I-2: in_flight returns 503 so provider retries later (handler never runs)', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    mocks.mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_webhook_event') return { data: 'in_flight', error: null };
+      return { data: true, error: null };
+    });
+
+    const body = {
+      event: 'payment.captured',
+      payload: { payment: { entity: { id: 'pay_inflight_1', order_id: 'rzp_order_inflight_1' } } },
+    };
+
+    const req = {
+      text: () => Promise.resolve(JSON.stringify(body)),
+      headers: new Map([
+        ['x-razorpay-signature', 'valid-sig'],
+        ['x-razorpay-event-id', 'evt_inflight_test'],
+      ]),
+    } as unknown as NextRequest;
+
+    const res = await POST(req);
+    expect(res.status).toBe(503);
+    const json = await res.json();
+    expect(json).toEqual({ received: true, duplicate: true, in_flight: true });
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
   });
 });

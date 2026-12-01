@@ -1,4 +1,4 @@
-import { render, screen, act, within } from '@testing-library/react';
+import { render, screen, act, within, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import RiderPayoutsPanel from './RiderPayoutsPanel';
 
@@ -36,6 +36,7 @@ describe('RiderPayoutsPanel', () => {
     vi.clearAllMocks();
     mocks.getCurrentWeekRange.mockReturnValue({ weekStart: '2026-06-15', weekEnd: '2026-06-21' });
     mocks.settleWeeklyPayout.mockResolvedValue({ success: true });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
   it('should show loading skeleton while fetching', () => {
@@ -143,7 +144,8 @@ describe('RiderPayoutsPanel', () => {
     expect(within(thead!).getByText('Delivery')).toBeInTheDocument();
     expect(within(thead!).getByText('Pickup')).toBeInTheDocument();
     expect(within(thead!).getByText('Bonus')).toBeInTheDocument();
-    expect(within(thead!).getByText('Total Due')).toBeInTheDocument();
+    expect(within(thead!).getByText('Penalty')).toBeInTheDocument();
+    expect(within(thead!).getByText('Balance')).toBeInTheDocument();
     expect(within(thead!).getByText('Action')).toBeInTheDocument();
   });
 
@@ -160,6 +162,8 @@ describe('RiderPayoutsPanel', () => {
           weekPickupPay: 100,
           weekBonus: 50,
           weekTotalDue: 650,
+          penaltyTotal: 0,
+          balance: 650,
         },
         {
           riderId: 'rider-2',
@@ -170,6 +174,8 @@ describe('RiderPayoutsPanel', () => {
           weekPickupPay: 200,
           weekBonus: 150,
           weekTotalDue: 1350,
+          penaltyTotal: 0,
+          balance: 1350,
         },
       ],
     });
@@ -281,6 +287,8 @@ describe('RiderPayoutsPanel', () => {
           settledAmount: 1000,
           isSettled: false,
           remainingDue: 100,
+          balance: 100,
+          hasPayableActivity: true,
         },
       ],
     });
@@ -301,5 +309,161 @@ describe('RiderPayoutsPanel', () => {
     const confirmMsg = confirmSpy.mock.calls[0][0] as string;
     expect(confirmMsg).not.toMatch(/Settle Rider One for ₹1,100\?/);
     confirmSpy.mockRestore();
+  });
+
+  it('shows penalty and balance columns', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: true,
+      data: [{
+        riderId: 'rider-1', riderName: 'Rider One', riderPhone: '1',
+        weekDeliveries: 5, weekDeliveryFees: 265, weekPickupPay: 0, weekBonus: 0,
+        weekTotalDue: -145, penaltyTotal: 410, settledAmount: 69, settledAt: null,
+        balance: -214, isSettled: false,
+      }],
+    });
+
+    await act(async () => { render(<RiderPayoutsPanel />); });
+
+    expect(screen.getByText('Penalty')).toBeInTheDocument();
+    expect(screen.getByText('Balance')).toBeInTheDocument();
+    expect(screen.getAllByText('₹410').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('-₹214').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('refetches immediately after a successful settle', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: true,
+      data: [{
+        riderId: 'rider-1', riderName: 'Rider One', riderPhone: '1',
+        weekDeliveries: 5, weekDeliveryFees: 265, weekPickupPay: 0, weekBonus: 0,
+        weekTotalDue: 265, penaltyTotal: 0, settledAmount: 0, settledAt: null,
+        balance: 265, isSettled: false, hasPayableActivity: true,
+      }],
+    });
+
+    await act(async () => { render(<RiderPayoutsPanel />); });
+    expect(mocks.getWeeklyRiderPayouts).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('Settle'));
+    });
+
+    expect(mocks.settleWeeklyPayout).toHaveBeenCalledTimes(1);
+    expect(mocks.getWeeklyRiderPayouts).toHaveBeenCalledTimes(2);
+  });
+
+  it('polls every 15 seconds while visible', async () => {
+    vi.useFakeTimers();
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({ success: true, data: [] });
+
+    await act(async () => { render(<RiderPayoutsPanel />); });
+    expect(mocks.getWeeklyRiderPayouts).toHaveBeenCalledTimes(1);
+
+    await act(async () => { vi.advanceTimersByTime(15_000); });
+    expect(mocks.getWeeklyRiderPayouts).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('shows the error banner on load failure instead of fake empty data', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: false,
+      error: 'Could not load rider payouts',
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+
+    expect(screen.getByTestId('payouts-error')).toHaveTextContent('Could not load rider payouts');
+  });
+
+  it('keeps the last good rows and shows the error when a refresh fails', async () => {
+    vi.useFakeTimers();
+    mocks.getWeeklyRiderPayouts.mockResolvedValueOnce({
+      success: true,
+      data: [{
+        riderId: 'rider-1', riderName: 'Rider One', riderPhone: '1',
+        weekDeliveries: 1, weekDeliveryFees: 100, weekPickupPay: 0, weekBonus: 0,
+        weekTotalDue: 100, penaltyTotal: 0, settledAmount: 0, balance: 100,
+        isSettled: false, hasPayableActivity: true,
+      }],
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+    expect(screen.getByText('Rider One')).toBeInTheDocument();
+
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: false,
+      error: 'Could not load rider payouts',
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+    });
+
+    expect(screen.getByText('Rider One')).toBeInTheDocument();
+    expect(screen.getByTestId('payouts-error')).toHaveTextContent('Could not load rider payouts');
+    vi.useRealTimers();
+  });
+
+  it('disables Settle by balance and payable activity, not delivery count', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          riderId: 'rider-zero', riderName: 'Zero Rider', riderPhone: '1',
+          weekDeliveries: 1, weekDeliveryFees: 50, weekPickupPay: 0, weekBonus: 0,
+          weekTotalDue: 50, penaltyTotal: 0, settledAmount: 50, balance: 0,
+          isSettled: false, hasPayableActivity: true,
+        },
+        {
+          riderId: 'rider-negative', riderName: 'Negative Rider', riderPhone: '2',
+          weekDeliveries: 1, weekDeliveryFees: 50, weekPickupPay: 0, weekBonus: 0,
+          weekTotalDue: 50, penaltyTotal: 100, settledAmount: 0, balance: -50,
+          isSettled: false, hasPayableActivity: true,
+        },
+        {
+          riderId: 'rider-positive', riderName: 'Positive Rider', riderPhone: '4',
+          weekDeliveries: 1, weekDeliveryFees: 100, weekPickupPay: 0, weekBonus: 0,
+          weekTotalDue: 100, penaltyTotal: 0, settledAmount: 0, balance: 100,
+          isSettled: false, hasPayableActivity: true,
+        },
+        {
+          riderId: 'rider-cent-boundary', riderName: 'Cent Boundary Rider', riderPhone: '3',
+          weekDeliveries: 1, weekDeliveryFees: 50, weekPickupPay: 0, weekBonus: 0,
+          weekTotalDue: 50.01, penaltyTotal: 0, settledAmount: 50, balance: 0.01,
+          isSettled: false, hasPayableActivity: true,
+        },
+        {
+          riderId: 'rider-cancelled-only', riderName: 'Cancelled Only Rider', riderPhone: '5',
+          weekDeliveries: 0, weekDeliveryFees: 0, weekPickupPay: 0, weekBonus: 0,
+          weekTotalDue: 49, penaltyTotal: 0, settledAmount: 0, balance: 49,
+          isSettled: false, hasPayableActivity: true,
+        },
+        {
+          riderId: 'rider-penalty-only', riderName: 'Penalty Only Rider', riderPhone: '6',
+          weekDeliveries: 0, weekDeliveryFees: 0, weekPickupPay: 0, weekBonus: 0,
+          weekTotalDue: 100, penaltyTotal: 0, settledAmount: 0, balance: 100,
+          isSettled: false, hasPayableActivity: false,
+        },
+      ],
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+
+    const buttons = screen.getAllByRole('button', { name: /settle/i });
+    expect(buttons).toHaveLength(6);
+    expect(buttons[0]).toBeDisabled();
+    expect(buttons[1]).toBeDisabled();
+    expect(buttons[2]).not.toBeDisabled();
+    // Exactly 0.01 balance is still disabled (<= boundary).
+    expect(buttons[3]).toBeDisabled();
+    // Zero deliveries is valid when cancelled/return legs are payable.
+    expect(buttons[4]).not.toBeDisabled();
+    // No payable activity blocks Settle even with a positive balance.
+    expect(buttons[5]).toBeDisabled();
   });
 });

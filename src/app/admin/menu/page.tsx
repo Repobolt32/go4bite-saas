@@ -13,8 +13,8 @@ export default async function AdminMenuPage() {
     breakdown,
     { data: settings },
   ] = await Promise.all([
-    supabase.from('menu_items').select('*').order('name', { ascending: true }),
-    supabase.from('categories').select('*').order('display_order', { ascending: true }),
+    supabase.from('menu_items').select('id, name, price, category_id, image_url, description, tags, is_available, is_veg').order('name', { ascending: true }),
+    supabase.from('categories').select('id, name, display_order, is_active').order('display_order', { ascending: true }),
     getDishRatingBreakdown(),
     supabaseAdmin.from('app_settings').select('rating_display_threshold').eq('id', 'global').maybeSingle(),
   ]);
@@ -41,7 +41,7 @@ export default async function AdminMenuPage() {
   // tags is guarded: a NULL/non-array JSONB value must not crash the page.
   const mappedItems = (menuItems || []).map(item => ({
     ...item,
-    category: (item.category_id ? (categoryMap.get(item.category_id) || item.category || 'Other') : (item.category || 'Other')),
+    category: (item.category_id ? (categoryMap.get(item.category_id) || 'Other') : 'Other'),
     tags: Array.isArray(item.tags) ? item.tags : [],
   })) as MenuItem[];
 

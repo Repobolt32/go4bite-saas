@@ -18,6 +18,7 @@ interface SyncRider {
 export function useRiderOnlineSync(rider: SyncRider | null): {
   isOnline: boolean;
   setIsOnline: (v: boolean) => void;
+  hydrateOnline: (v: boolean) => void;
   toggleOnline: () => void;
   lastSyncError: string | null;
 } {
@@ -63,5 +64,10 @@ export function useRiderOnlineSync(rider: SyncRider | null): {
     persist(next);
   }, [persist]);
 
-  return { isOnline, setIsOnline, toggleOnline, lastSyncError };
+  // State-only hydration for a server-read value: never writes back to the DB.
+  const hydrateOnline = useCallback((v: boolean) => {
+    setIsOnlineState(v);
+  }, []);
+
+  return { isOnline, setIsOnline, hydrateOnline, toggleOnline, lastSyncError };
 }

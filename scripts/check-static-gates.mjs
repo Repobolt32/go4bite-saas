@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { verifyCapacitorConfig } from './check-capacitor-config.mjs';
 
 const root = process.cwd();
 const read = (p) => readFileSync(join(root, p), 'utf8');
@@ -120,12 +121,81 @@ check('HUNT-021 earliest migration creates the status column it alters', () => {
   assert.match(createBlock, /status/i);
 });
 
+function globToRegex(pattern) {
+  let re = '^';
+  let i = 0;
+  const p = pattern.replace(/\\/g, '/');
+  while (i < p.length) {
+    if (p.startsWith('/**/*', i)) {
+      re += '(/.*)?';
+      i += 5;
+    } else if (p.startsWith('/**', i)) {
+      re += '(/.*)?';
+      i += 3;
+    } else if (p.startsWith('**', i)) {
+      re += '.*';
+      i += 2;
+    } else if (p[i] === '*') {
+      re += '[^/]*';
+      i += 1;
+    } else if ('./+?^$()[]{}|'.includes(p[i])) {
+      re += '\\' + p[i];
+      i += 1;
+    } else {
+      re += p[i];
+      i += 1;
+    }
+  }
+  re += '$';
+  return new RegExp(re);
+}
+
+function walkElectron(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir)) {
+    if (entry === '.next') continue;
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) out.push(...walkElectron(full));
+    else out.push(full);
+  }
+  return out;
+}
+
+check('all electron runtime files are packaged in build.files', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const positivePatterns = (pkg.build?.files || []).filter((p) => !p.startsWith('!'));
+  const matchers = positivePatterns.map(globToRegex);
+
+  const electronFiles = walkElectron(join(root, 'electron')).map((f) =>
+    relative(root, f).replace(/\\/g, '/'),
+  );
+  const runtimeFiles = electronFiles.filter(
+    (f) => /\.(js|html|json)$/.test(f) || f.startsWith('electron/assets/'),
+  );
+
+  const matched = runtimeFiles.filter((f) => matchers.some((m) => m.test(f)));
+  assert.ok(matched.length > 0, 'No electron runtime files matched build.files');
+  assert.ok(
+    matched.includes('electron/main.js'),
+    'Positive control failed: electron/main.js not matched',
+  );
+
+  const missing = runtimeFiles.filter((f) => !matchers.some((m) => m.test(f)));
+  assert.deepEqual(missing, [], `Unpackaged electron runtime files: ${missing.join(', ')}`);
+});
+
 const winArtifact = join(root, 'release', 'win-unpacked', 'resources', 'app.asar');
 if (existsSync(winArtifact)) {
   check('HUNT-016 Windows artifact exists for manual .env audit', () => {
     assert.ok(existsSync(winArtifact));
   });
 }
+
+check('Capacitor Android config points to valid HTTPS non-localhost server.url', () => {
+  verifyCapacitorConfig(join(root, 'android', 'app', 'src', 'main', 'assets', 'capacitor.config.json'), {
+    allowMissing: true,
+  });
+});
 
 if (failures.length > 0) {
   console.error(`\n${failures.length} static gate(s) failed`);

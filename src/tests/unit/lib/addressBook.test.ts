@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { ADDRESS_BOOK_KEY, ADDRESS_BOOK_CAP, readAddressBook, upsertAddress, removeAddress, findAddressByCoords } from '@/lib/addressBook';
 

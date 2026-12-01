@@ -64,20 +64,14 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
   const [errorMsg, setErrorMsg] = useState(error);
 
   useEffect(() => {
-    // If we don't have initial data, we show the loading skeleton.
-    // Otherwise, we display initial data immediately and refresh in the background.
-    if (!initialData) {
-      setLoading(true);
-    }
+    if (initialData) return;
 
+    setLoading(true);
     getDailyReport().then((result) => {
       if (result.success) {
         setData(result.data);
       } else {
-        // Only display the error screen if we don't have initial data to fall back on
-        if (!initialData) {
-          setErrorMsg(result.error);
-        }
+        setErrorMsg(result.error);
       }
       setLoading(false);
     });

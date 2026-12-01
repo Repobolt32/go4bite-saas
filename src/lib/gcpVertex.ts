@@ -37,7 +37,7 @@ function readAdc(): AdcFile {
     throw new Error('No gcloud Application Default Credentials found. Run: gcloud auth application-default login');
   }
   try {
-    return JSON.parse(readFileSync(file, 'utf8')) as AdcFile;
+    return JSON.parse(readFileSync(/*turbopackIgnore: true*/ file, 'utf8')) as AdcFile;
   } catch {
     throw new Error(`Could not read Application Default Credentials at ${file}.`);
   }

@@ -79,7 +79,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
       />
     );
 
-    const btn = screen.getByRole('button', { name: /Out for Delivery/i });
+    const btn = screen.getByRole('button', { name: /Manual dispatch/i });
     expect(btn).toBeInTheDocument();
     expect(btn).not.toBeDisabled();
 
@@ -88,7 +88,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     expect(onDispatch).toHaveBeenCalledTimes(1);
   });
 
-  it('ready + assigned hides dispatch and shows an Awaiting rider arrival chip', () => {
+  it('ready + assigned shows Out for Delivery and fires onDispatch when clicked', () => {
     const onDispatch = vi.fn();
     const order = toOrderRecord(
       createMockOrderRow({ order_status: 'ready', rider_id: 'rider-uuid-1234' })
@@ -103,8 +103,54 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
         onMarkDelivered={vi.fn()}
       />
     );
-    expect(screen.getByText(/Awaiting rider arrival/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Out for Delivery/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Awaiting rider arrival/i)).not.toBeInTheDocument();
+    const btn = screen.getByRole('button', { name: /Manual dispatch/i });
+    expect(btn).toBeInTheDocument();
+    fireEvent.click(btn);
+    expect(onDispatch).toHaveBeenCalledWith(order.id);
+  });
+
+  it('shows the dispatch proof badge', () => {
+    const verified = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'out_for_delivery',
+        rider_id: 'rider-uuid-1234',
+        manual_dispatch: false,
+        pickup_otp_verified_at: new Date().toISOString(),
+      })
+    );
+    const { unmount } = render(
+      <OrderCard
+        order={verified}
+        updating={false}
+        onAccept={baseHandlers.onAccept}
+        onFoodReady={baseHandlers.onFoodReady}
+        onDispatch={vi.fn()}
+        onMarkDelivered={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Rider verified')).toBeInTheDocument();
+    unmount();
+
+    const manual = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'out_for_delivery',
+        rider_id: null,
+        manual_dispatch: true,
+        pickup_otp_verified_at: new Date().toISOString(),
+      })
+    );
+    render(
+      <OrderCard
+        order={manual}
+        updating={false}
+        onAccept={baseHandlers.onAccept}
+        onFoodReady={baseHandlers.onFoodReady}
+        onDispatch={vi.fn()}
+        onMarkDelivered={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Manual dispatch')).toBeInTheDocument();
   });
 
   it('out_for_delivery + unassigned shows enabled Delivered and fires onMarkDelivered', () => {

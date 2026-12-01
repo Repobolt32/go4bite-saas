@@ -3,12 +3,12 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Power, TrendingUp, ShoppingBag, Route, Navigation, CheckCircle, AlertCircle, MapPin,
+  Power, TrendingUp, ShoppingBag, Route, Navigation, CheckCircle, AlertCircle,
 } from 'lucide-react';
 import OrderBroadcast from './OrderBroadcast';
 import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
-import PickupCodeDisplay from './PickupCodeDisplay';
+import PickupCodeEntry from './PickupCodeDisplay';
 import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
@@ -20,6 +20,8 @@ interface RiderStats {
   todayEarnings: number;
   todayDeliveries: number;
   todayDistanceKm: number;
+  weekEarnings?: number;
+  weekDeliveries?: number;
 }
 
 interface ActiveOrder {
@@ -51,25 +53,27 @@ interface TerminalViewProps {
   actionLoading: boolean;
   onToggleOnline: () => void;
   onStartRiding: (orderId: string) => void;
-  onArrived: (orderId: string) => void;
   onDelivered: (orderId: string) => Promise<{ success: boolean; error?: string }>;
   onAcceptBroadcast: () => void;
   pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
   restoLat?: number | null;
   restoLng?: number | null;
   onReturnVerified?: () => void;
+  onPickupVerified?: () => void;
   payoutConfig?: RiderPayoutConfig;
 }
 
 export default function TerminalView({
   riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, riderPos, actionLoading,
-  onToggleOnline, onDelivered, onAcceptBroadcast, onArrived,
-  pendingReturns, restoLat, restoLng, onReturnVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
+  onToggleOnline, onDelivered, onAcceptBroadcast,
+  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
 }: TerminalViewProps) {
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
   const todayEarnings = stats?.todayEarnings ?? 0;
   const todayOrders = stats?.todayDeliveries ?? 0;
   const todayDistance = stats?.todayDistanceKm ?? 0;
+  const weekEarnings = stats?.weekEarnings ?? 0;
+  const weekDeliveries = stats?.weekDeliveries ?? 0;
 
   const resolvedActiveOrders = activeOrders
     ? activeOrders
@@ -200,29 +204,14 @@ export default function TerminalView({
   const renderOrderActions = (order: ActiveOrder, isBatch = false) => (
     <>
       {/* Status-based actions */}
-      {order.order_status === 'preparing' && (
-        <div className="w-full py-4 bg-[#1C1C1C] text-[#696969] border border-[#363636] rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 cursor-not-allowed">
-          ⏳ Waiting for Restaurant Handover...
-        </div>
-      )}
-
-      {/* Part A: rider arrival hands over to the server-enforced OTP gate. */}
-      {order.order_status === 'ready' && (
-        <button
-          onClick={() => onArrived(order.id)}
-          disabled={actionLoading}
-          className="w-full py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-        >
-          {actionLoading ? (
-            <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-          ) : (
-            <><MapPin size={16} /> Arrived at restaurant</>
-          )}
-        </button>
-      )}
-
-      {order.order_status === 'awaiting_pickup_otp' && (
-        <PickupCodeDisplay orderId={order.id} sessionToken={sessionToken} riderId={riderId} />
+      {(order.order_status === 'preparing' || order.order_status === 'ready') && (
+        <PickupCodeEntry
+          orderId={order.id}
+          sessionToken={sessionToken}
+          riderId={riderId}
+          orderStatus={order.order_status}
+          onPickupVerified={onPickupVerified}
+        />
       )}
 
       {order.order_status === 'out_for_delivery' && (
@@ -313,6 +302,20 @@ export default function TerminalView({
         </div>
       </div>
 
+      {/* This week summary */}
+      <div
+        data-testid="week-earnings"
+        className="flex items-center justify-between bg-[#252525] border border-[#363636] rounded-2xl px-4 py-3 mb-8"
+      >
+        <div>
+          <p className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">This week</p>
+          <p className="text-[10px] font-medium text-[#696969] mt-0.5">
+            {weekDeliveries} {weekDeliveries === 1 ? 'delivery' : 'deliveries'}
+          </p>
+        </div>
+        <p className="text-lg font-bold text-[#3AB757]">₹{weekEarnings}</p>
+      </div>
+
       {/* Active Order Cards */}
       <AnimatePresence>
         {isBatchTrip ? (
@@ -349,7 +352,11 @@ export default function TerminalView({
             {batchDisplayStops.map((order) => {
               const stopRank = batchStopRanks.get(order.id) ?? 1;
               return (
-                <div key={order.id} className="mt-6 pt-6 border-t border-[#363636] first:mt-0 first:pt-0 first:border-t-0">
+                <div
+                  key={order.id}
+                  data-testid={`rider-stop-${order.id}`}
+                  className="mt-6 pt-6 border-t border-[#363636] first:mt-0 first:pt-0 first:border-t-0"
+                >
                   <div className="flex items-center justify-between gap-3 mb-4">
                     <p className="text-xs font-medium text-[#9C9C9C] tracking-wide">
                       Stop {stopRank} of {tripStops.length} · Order {formatFriendlyId(order.friendly_id, order.id)}
@@ -397,7 +404,11 @@ export default function TerminalView({
             {pairDisplayStops.map((order) => {
               const stopRank = pairStopRanks.get(order.id) ?? 1;
               return (
-                <div key={order.id} className="mt-6 pt-6 border-t border-[#363636] first:mt-0 first:pt-0 first:border-t-0">
+                <div
+                  key={order.id}
+                  data-testid={`rider-stop-${order.id}`}
+                  className="mt-6 pt-6 border-t border-[#363636] first:mt-0 first:pt-0 first:border-t-0"
+                >
                   <div className="flex items-center justify-between gap-3 mb-4">
                     <p className="text-xs font-medium text-[#9C9C9C] tracking-wide">
                       Stop {stopRank} of 2 · Order {formatFriendlyId(order.friendly_id, order.id)}

@@ -31,6 +31,59 @@ export function calculateRiderPayout(
   return Math.ceil(config.perKmRate * distanceKm - 1e-9);
 }
 
+export interface SettlementReturnRow { status?: string | null; return_leg_earning?: number | null; penalty_amount?: number | null; }
+
+export interface SettlementBreakdown {
+  deliveredEarnings: number;
+  cancelledLegEarnings: number;
+  returnLegEarnings: number;
+  penaltyTotal: number;
+  netTotal: number;
+}
+
+export function computeSettlementBreakdown(
+  delivered: Array<{ rider_earning?: number | null; distance_km?: number | null }>,
+  cancelledAfterPickup: Array<{ rider_earning?: number | null }> = [],
+  returns: SettlementReturnRow[] = [],
+  payoutConfig: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
+): SettlementBreakdown {
+  let deliveredEarnings = 0;
+  for (const o of delivered) {
+    deliveredEarnings +=
+      o.rider_earning ?? (o.distance_km != null ? calculateRiderPayout(o.distance_km, payoutConfig) : 0);
+  }
+
+  const cancelledLegEarnings = cancelledAfterPickup.reduce(
+    (sum, o) => sum + Number(o.rider_earning ?? 0),
+    0,
+  );
+
+  let returnLegEarnings = 0;
+  let penaltyTotal = 0;
+  for (const r of returns) {
+    if (r.status === 'returned') returnLegEarnings += Number(r.return_leg_earning ?? 0);
+    penaltyTotal += Number(r.penalty_amount ?? 0);
+  }
+
+  return {
+    deliveredEarnings,
+    cancelledLegEarnings,
+    returnLegEarnings,
+    penaltyTotal,
+    netTotal: deliveredEarnings + cancelledLegEarnings + returnLegEarnings - penaltyTotal,
+  };
+}
+
+export function hasSettlementActivity(
+  delivered: ReadonlyArray<{ rider_earning?: number | null; distance_km?: number | null }>,
+  cancelledAfterPickup: ReadonlyArray<{ rider_earning?: number | null }> = [],
+  returns: ReadonlyArray<SettlementReturnRow> = [],
+): boolean {
+  if (delivered.length > 0) return true;
+  if (cancelledAfterPickup.some((o) => Number(o.rider_earning ?? 0) !== 0)) return true;
+  return returns.some((r) => r.status === 'returned' && Number(r.return_leg_earning ?? 0) !== 0);
+}
+
 export function validateRiderPayoutConfig(config: RiderPayoutConfig): string | null {
   if (!isWholeRupee(config.upTo2Km)) {
     return 'Up-to-2 km payout must be a whole number between ₹1 and ₹1,000.';

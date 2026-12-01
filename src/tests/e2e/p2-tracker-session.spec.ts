@@ -126,6 +126,7 @@ test.describe('P2 order tracking requires the customer session', () => {
       timeout: 20000,
     });
     await expect(page.getByText(`${TAG}-SECRET-ADDRESS`)).toBeVisible();
+    await page.getByTestId('show-map-button').click();
     await expect(page.getByTestId('live-rider-map')).toBeVisible({ timeout: 20000 });
   });
 });

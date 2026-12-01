@@ -1,19 +1,11 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { verifyAdminSession } from '@/lib/auth';
+import { requireAdminSession } from '@/lib/adminGuard';
 import OfferManager from '@/components/admin/OfferManager';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AdminOffersPage() {
-  const auth = await verifyAdminSession();
-  if (!auth.success) {
-    return (
-      <div className="p-8 bg-red-50 text-red-500 rounded-2xl border border-red-100">
-        <h2 className="font-bold mb-2">Access Denied</h2>
-        <p>You must be logged in as an admin to view this page.</p>
-      </div>
-    );
-  }
+  await requireAdminSession();
 
   const { data: offers, error } = await supabaseAdmin
     .from('offers')

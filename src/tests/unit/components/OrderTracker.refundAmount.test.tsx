@@ -31,9 +31,10 @@ vi.mock('framer-motion', () => ({
 
 const preview = {
   stage: 2 as const,
-  refundAmount: 500,
-  keptDeliveryFee: 45,
+  refundAmount: 545,
+  keptDeliveryFee: 0,
   foodGst: 23.81,
+  cancellationFee: 0,
   totalAmount: 545,
 };
 
@@ -59,11 +60,11 @@ describe('OrderTracker — exact cancellation refund amounts', () => {
       />
     );
 
-    expect(screen.getAllByText(/₹500/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/₹45/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/₹545/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/is retained/i)).toBeNull();
   });
 
-  it('shows the refund and retained amount inside the confirm panel', () => {
+  it('shows the refund inside the confirm panel without a retained line when stage-2 fee is 0', () => {
     render(
       <OrderTracker
         orderId="order-1"
@@ -79,14 +80,14 @@ describe('OrderTracker — exact cancellation refund amounts', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Cancel Order$/i }));
 
     expect(screen.getByText(/Refund if you cancel now/i)).toBeDefined();
-    expect(screen.getAllByText(/₹500/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/₹45/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/₹545/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/is retained/i)).toBeNull();
   });
 
   it('shows how much was refunded after the cancellation succeeds', async () => {
     const onCancel = vi.fn().mockResolvedValue({
       success: true,
-      data: { cancellation_stage: 2, cancellation_refund_amount: 500 },
+      data: { cancellation_stage: 2, cancellation_refund_amount: 545 },
     });
 
     render(
@@ -105,7 +106,7 @@ describe('OrderTracker — exact cancellation refund amounts', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Cancel Order$/i }));
     fireEvent.click(screen.getByRole('button', { name: /Yes, Cancel Order/i }));
 
-    expect(await screen.findByText(/Refund: ₹500/i)).toBeDefined();
+    expect(await screen.findByText(/Refund: ₹545/i)).toBeDefined();
   });
 
   it('shows the stored refund amount for an already-cancelled order after reload', () => {
@@ -155,5 +156,50 @@ describe('OrderTracker — exact cancellation refund amounts', () => {
     );
     expect(screen.getByText(/₹117\.50 of ₹500 refunded so far/i)).toBeDefined();
     expect(screen.getByText(/₹117\.50 of ₹500 refunded — the remainder is queued and will retry/i)).toBeDefined();
+  });
+
+  it('stage-3 preview lists the retained fee, delivery fee, and gateway charges', () => {
+    render(
+      <OrderTracker
+        orderId="order-1"
+        initialStatus="out_for_delivery"
+        initialPaymentMethod="online"
+        orderLat={24.8}
+        orderLng={85.02}
+        onCancel={vi.fn()}
+        cancelPreview={{
+          stage: 3,
+          refundAmount: 455,
+          keptDeliveryFee: 45,
+          foodGst: 23.81,
+          cancellationFee: 45,
+          totalAmount: 545,
+        }}
+      />
+    );
+    expect(screen.getByText(/₹45 cancellation fee and ₹45 delivery fee are retained/i)).toBeInTheDocument();
+    expect(screen.getByText(/payment gateway charges/i)).toBeInTheDocument();
+  });
+
+  it('stage-2 preview with a configured fee mentions only the cancellation fee', () => {
+    render(
+      <OrderTracker
+        orderId="order-1"
+        initialStatus="preparing"
+        initialPaymentMethod="online"
+        orderLat={24.8}
+        orderLng={85.02}
+        onCancel={vi.fn()}
+        cancelPreview={{
+          stage: 2,
+          refundAmount: 500,
+          keptDeliveryFee: 0,
+          foodGst: 23.81,
+          cancellationFee: 45,
+          totalAmount: 545,
+        }}
+      />
+    );
+    expect(screen.getByText(/₹45 cancellation fee is retained/i)).toBeInTheDocument();
   });
 });

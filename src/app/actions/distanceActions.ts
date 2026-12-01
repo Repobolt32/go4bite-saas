@@ -8,74 +8,14 @@ import { getClientIp } from '@/lib/clientIp';
 import { rateLimit } from '@/lib/rateLimit';
 import type { LatLng } from '@/lib/batch';
 import type { MatrixResult } from '@/lib/batchMatrix';
-import { matrixLegKey } from '@/lib/tripRouteCache';
+import { fetchLegRouteCached, legRouteKey, matrixLegKey } from '@/lib/tripRouteCache';
 
-const getGoogleMapsApiKey = () => process.env.GOOGLE_MAPS_API_KEY;
-
-interface GoogleRouteLeg {
-  distanceMeters?: number;
-  duration?: string;
-}
-
-interface GoogleRoute {
-  distanceMeters?: number;
-  duration?: string;
-  legs?: GoogleRouteLeg[];
-  polyline?: { encodedPolyline?: string };
-}
-
-type ValidRoute = GoogleRoute & { distanceMeters: number; duration: string };
-
-function parseDurationSeconds(duration: string): number {
-  return parseInt(duration.replace('s', ''), 10) || 0;
-}
-
-function pickShortestRoute(routes: GoogleRoute[]): ValidRoute | null {
-  const validRoutes = routes.filter(
-    (r): r is ValidRoute => r.distanceMeters != null && r.duration != null
-  );
-  if (validRoutes.length === 0) return null;
-  // Choose the route with the shortest physical distance
-  return validRoutes.reduce((prev, curr) =>
-    curr.distanceMeters < prev.distanceMeters ? curr : prev
-  );
-}
-
-async function postComputeRoutes(
-  apiKey: string,
-  body: unknown,
-  fieldMask: string
-): Promise<GoogleRoute[] | null> {
-  try {
-    const url = 'https://routes.googleapis.com/directions/v2:computeRoutes';
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': fieldMask,
-      },
-      body: JSON.stringify(body),
-      next: { revalidate: 0 },
-      // Without this, a slow/hanging Google response (quota throttling,
-      // billing issues, network blips) stalls the whole caller — acceptOrder,
-      // dispatch, and checkout all await this directly with no other
-      // safeguard, so a hang here reads as "the Accept button does nothing."
-      // Fail fast instead so callers get a clear null → clear error message.
-      signal: AbortSignal.timeout(8000),
-    });
-    const data = await res.json();
-    const routes = (data as { routes?: GoogleRoute[] }).routes;
-    return Array.isArray(routes) ? routes : null;
-  } catch (err) {
-    if (err instanceof Error && err.name === 'TimeoutError') {
-      logger.error('[postComputeRoutes] Google Routes API timed out after 8s');
-    } else {
-      logger.error('[postComputeRoutes] API error:', err);
-    }
-    return null;
-  }
-}
+import {
+  getGoogleMapsApiKey,
+  parseDurationSeconds,
+  pickShortestRoute,
+  postComputeRoutes,
+} from '@/lib/googleRoutes';
 
 export async function getGoogleMapsRouteData(
   originLat: number,
@@ -201,53 +141,18 @@ export async function getGoogleMapsRouteDataForAddress(address: string): Promise
 }
 
 /**
- * Fetch the road route geometry (encoded polyline) between two points.
- *
- * Internal helper for trusted server-side callers (trip-start stamping) — there
- * is deliberately no IP rate limit here because the caller controls frequency
- * (one call per order). Standard Compute Routes Essentials SKU only.
- */
-export async function fetchRoutePolyline(
-  originLat: number,
-  originLng: number,
-  destLat: number,
-  destLng: number,
-): Promise<string | null> {
-  const apiKey = getGoogleMapsApiKey();
-  if (!apiKey) return null;
-  if (!isValidLatLng(originLat, originLng) || !isValidLatLng(destLat, destLng)) return null;
-
-  const routes = await postComputeRoutes(
-    apiKey,
-    {
-      origin: { location: { latLng: { latitude: originLat, longitude: originLng } } },
-      destination: { location: { latLng: { latitude: destLat, longitude: destLng } } },
-      travelMode: 'DRIVE',
-      requestedReferenceRoutes: ['SHORTER_DISTANCE'],
-    },
-    'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline',
-  );
-
-  if (!routes || routes.length === 0) return null;
-  const shortest = pickShortestRoute(routes);
-  if (!shortest) return null;
-  return (shortest as typeof shortest & { polyline?: { encodedPolyline?: string } }).polyline
-    ?.encodedPolyline ?? null;
-}
-
-/**
  * Read-only delivery-fee preview for a destination pin: real Google road
- * distance (rate-limited + leg-cached inside getGoogleMapsRouteData) mapped
- * through the shared slab function. Reads restaurant coords from app_settings
- * with an env fallback. Used by checkout to show
- * the exact fee the moment a pin drops and to persist distanceKm on saved
+ * distance (rate-limited in getGoogleMapsRouteData, leg-cached here with the
+ * same key as createOrder) mapped through the shared slab function. Reads
+ * restaurant coords from app_settings with an env fallback. Used by checkout to
+ * show the exact fee the moment a pin drops and to persist distanceKm on saved
  * addresses (0 further calls when the address is re-selected).
  */
 export async function quoteDeliveryFee(
   lat: number,
   lng: number
 ): Promise<{ success: true; data: { distanceKm: number; deliveryFee: number } } | { success: false; error: string }> {
-  const [{ getRestoCoordinatesFromDb }, { calculateDeliveryFee }, { getDeliveryFeeConfig }] = await Promise.all([
+  const [{ getCachedRestoCoordinatesFromDb }, { calculateDeliveryFee }, { getCachedDeliveryFeeConfig }] = await Promise.all([
     import('@/lib/restoLocation'),
     import('@/lib/deliveryFee'),
     import('@/lib/deliveryFeeConfig'),
@@ -257,13 +162,16 @@ export async function quoteDeliveryFee(
   }
   let origin: { lat: number; lng: number };
   try {
-    origin = await getRestoCoordinatesFromDb();
+    origin = await getCachedRestoCoordinatesFromDb();
   } catch (err) {
     logger.error('[quoteDeliveryFee] restaurant coordinates missing:', err);
     return { success: false, error: 'Restaurant location not configured' };
   }
-  const feeConfig = await getDeliveryFeeConfig();
-  const route = await getGoogleMapsRouteData(origin.lat, origin.lng, lat, lng);
+  const feeConfig = await getCachedDeliveryFeeConfig();
+  const legKey = legRouteKey(origin, { lat, lng });
+  const route = await fetchLegRouteCached(legKey, () =>
+    getGoogleMapsRouteData(origin.lat, origin.lng, lat, lng)
+  );
   if (!route) {
     return { success: false, error: 'route_unavailable' };
   }

@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
 import { getRestoCoordinates, isValidLatLng } from '@/lib/validation';
@@ -23,3 +24,12 @@ export async function getRestoCoordinatesFromDb(): Promise<{ lat: number; lng: n
 
   return getRestoCoordinates();
 }
+
+export const getCachedRestoCoordinatesFromDb = unstable_cache(
+  getRestoCoordinatesFromDb,
+  ['resto-coordinates', process.env.NEXT_PUBLIC_RESTO_ID ?? 'default'],
+  {
+    revalidate: process.env.NODE_ENV === 'production' ? 60 : 1,
+    tags: ['settings', 'resto-location'],
+  }
+);

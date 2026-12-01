@@ -14,11 +14,13 @@ import { initiateRefund } from '@/app/actions/ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { notifyRidersOfOrder } from '@/lib/riderPush';
 import { computeOrderCancellation, type CancelStage } from '@/lib/cancellation';
+import { loadCancellationFee } from '@/lib/orderSettings';
+import { closePickupCode } from '@/lib/pickupCode';
 import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
 
-const ALLOWED_ORDER_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'awaiting_pickup_otp', 'out_for_delivery', 'delivered', 'cancelled'];
-const ALLOWED_PAYMENT_STATUSES = ['pending', 'paid', 'requires_refund', 'refund_processing', 'refunded'];
+const ALLOWED_ORDER_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
+const ALLOWED_PAYMENT_STATUSES = ['pending', 'paid', 'failed', 'requires_refund', 'refund_processing', 'refunded'];
 
 // Tags are allow-listed to strings only: a non-string value inside the JSONB
 // array would fail the customer-side zod parse and blank the whole menu.
@@ -36,8 +38,7 @@ const VALID_ORDER_TRANSITIONS: Record<string, string[]> = {
   created: ['confirmed', 'cancelled'],
   confirmed: ['preparing', 'cancelled'],
   preparing: ['ready', 'cancelled'],
-  ready: ['out_for_delivery', 'cancelled', 'awaiting_pickup_otp'],
-  awaiting_pickup_otp: ['out_for_delivery', 'cancelled'],
+  ready: ['out_for_delivery', 'cancelled'],
   // Part B/C: out_for_delivery can now be cancelled through the stage-3 return
   // flow (the food comes back to the restaurant). A raw flip is still only
   // reachable when a stage-3 refund + return record are created.
@@ -148,6 +149,7 @@ export async function updateOrderStatus(
     cancel_reason?: string;
     rider_id?: string | null;
     delivered_at?: string | null;
+    payment_status?: string;
     cancellation_stage?: number;
     cancellation_refund_amount?: number;
     pickup_otp_verified_at?: string;
@@ -162,6 +164,17 @@ export async function updateOrderStatus(
     updateData.pickup_otp_verified_at = new Date().toISOString();
     updateData.manual_dispatch = true;
     updateData.manual_dispatch_note = 'Admin forced out-for-delivery: pickup verified in person';
+  }
+
+  if (status === 'delivered') {
+    updateData.delivered_at = new Date().toISOString();
+    const paymentMethod = (order as { payment_method?: string | null }).payment_method;
+    if (
+      paymentMethod === 'cod' &&
+      (order.payment_status === 'pending' || order.payment_status === 'failed')
+    ) {
+      updateData.payment_status = 'paid';
+    }
   }
 
   let cancelStage: CancelStage | null = null;
@@ -195,6 +208,10 @@ export async function updateOrderStatus(
       gstRate = Number((profile as { gst_rate?: number | null } | null)?.gst_rate ?? 0);
     }
 
+    const cancellationFee = await loadCancellationFee(
+      (order as { restaurant_id?: string | null }).restaurant_id
+    );
+
     const cancellation = computeOrderCancellation({
       orderStatus: currentStatus,
       riderId: (order as { rider_id?: string | null }).rider_id ?? null,
@@ -206,6 +223,7 @@ export async function updateOrderStatus(
       taxEnabled,
       gstRate,
       taxMode,
+      fee: cancellationFee,
     });
     cancelStage = cancellation.stage;
     refundAmount = cancellation.refundAmount;
@@ -230,6 +248,10 @@ export async function updateOrderStatus(
 
   if (!updated) {
     return { success: false, error: 'Order status changed concurrently — please refresh.' };
+  }
+
+  if (status === 'cancelled') {
+    void closePickupCode(orderId, 'cancelled', 'admin');
   }
 
   if (status === 'cancelled' && (order as { batch_id?: string | null }).batch_id) {
@@ -259,15 +281,20 @@ export async function updateOrderStatus(
           logger.error('[updateOrderStatus] Failed to flag requires_refund:', flagError);
         }
       }
-      const refundRes = await initiateRefund(orderId, refundAmount);
-      if (!refundRes.success) {
-        logger.error('Refund initiation failed during admin cancellation:', refundRes.error);
-        revalidatePath('/admin/orders');
-        revalidatePath('/admin/reports');
-        return {
-          success: true,
-          warning: `Order cancelled and refund flagged for retry: ${refundRes.error}. The recovery sweep will retry automatically.`,
-        };
+      const deferRefund = cancelStage === 3 && Boolean((order as { rider_id?: string | null }).rider_id);
+      if (deferRefund) {
+        logger.log(`[updateOrderStatus] stage-3 refund deferred until food return: order=${orderId}`);
+      } else {
+        const refundRes = await initiateRefund(orderId, refundAmount);
+        if (!refundRes.success) {
+          logger.error('Refund initiation failed during admin cancellation:', refundRes.error);
+          revalidatePath('/admin/orders');
+          revalidatePath('/admin/reports');
+          return {
+            success: true,
+            warning: `Order cancelled and refund flagged for retry: ${refundRes.error}. The recovery sweep will retry automatically.`,
+          };
+        }
       }
     } else {
       logger.log(
@@ -298,7 +325,10 @@ export async function updateOrderStatus(
       if (returnError && returnError.code !== '23505') {
         logger.error('Return record creation failed during stage-3 cancellation:', returnError);
         revalidatePath('/admin/orders');
-        return { success: true, warning: `Order cancelled, but return record failed: ${returnError.message}` };
+        return {
+          success: true,
+          warning: `Order cancelled, but the return record failed: ${returnError.message}. The refund is held until the return is recorded — record it manually or use the admin refund override.`,
+        };
       }
       const otpRes = await ensureReturnOtp(orderId);
       if (!otpRes.success) logger.warn('[stage3] return OTP not issued:', otpRes.error);

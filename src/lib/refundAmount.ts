@@ -51,3 +51,21 @@ export function resolveRefundAmountPaise(input: RefundAmountInput): number {
   return Math.min(residual, remainingEntitlement);
 }
 
+export interface StageRefundAmountInput extends RefundAmountInput {
+  providerFeePaise?: number;
+  cancellationStage?: number | null;
+}
+
+/**
+ * Stage-aware refund amount: identical to resolveRefundAmountPaise except
+ * that a stage-3 (dispatched) refund nets the payment gateway fee the
+ * restaurant absorbs (verified retained by Razorpay on full refunds).
+ */
+export function resolveStageRefundAmountPaise(input: StageRefundAmountInput): number {
+  const baseAmount = resolveRefundAmountPaise(input);
+  if (input.cancellationStage !== 3 || baseAmount <= 0) return baseAmount;
+  const rawFee = Number(input.providerFeePaise ?? 0);
+  const feePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
+  return Math.max(0, baseAmount - feePaise);
+}
+

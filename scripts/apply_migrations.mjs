@@ -97,9 +97,17 @@ async function main() {
   'supabase/migrations/20261030000001_deliver_order_credits_earning.sql',
   'supabase/migrations/20261031000000_delivery_fee_settings.sql',
   'supabase/migrations/20261031000001_owner_delivery_override.sql',
+  'supabase/migrations/20261101000001_webhook_event_status_lifecycle.sql',
   'supabase/migrations/20261111000000_tenant_registry.sql',
   'supabase/migrations/20261111000001_restaurant_settings_v2.sql',
   'supabase/migrations/20261111000002_catalog_tenancy.sql',
+  'supabase/migrations/20261111000003_return_penalty_evidence.sql',
+  'supabase/migrations/20261111000004_order_pickup_codes.sql',
+  'supabase/migrations/20261111000005_rider_entered_pickup_otp.sql',
+  'supabase/migrations/20261111000006_restaurant_settings_cancellation_fee.sql',
+  'supabase/migrations/20261111000100_auto_cancel_refund_amount.sql',
+  'supabase/migrations/20261112000000_rapido_cod_settlement.sql',
+  'supabase/migrations/20261112000100_drop_awaiting_pickup_otp_status.sql',
 ];
 
   // Drop old settle_rider_week if return type differed
@@ -117,16 +125,6 @@ async function main() {
   await client.query(`DROP FUNCTION IF EXISTS public.join_batch(uuid,uuid,uuid,uuid,text,jsonb,numeric,numeric,numeric,numeric,text)`);
   await client.query(`DROP FUNCTION IF EXISTS public.join_batch_held_pair(uuid,uuid,uuid,uuid,text,jsonb,numeric,numeric,numeric,numeric,text)`);
   console.log('Old batch overloads dropped (if existed).');
-
-  // Ensure resto coordinates exist on app_settings
-  await client.query(`
-    INSERT INTO public.app_settings (id, resto_lat, resto_lng)
-    VALUES ('global', 24.797471691999753, 85.0100327655486)
-    ON CONFLICT (id) DO UPDATE
-      SET resto_lat = COALESCE(public.app_settings.resto_lat, EXCLUDED.resto_lat),
-          resto_lng = COALESCE(public.app_settings.resto_lng, EXCLUDED.resto_lng);
-  `);
-  console.log('app_settings coordinate row confirmed.');
 
   await client.end();
   console.log('Done!');

@@ -3,10 +3,16 @@ import { render, screen } from '@testing-library/react';
 import React from 'react';
 import SuccessPage from '@/app/checkout/success/page';
 
-let mockSearchParams = new URLSearchParams();
+const db = vi.hoisted(() => ({ maybeSingle: vi.fn() }));
 
-vi.mock('next/navigation', () => ({
-  useSearchParams: () => mockSearchParams,
+vi.mock('@/lib/supabaseAdmin', () => ({
+  supabaseAdmin: {
+    from: () => ({
+      select: () => ({
+        eq: () => ({ maybeSingle: db.maybeSingle }),
+      }),
+    }),
+  },
 }));
 
 vi.mock('framer-motion', () => ({
@@ -21,41 +27,70 @@ vi.mock('framer-motion', () => ({
           ? ({ children, ...p }: { children: React.ReactNode }) =>
               React.createElement('div', p, children)
           : ({ children }: { children: React.ReactNode }) => children,
-    }
+    },
   ),
   AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+const UUID = '11111111-1111-4111-8111-111111111111';
+
+async function renderPage(orderId?: string) {
+  const page = await SuccessPage({
+    searchParams: Promise.resolve(orderId ? { order_id: orderId } : {}),
+  });
+  render(page);
+}
+
 describe('GAP-4 [C4.7]: /checkout/success deep link', () => {
   beforeEach(() => {
-    mockSearchParams = new URLSearchParams();
+    vi.clearAllMocks();
+    db.maybeSingle.mockResolvedValue({ data: null, error: null });
   });
 
-  it('deep-links Track button to /track/order/${order_id} when order_id is present', () => {
-    mockSearchParams = new URLSearchParams({ order_id: 'ord-abc-789' });
-
-    render(<SuccessPage />);
+  it('deep-links Track button to /track/order/${order_id} when order_id is present', async () => {
+    await renderPage('ord-abc-789');
 
     const trackLink = screen.getByRole('link', { name: /Track Your Order/i });
     expect(trackLink).toBeInTheDocument();
     expect(trackLink).toHaveAttribute('href', '/track/order/ord-abc-789');
   });
 
-  it('falls back to /track when order_id query parameter is missing', () => {
-    mockSearchParams = new URLSearchParams();
-
-    render(<SuccessPage />);
+  it('falls back to /track when order_id query parameter is missing', async () => {
+    await renderPage();
 
     const trackLink = screen.getByRole('link', { name: /Track Your Order/i });
     expect(trackLink).toBeInTheDocument();
     expect(trackLink).toHaveAttribute('href', '/track');
   });
 
-  it('provides Back to Menu link to /', () => {
-    render(<SuccessPage />);
+  it('provides Back to Menu link to /', async () => {
+    await renderPage();
 
     const menuLink = screen.getByRole('link', { name: /Back to Menu/i });
     expect(menuLink).toBeInTheDocument();
     expect(menuLink).toHaveAttribute('href', '/');
+  });
+
+  it('shows the refund message instead of "Order Placed!" for a cancelled order', async () => {
+    db.maybeSingle.mockResolvedValue({
+      data: { order_status: 'cancelled', payment_status: 'requires_refund' },
+      error: null,
+    });
+
+    await renderPage(UUID);
+
+    expect(screen.getByText(/refund in progress/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Order Placed!/i)).toBeNull();
+  });
+
+  it('shows "Order Placed!" for a live order', async () => {
+    db.maybeSingle.mockResolvedValue({
+      data: { order_status: 'confirmed', payment_status: 'paid' },
+      error: null,
+    });
+
+    await renderPage(UUID);
+
+    expect(screen.getByText(/Order Placed!/i)).toBeInTheDocument();
   });
 });

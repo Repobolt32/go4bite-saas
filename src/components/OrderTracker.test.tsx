@@ -239,7 +239,6 @@ describe('OrderTracker', () => {
     ['confirmed', true],
     ['preparing', true],
     ['ready', true],
-    ['awaiting_pickup_otp', true],
     ['out_for_delivery', true],
     ['delivered', false],
     ['cancelled', false],

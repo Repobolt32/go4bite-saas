@@ -78,7 +78,6 @@ export type OrderStatus =
   | 'confirmed'
   | 'preparing'
   | 'ready'
-  | 'awaiting_pickup_otp'
   | 'out_for_delivery'
   | 'delivered'
   | 'cancelled';
@@ -91,3 +90,16 @@ export type PaymentStatus =
   | 'requires_refund'
   | 'refund_processing'
   | 'refunded';
+
+// verifyPaymentSignature result discriminant: true = money captured AND saved;
+// refund_pending = money captured but the order was already cancelled, so the
+// checkout UI must not show "order placed".
+export type VerifyPaymentOutcome = 'paid' | 'refund_pending';
+
+export interface VerifyPaymentResult {
+  success: boolean;
+  error?: string;
+  message?: string;
+  data?: { outcome: VerifyPaymentOutcome };
+}
+

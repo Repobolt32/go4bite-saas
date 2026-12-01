@@ -8,9 +8,9 @@ interface ReturnOtpPanelProps {
 }
 
 /**
- * Part C: owner-side handback code panel. Mirrors PickupOtpPanel's polling
- * and expiry rendering but reads from the return-OTP table. Renders nothing
- * when no code is issued (owner only sees a code after stage-3 return creation).
+ * Part C: owner-side handback code panel. Polls the return-OTP table with
+ * expiry rendering. Renders nothing when no code is issued (owner only sees
+ * a code after stage-3 return creation).
  */
 export default function ReturnOtpPanel({ orderId }: ReturnOtpPanelProps) {
   const [otp, setOtp] = useState<string | null>(null);

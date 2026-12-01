@@ -58,6 +58,23 @@ export function matrixLegKey(
   return `mx:${o.lat.toFixed(4)},${o.lng.toFixed(4)}|${d.lat.toFixed(4)},${d.lng.toFixed(4)}`;
 }
 
+/** Rounded-coords directional key for a single leg (shared by fetch + cache). */
+export function legRouteKey(
+  o: { lat: number; lng: number },
+  d: { lat: number; lng: number }
+): string {
+  return `leg:${o.lat.toFixed(4)},${o.lng.toFixed(4)}:${d.lat.toFixed(4)},${d.lng.toFixed(4)}`;
+}
+
+/** Rounded-coords key for an origin → stop → destination trip. */
+export function tripRouteKey(
+  origin: { lat: number; lng: number },
+  stop: { lat: number; lng: number },
+  dest: { lat: number; lng: number }
+): string {
+  return `trip:${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}|${stop.lat.toFixed(4)},${stop.lng.toFixed(4)}|${dest.lat.toFixed(4)},${dest.lng.toFixed(4)}`;
+}
+
 export function clearTripRouteCaches(): void {
   tripCache.clear();
   legCache.clear();

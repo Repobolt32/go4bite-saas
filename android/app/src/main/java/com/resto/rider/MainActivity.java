@@ -1,6 +1,7 @@
 package com.resto.rider;
 
 import android.os.Bundle;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 import com.resto.rider.locationsync.LocationSyncPlugin;
@@ -19,7 +20,10 @@ public class MainActivity extends BridgeActivity {
     super.onStart();
     WebView webView = (WebView) this.bridge.getWebView();
     if (webView != null) {
-      webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+      WebSettings settings = webView.getSettings();
+      settings.setMediaPlaybackRequiresUserGesture(false);
+      settings.setDomStorageEnabled(true);
+      settings.setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
     }
   }
 }

@@ -171,7 +171,6 @@ describe('getLostBatchAlerts', () => {
     expect(alert.riderName).toBe('Rider X');
     expect(alert.orderAId).toBe(ORDER_A_ID);
     expect(alert.orderBId).toBe(ORDER_B_ID);
-    expect(alert.ownerSaving).toBeGreaterThanOrEqual(0);
     expect(typeof alert.tripKm).toBe('number');
   });
 
@@ -347,6 +346,25 @@ describe('combineHeldPair', () => {
     expect(mocks.mockRpc).toHaveBeenCalledWith(
       'join_batch_held_pair',
       expect.objectContaining({ p_order_a_id: ORDER_A_ID, p_order_b_id: ORDER_B_ID }),
+    );
+  });
+
+  it('rounds the batched trip duration before writing stop-2 duration_seconds (T-006 class)', async () => {
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: heldRowA, error: null })
+      .mockResolvedValueOnce({ data: heldRowB, error: null })
+      .mockResolvedValueOnce({ data: activeRiderRow, error: null });
+    tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({
+      ...tripRoute,
+      durationSeconds: 400.6,
+    });
+    mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+    const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
+    expect(result.success).toBe(true);
+    expect(mocks.mockUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ duration_seconds: 401 }),
+      { count: 'exact' },
     );
   });
 

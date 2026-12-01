@@ -19,8 +19,8 @@ import {
   getGoogleMapsRouteData,
   getGoogleMapsTripRouteData,
   getGoogleMapsRouteMatrixData,
-  fetchRoutePolyline,
 } from '@/app/actions/distanceActions';
+import { fetchRoutePolyline } from '@/lib/routePolyline';
 
 describe('distanceActions', () => {
   let originalApiKey: string | undefined;

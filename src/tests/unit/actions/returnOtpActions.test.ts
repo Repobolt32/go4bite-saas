@@ -57,11 +57,58 @@ describe('ensureReturnOtp / getOrderReturnOtp / verifyReturnHandbackOtp', () => 
   it('getOrderReturnOtp decrypts the code for the owner panel', async () => {
     const { encryptPickupOtp } = await import('@/lib/pickupOtp');
     mocks.from.mockImplementation(() => chain({
-      otp_code_enc: encryptPickupOtp('123456'), attempts: 0, locked_until: null, expires_at: null,
+      otp_code_enc: encryptPickupOtp('123456'), attempts: 0, locked_until: null,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
     }));
     const res = await getOrderReturnOtp(ORDER);
     expect(res.success).toBe(true);
     expect(res.data?.otp).toBe('123456');
+  });
+
+  it('refreshes an expired code so the owner re-show is usable', async () => {
+    const { encryptPickupOtp, hashPickupOtp } = await import('@/lib/pickupOtp');
+    const selectChain = chain({
+      otp_code_enc: encryptPickupOtp('123456'), attempts: 3, locked_until: null,
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const upsertChain = chain({});
+    let callIdx = 0;
+    mocks.from.mockImplementation(() => {
+      callIdx += 1;
+      return callIdx === 1 ? selectChain : upsertChain;
+    });
+
+    const res = await getOrderReturnOtp(ORDER);
+    expect(res.success).toBe(true);
+    const fresh = res.data?.otp as string;
+    expect(fresh).toMatch(/^\d{4,10}$/);
+    expect(fresh).not.toBe('123456');
+    expect(new Date(res.data?.expiresAt as string).getTime()).toBeGreaterThan(Date.now());
+    expect(res.data?.attempts).toBe(0);
+    expect(upsertChain.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        order_id: ORDER,
+        otp_code: hashPickupOtp(fresh, ORDER),
+        attempts: 0,
+        locked_until: null,
+      }),
+      { onConflict: 'order_id' }
+    );
+  });
+
+  it('does not rotate an expired code while the attempt lockout is active', async () => {
+    const { encryptPickupOtp } = await import('@/lib/pickupOtp');
+    const onlyChain = chain({
+      otp_code_enc: encryptPickupOtp('123456'), attempts: 3,
+      locked_until: new Date(Date.now() + 60_000).toISOString(),
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    mocks.from.mockImplementation(() => onlyChain);
+
+    const res = await getOrderReturnOtp(ORDER);
+    expect(res.success).toBe(true);
+    expect(res.data?.otp).toBe('123456');
+    expect(onlyChain.upsert).not.toHaveBeenCalled();
   });
 
   it('verifyReturnHandbackOtp stamps handed_back_at and does NOT resolve the return', async () => {

@@ -385,4 +385,68 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
 
     view!.unmount();
   });
+
+  it('does not navigate when the server reports the payment is being refunded', async () => {
+    mockCreateOrder.mockResolvedValueOnce({
+      success: true,
+      data: { id: 'order-online-refund-1' },
+    });
+    mockQuoteOrder.mockResolvedValueOnce({
+      success: true,
+      data: { total_amount: 480, delivery_fee: 30, distance_km: 0, discount_amount: 0 },
+    });
+    process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID = 'rzp_test_123456';
+    mockGenerateRazorpayOrder.mockResolvedValueOnce({
+      success: true,
+      razorpayOrderId: 'rzp_order_refund_1',
+      amount: 48000,
+      currency: 'INR',
+    });
+    mockVerifyPaymentSignature.mockResolvedValueOnce({
+      success: true,
+      message: 'Cancelled order — flagged requires_refund',
+      data: { outcome: 'refund_pending' },
+    });
+
+    let razorpayOptions: Record<string, unknown> & { handler: (res: unknown) => Promise<void> } | null = null;
+    (window as unknown as { Razorpay: unknown }).Razorpay = vi.fn().mockImplementation(function (options: typeof razorpayOptions) {
+      razorpayOptions = options;
+      return { open: vi.fn(), on: vi.fn() };
+    });
+
+    localStorage.setItem(
+      CUSTOMER_CACHE_KEY,
+      JSON.stringify({
+        name: 'Priya Sharma',
+        phone: '9876543210',
+        address: '45 Lake View Road',
+        lat: 28.5355,
+        lng: 77.3910,
+        savedAt: Date.now(),
+      }),
+    );
+
+    let view: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<CheckoutForm />);
+    });
+
+    const form = screen.getByRole('button', { name: /Pay & Order/i }).closest('form')!;
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(razorpayOptions).not.toBeNull();
+
+    await act(async () => {
+      await razorpayOptions!.handler({
+        razorpay_payment_id: 'pay_refund_1',
+        razorpay_order_id: 'rzp_order_refund_1',
+        razorpay_signature: 'sig_refund_1',
+      });
+    });
+
+    expect(screen.getByText(/refund is being processed automatically/i)).toBeInTheDocument();
+    expect(mockPush).not.toHaveBeenCalled();
+    view!.unmount();
+  });
 });

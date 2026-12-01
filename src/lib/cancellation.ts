@@ -31,7 +31,7 @@ export interface CancellationRefundInput {
   totalAmount: number;
   taxEnabled: boolean;
   gstRate?: number;
-  fee?: number;
+  fee?: number | null;
   taxMode?: 'exclusive' | 'inclusive';
 }
 
@@ -39,6 +39,8 @@ export interface CancellationRefund {
   refundAmount: number;
   keptDeliveryFee: number;
   foodGst: number;
+  /** Flat fee retained by the restaurant for this cancellation (0 at stage 0). */
+  cancellationFee: number;
 }
 
 /** Display-ready refund breakdown for the customer's pre-cancel confirmation. */
@@ -48,10 +50,15 @@ export interface CancelRefundPreview extends CancellationRefund {
 }
 
 export function computeCancellationRefund(input: CancellationRefundInput): CancellationRefund {
-  const fee = round2(input.fee ?? CANCELLATION_FEE);
-  const keptDeliveryFee = round2(input.deliveryFee ?? 0);
+  const total = Math.max(0, round2(input.totalAmount));
+  const rawFee = input.fee ?? CANCELLATION_FEE;
+  const configuredFee = Number.isFinite(rawFee) ? Math.max(0, round2(rawFee)) : 0;
+  const appliedFee = round2(Math.min(configuredFee, total));
+  const afterFee = Math.max(0, round2(total - appliedFee));
+  const delivery = Math.max(0, round2(input.deliveryFee ?? 0));
   const taxMode = input.taxMode ?? 'inclusive';
 
+  let foodGst = 0;
   if (taxMode === 'exclusive') {
     const bill = computeBillMath({
       itemsSubtotal: input.itemsSubtotal,
@@ -61,40 +68,26 @@ export function computeCancellationRefund(input: CancellationRefundInput): Cance
       taxEnabled: input.taxEnabled,
       gstRate: input.gstRate,
     });
-    const foodGst = bill.taxTotal;
-    switch (input.stage) {
-      case 0:
-        return { refundAmount: Math.max(0, round2(input.totalAmount)), keptDeliveryFee: 0, foodGst };
-      case 1:
-        return { refundAmount: Math.max(0, round2(input.totalAmount - fee)), keptDeliveryFee: 0, foodGst };
-      case 2:
-        return { refundAmount: Math.max(0, round2(bill.taxable + bill.taxTotal)), keptDeliveryFee, foodGst };
-      case 3:
-      default:
-        return { refundAmount: Math.max(0, round2(bill.taxable)), keptDeliveryFee, foodGst };
-    }
+    foodGst = bill.taxTotal;
+  } else if (input.taxEnabled) {
+    const taxable = round2(round2(input.itemsSubtotal) - round2(input.discountAmount ?? 0));
+    const rate = Number(input.gstRate) > 0 ? Number(input.gstRate) : 5;
+    foodGst = round2((taxable * rate) / (100 + rate));
   }
 
-  const taxable = round2(round2(input.itemsSubtotal) - round2(input.discountAmount ?? 0));
-  const rate = Number(input.gstRate) > 0 ? Number(input.gstRate) : 5;
-  let taxIncl = 0;
-  let baseIncl = taxable;
-  if (input.taxEnabled) {
-    taxIncl = round2((taxable * rate) / (100 + rate));
-    baseIncl = round2(taxable - taxIncl);
+  if (input.stage === 0) {
+    return { refundAmount: total, keptDeliveryFee: 0, foodGst, cancellationFee: 0 };
   }
-  const foodGst = taxIncl;
-  switch (input.stage) {
-    case 0:
-      return { refundAmount: Math.max(0, round2(input.totalAmount)), keptDeliveryFee: 0, foodGst };
-    case 1:
-      return { refundAmount: Math.max(0, round2(input.totalAmount - fee)), keptDeliveryFee: 0, foodGst };
-    case 2:
-      return { refundAmount: Math.max(0, round2(taxable)), keptDeliveryFee, foodGst };
-    case 3:
-    default:
-      return { refundAmount: Math.max(0, round2(baseIncl)), keptDeliveryFee, foodGst };
+  if (input.stage === 1 || input.stage === 2) {
+    return { refundAmount: afterFee, keptDeliveryFee: 0, foodGst, cancellationFee: appliedFee };
   }
+  const keptDeliveryFee = round2(Math.min(delivery, afterFee));
+  return {
+    refundAmount: Math.max(0, round2(afterFee - keptDeliveryFee)),
+    keptDeliveryFee,
+    foodGst,
+    cancellationFee: appliedFee,
+  };
 }
 
 export interface OrderCancellationInput {
@@ -107,6 +100,7 @@ export interface OrderCancellationInput {
   totalAmount?: number | null;
   taxEnabled: boolean;
   gstRate?: number | null;
+  fee?: number | null;
   /** Optional pre-resolved stage, so a caller can fetch tax config only for stages 2-3. */
   stage?: CancelStage;
   taxMode?: 'exclusive' | 'inclusive';
@@ -139,6 +133,7 @@ export function computeOrderCancellation(input: OrderCancellationInput): OrderCa
     totalAmount: Number(input.totalAmount ?? 0),
     taxEnabled: input.taxEnabled,
     gstRate: Number(input.gstRate ?? 0),
+    fee: input.fee ?? undefined,
     taxMode: input.taxMode ?? 'inclusive',
   });
 

@@ -84,14 +84,22 @@ describe('VC-3.4: webhook events are deduplicated by x-razorpay-event-id', () =>
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
-    mocks.mockRpc.mockResolvedValue({ data: true, error: null });
+    mocks.mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_webhook_event') return { data: 'claimed', error: null };
+      return { data: true, error: null };
+    });
   });
 
   it('applies a provider event at most once (duplicate replay is an idempotent 200)', async () => {
     const { mockUpdate } = setupOrderMocks();
-    mocks.mockRpc
-      .mockResolvedValueOnce({ data: true, error: null })
-      .mockResolvedValueOnce({ data: false, error: null });
+    let claimCalls = 0;
+    mocks.mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_webhook_event') {
+        claimCalls += 1;
+        return { data: claimCalls === 1 ? 'claimed' : 'duplicate', error: null };
+      }
+      return { data: true, error: null };
+    });
 
     const first = await POST(createRequest('evt_replay_1'));
     const second = await POST(createRequest('evt_replay_1'));
@@ -101,6 +109,7 @@ describe('VC-3.4: webhook events are deduplicated by x-razorpay-event-id', () =>
     expect(mocks.mockRpc).toHaveBeenCalledWith('claim_webhook_event', {
       p_event_id: 'evt_replay_1',
       p_event_type: 'payment.captured',
+      p_payload: capturedEvent,
     });
     expect(mockUpdate).toHaveBeenCalledTimes(1);
   });
@@ -117,9 +126,12 @@ describe('VC-3.4: webhook events are deduplicated by x-razorpay-event-id', () =>
   it('does not double-process concurrent duplicate events', async () => {
     const { mockUpdate } = setupOrderMocks();
     let claims = 0;
-    mocks.mockRpc.mockImplementation(async () => {
-      claims += 1;
-      return claims === 1 ? { data: true, error: null } : { data: false, error: null };
+    mocks.mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_webhook_event') {
+        claims += 1;
+        return { data: claims === 1 ? 'claimed' : 'duplicate', error: null };
+      }
+      return { data: true, error: null };
     });
 
     const [a, b] = await Promise.all([

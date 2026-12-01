@@ -180,4 +180,26 @@ describe('Track order page — map background + sheet layout', () => {
     await screen.findByText('Order Summary');
     expect(screen.queryByTestId('tracking-gst-row')).not.toBeInTheDocument();
   });
+
+  it('stops polling once the order reaches a terminal status', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getOrderTrackingData.mockResolvedValue({
+        success: true,
+        order: { ...baseOrder, order_status: 'delivered' },
+        serverNow: new Date().toISOString(),
+        riderLocation: null,
+      });
+
+      await act(async () => { render(<SingleOrderPage />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const callsAfterLoad = mocks.getOrderTrackingData.mock.calls.length;
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+
+      expect(mocks.getOrderTrackingData.mock.calls.length).toBe(callsAfterLoad);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

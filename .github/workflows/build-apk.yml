@@ -46,9 +46,16 @@ jobs:
       - name: Create empty web assets directory for Capacitor
         run: mkdir -p out
 
+      - name: Validate CAPACITOR_SERVER_URL secret
+        env:
+          CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
+        run: |
+          if [ -z "$CAPACITOR_SERVER_URL" ]; then
+            echo "::error::CAPACITOR_SERVER_URL secret is not configured! Refusing to build APK without a target server URL."
+            exit 1
+          fi
+
       - name: Sync Android Platform
-        # Baked into the WebView shell at sync time; falls back to
-        # http://localhost:3000 when the secret is missing (dev builds).
         env:
           CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
         run: |
@@ -58,6 +65,9 @@ jobs:
             npx cap add android
             npx cap sync android
           fi
+
+      - name: Verify Baked Capacitor Config
+        run: node scripts/check-capacitor-config.mjs
 
       - name: Build Android App (Assemble Debug)
         run: |

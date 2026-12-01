@@ -25,21 +25,23 @@ describe('computeCancellationRefund exclusive', () => {
   it('stage 1 subtracts the fee', () => {
     expect(computeCancellationRefund({ ...exclusiveBase, stage: 1, fee: 30 }).refundAmount).toBe(220);
   });
-  it('stage 2 refunds food incl GST (taxable + taxTotal)', () => {
+  it('stage 2 refunds full total when fee is 0 (no delivery fee kept)', () => {
     const r = computeCancellationRefund({ ...exclusiveBase, stage: 2 });
+    expect(r.refundAmount).toBe(250);
+    expect(r.keptDeliveryFee).toBe(0);
+    expect(r.foodGst).toBe(10);
+    expect(r.cancellationFee).toBe(0);
+  });
+  it('stage 3 keeps delivery fee (exclusive)', () => {
+    const r = computeCancellationRefund({ ...exclusiveBase, stage: 3 });
     expect(r.refundAmount).toBe(210);
     expect(r.keptDeliveryFee).toBe(40);
     expect(r.foodGst).toBe(10);
-  });
-  it('stage 3 refunds food excl GST (taxable)', () => {
-    const r = computeCancellationRefund({ ...exclusiveBase, stage: 3 });
-    expect(r.refundAmount).toBe(200);
-    expect(r.keptDeliveryFee).toBe(40);
-    expect(r.foodGst).toBe(10);
+    expect(r.cancellationFee).toBe(0);
   });
   it('tax disabled: zero tax in exclusive mode', () => {
     const base = { itemsSubtotal: 200, discountAmount: 0, deliveryFee: 40, totalAmount: 240, taxEnabled: false, gstRate: 5, taxMode: 'exclusive' as const };
-    expect(computeCancellationRefund({ ...base, stage: 2 }).refundAmount).toBe(200);
+    expect(computeCancellationRefund({ ...base, stage: 2 }).refundAmount).toBe(240);
     expect(computeCancellationRefund({ ...base, stage: 3 }).refundAmount).toBe(200);
     expect(computeCancellationRefund({ ...base, stage: 2 }).foodGst).toBe(0);
   });
@@ -53,18 +55,18 @@ describe('computeCancellationRefund legacy inclusive', () => {
   it('stage 1 subtracts the fee', () => {
     expect(computeCancellationRefund({ ...legacyBase, stage: 1, fee: 30 }).refundAmount).toBe(210);
   });
-  it('stage 2 refunds food incl embedded GST = taxable = 200', () => {
-    expect(computeCancellationRefund({ ...legacyBase, stage: 2 }).refundAmount).toBe(200);
+  it('stage 2 refunds full total when fee is 0 (inclusive)', () => {
+    expect(computeCancellationRefund({ ...legacyBase, stage: 2 }).refundAmount).toBe(240);
   });
-  it('stage 3 refunds food excl GST = 190.48 (inclusive extract)', () => {
-    expect(computeCancellationRefund({ ...legacyBase, stage: 3 }).refundAmount).toBeCloseTo(190.48, 2);
+  it('stage 3 keeps delivery fee (inclusive)', () => {
+    expect(computeCancellationRefund({ ...legacyBase, stage: 3 }).refundAmount).toBe(200);
   });
   it('explicit taxMode inclusive matches default', () => {
-    expect(computeCancellationRefund({ ...legacyBase, stage: 3, taxMode: 'inclusive' }).refundAmount).toBeCloseTo(190.48, 2);
+    expect(computeCancellationRefund({ ...legacyBase, stage: 3, taxMode: 'inclusive' }).refundAmount).toBe(200);
   });
   it('tax disabled: zero tax in inclusive mode', () => {
     const base = { itemsSubtotal: 200, discountAmount: 0, deliveryFee: 40, totalAmount: 240, taxEnabled: false, gstRate: 5 };
-    expect(computeCancellationRefund({ ...base, stage: 2 }).refundAmount).toBe(200);
+    expect(computeCancellationRefund({ ...base, stage: 2 }).refundAmount).toBe(240);
     expect(computeCancellationRefund({ ...base, stage: 3 }).refundAmount).toBe(200);
     expect(computeCancellationRefund({ ...base, stage: 2 }).foodGst).toBe(0);
   });
@@ -76,16 +78,29 @@ describe('cancellation refund matrix (locked)', () => {
     const refund = (stage: 0 | 1 | 2 | 3, fee = 0) => computeCancellationRefund({ ...base, stage, fee }).refundAmount;
     expect(refund(0)).toBe(130);
     expect(refund(1, 20)).toBe(110);
-    expect(refund(2)).toBe(100);
-    expect(refund(3)).toBeCloseTo(95.24, 2);
+    expect(refund(2)).toBe(130);
+    expect(refund(3)).toBe(100);
   });
 
-  it('stages 2-3 keep the delivery fee and refund less than the total', () => {
+  it('stage 2 keeps nothing; stage 3 keeps at most the delivery fee', () => {
     const base = { itemsSubtotal: 100, discountAmount: 0, deliveryFee: 30, totalAmount: 130, taxEnabled: true, gstRate: 5 };
-    for (const stage of [2, 3] as const) {
-      const r = computeCancellationRefund({ ...base, stage });
-      expect(r.keptDeliveryFee).toBe(30);
-      expect(r.refundAmount).toBeLessThan(base.totalAmount);
-    }
+    const s2 = computeCancellationRefund({ ...base, stage: 2 });
+    expect(s2.keptDeliveryFee).toBe(0);
+    expect(s2.refundAmount).toBe(130);
+    const s3 = computeCancellationRefund({ ...base, stage: 3 });
+    expect(s3.keptDeliveryFee).toBe(30);
+    expect(s3.refundAmount).toBe(100);
+  });
+
+  it('retains the configured flat fee at stages 1-3 and reports it', () => {
+    const base = { itemsSubtotal: 200, discountAmount: 0, deliveryFee: 40, totalAmount: 240, taxEnabled: true, gstRate: 5 };
+    const s0 = computeCancellationRefund({ ...base, stage: 0, fee: 30 });
+    expect(s0).toMatchObject({ refundAmount: 240, keptDeliveryFee: 0, cancellationFee: 0 });
+    const s1 = computeCancellationRefund({ ...base, stage: 1, fee: 30 });
+    expect(s1).toMatchObject({ refundAmount: 210, keptDeliveryFee: 0, cancellationFee: 30 });
+    const s2 = computeCancellationRefund({ ...base, stage: 2, fee: 30 });
+    expect(s2).toMatchObject({ refundAmount: 210, keptDeliveryFee: 0, cancellationFee: 30 });
+    const s3 = computeCancellationRefund({ ...base, stage: 3, fee: 30 });
+    expect(s3).toMatchObject({ refundAmount: 170, keptDeliveryFee: 40, cancellationFee: 30 });
   });
 });

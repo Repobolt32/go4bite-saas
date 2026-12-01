@@ -41,7 +41,7 @@ vi.mock('razorpay', () => {
   return { default: MockRazorpay };
 });
 
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (fn: unknown) => fn }));
 
 vi.mock('next/headers', () => ({
   cookies: vi.fn().mockResolvedValue({ set: vi.fn(), get: vi.fn(), delete: vi.fn() }),
@@ -211,7 +211,7 @@ describe('NEW-B — partial refund in first sweep must not close as fully refund
 
     // Provider: full payment 24000 paise, only 4000 paise refunded so far.
     razorpayPkg.fetch.mockResolvedValue({ id: 'pay_stuck_1', amount: 24000, amount_refunded: 4000 });
-    razorpayPkg.refund.mockResolvedValue({ id: 'rfnd_y' });
+    razorpayPkg.refund.mockResolvedValue({ id: 'rfnd_y', status: 'processed' });
 
     const updates: Record<string, unknown>[] = [];
     db.from.mockImplementation(() => ({

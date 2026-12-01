@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_RIDER_PAYOUT,
   calculateRiderPayout,
+  hasSettlementActivity,
   payoutConfigFromRow,
   validateRiderPayoutConfig,
   type RiderPayoutConfig,
@@ -77,5 +78,32 @@ describe('payoutConfigFromRow', () => {
       rider_pay_up_to_3_5_km: 40,
       rider_pay_per_km: 1,
     })).toEqual(DEFAULT_RIDER_PAYOUT);
+  });
+});
+
+describe('hasSettlementActivity', () => {
+  it('is true whenever at least one delivered row exists', () => {
+    expect(hasSettlementActivity([{ rider_earning: 0 }], [], [])).toBe(true);
+  });
+
+  it('is true for a non-zero cancelled-after-pickup earning', () => {
+    expect(hasSettlementActivity([], [{ rider_earning: 49 }], [])).toBe(true);
+    expect(hasSettlementActivity([], [{ rider_earning: 0 }], [])).toBe(false);
+  });
+
+  it('is true only for returned rows carrying a non-zero return leg', () => {
+    expect(hasSettlementActivity([], [], [
+      { status: 'returned', return_leg_earning: 49, penalty_amount: 0 },
+    ])).toBe(true);
+    expect(hasSettlementActivity([], [], [
+      { status: 'returned', return_leg_earning: 0, penalty_amount: 0 },
+    ])).toBe(false);
+    expect(hasSettlementActivity([], [], [
+      { status: 'force_closed', return_leg_earning: 49, penalty_amount: 100 },
+    ])).toBe(false);
+  });
+
+  it('is false when there are no rows at all', () => {
+    expect(hasSettlementActivity([], [], [])).toBe(false);
   });
 });

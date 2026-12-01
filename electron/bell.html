@@ -120,12 +120,15 @@
 
     let currentOrderId = null;
 
-    let ringAudio = null;
+    let ringAudio = new Audio('assets/new-order.mp3');
+    ringAudio.preload = 'auto';
+    ringAudio.loop = true;
 
     // Create a single persistent Audio instance — prevents Chromium audio backend leaks
     function ensureAudio() {
       if (!ringAudio) {
         ringAudio = new Audio('assets/new-order.mp3');
+        ringAudio.preload = 'auto';
         ringAudio.loop = true;
       }
       return ringAudio;

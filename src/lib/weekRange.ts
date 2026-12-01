@@ -39,3 +39,26 @@ export function isMondayDate(dateStr: string): boolean {
   if (!DATE_RE.test(dateStr)) return false;
   return new Date(`${dateStr}T00:00:00Z`).getUTCDay() === 1;
 }
+
+export function getCurrentMonthRange(now?: Date): {
+  monthStart: string;
+  monthEnd: string;
+  monthStartIso: string;
+} {
+  const base = now ?? new Date();
+  const indiaTime = new Date(base.getTime() + 5.5 * 60 * 60 * 1000);
+  const year = indiaTime.getUTCFullYear();
+  const month = indiaTime.getUTCMonth();
+  const start = new Date(Date.UTC(year, month, 1));
+  const end = new Date(Date.UTC(year, month + 1, 0));
+
+  const fmt = (d: Date) => d.toISOString().split('T')[0];
+  const monthStart = fmt(start);
+
+  return {
+    monthStart,
+    monthEnd: fmt(end),
+    monthStartIso: new Date(`${monthStart}T00:00:00+05:30`).toISOString(),
+  };
+}
+

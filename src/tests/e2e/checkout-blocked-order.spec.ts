@@ -14,9 +14,14 @@ test.describe('checkout blocked when license is locked', () => {
     test.setTimeout(120000);
     await seedLicense({ active: false, plan_expiry: daysFromToday(-10) });
 
+    // Home shows the banner variant (HomeClient): menu stays browsable with a
+    // "not accepting orders" alert; the full page lock only replaces checkout.
     await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await expect(page.locator('h1', { hasText: 'temporarily unavailable' })).toBeVisible({ timeout: 30000 });
-    await expect(page.getByText(/call us directly to place your order/i)).toBeVisible();
+    const banner = page
+      .locator('[role="alert"]')
+      .filter({ hasText: 'is not accepting online orders right now' });
+    await expect(banner.getByText(/call us to place an order/i)).toBeVisible({ timeout: 30000 });
+    await expect(banner.getByRole('link', { name: /Call \d/ })).toBeVisible();
   });
 
   test('locked → the /checkout route itself shows the lock instead of a silent hang', async ({ page }) => {

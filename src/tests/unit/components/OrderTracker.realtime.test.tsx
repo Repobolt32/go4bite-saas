@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import OrderTracker from '@/components/OrderTracker';
 
@@ -50,7 +50,7 @@ describe('OrderTracker rider tracking source (P1)', () => {
     expect(hoisted.channel).not.toHaveBeenCalled();
   });
 
-  it('renders the rider dot and live status from the server-action poll prop', () => {
+  it('renders the rider dot and live status from the server-action poll prop', async () => {
     render(
       <OrderTracker
         orderId="order-1"
@@ -63,7 +63,8 @@ describe('OrderTracker rider tracking source (P1)', () => {
       />,
     );
 
-    expect(screen.getByTestId('live-rider-map')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('show-map-button'));
+    expect(await screen.findByTestId('live-rider-map')).toBeTruthy();
     expect(screen.getByText('Live Sync: Active')).toBeTruthy();
   });
 

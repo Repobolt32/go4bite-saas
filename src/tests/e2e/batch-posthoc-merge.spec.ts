@@ -15,28 +15,27 @@ import { mintAdminToken } from './authTokens';
 //   Case 4 (blocked): direct RPC merge of an opposite-direction pair raises.
 //   Case 5 (display): single-# order numbers everywhere both roles look.
 //
-// Pricing (public price list, src/lib/pricing.ts — independent copy, never
+// Rider payout (src/lib/riderPayout.ts defaults — independent copy, never
 // import app code here). Probed live road distances (TWO_WHEELER,
 // SHORTER_DISTANCE, same call createOrder makes at checkout):
 //   resto->M1A = 3.070 km, resto->M1B = 3.260 km, M1A->M1B = 0.801 km.
 // Seed distances MUST equal those road distances: createOrder stores the Maps
 // route distance, and the SQL 1.4x detour guard compares the live trip
 // (3.871 km) against them (cap = 1.4 x 3.26 = 4.564).
-function deliveryFeeSlab(d: number): number {
+function riderPayoutSlab(d: number): number {
   if (d <= 2) return 30;
-  if (d <= 3) return 35;
-  if (d <= 5) return 45;
-  return 15 + Math.ceil(d - 5) * 7;
+  if (d <= 3.5) return 40;
+  return Math.ceil(12 * d - 1e-9);
 }
 
 // Stored leg distances (road km, as createOrder would store them)
 const DIST_A = 3.07;
 const DIST_B = 3.26;
-const SOLO_A = deliveryFeeSlab(DIST_A) + Math.ceil(DIST_A) * 2; // 53
-const SOLO_B = deliveryFeeSlab(DIST_B) + Math.ceil(DIST_B) * 2; // 53
-const SOLO_TOTAL = SOLO_A + SOLO_B; // 106
+const SOLO_A = riderPayoutSlab(DIST_A); // 40
+const SOLO_B = riderPayoutSlab(DIST_B); // 40
+const SOLO_TOTAL = SOLO_A + SOLO_B; // 80
 // Trip total T comes from the LIVE Maps route (cannot be hardcoded); the spec
-// parses it from the banner and asserts T + saving == 75 and T < 75.
+// parses it from the banner and asserts T equals the two solo legs.
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey =
@@ -58,7 +57,6 @@ const riders: Record<string, SeedRider> = {};
 const orderIds: Record<string, string> = {};
 // Banner-parsed figures from Case 1 (shared with settlement assertions)
 let tripTotal = 0;
-let tripSaving = 0;
 // Actual merged payout (stored earnings sum), Case 1
 let mergedTotal = 0;
 let settleDialogQuote = '';
@@ -221,7 +219,7 @@ async function assertNoDoubleHash(page: Page): Promise<void> {
 }
 
 test.describe.serial('Post-hoc merge E2E', () => {
-  test('Case 1: alert discloses real saving, merge creates one trip', async ({ page }) => {
+  test('Case 1: alert shows solo and trip prices, merge creates one trip', async ({ page }) => {
     test.setTimeout(120000);
     const mergeFailures: string[] = [];
     page.on('dialog', async (dialog) => {
@@ -238,37 +236,28 @@ test.describe.serial('Post-hoc merge E2E', () => {
     // pair (M1A or M1B), not a hardcoded sibling.
     const card = page
       .locator('.glass-card', { hasText: `${TAG}_M1` })
-      .filter({ hasText: 'Both stops already with' })
+      .filter({ hasText: 'Solo ₹' })
       .first();
     await expect(card).toBeVisible({ timeout: 40000 });
-    const bannerText = (await card.locator('text=Both stops already with').innerText()) || '';
-    expect(bannerText).toContain(riders.r1.name);
-    // Banner and figures share one mergeAlert, but that alert map refreshes
-    // on its own cycle and can flap between the banner read and the figures
-    // read — poll the card for the disclosure figures instead of one read.
+    // Banner figures refresh on their own cycle, so poll the card instead of
+    // one read.
     let soloMatch: RegExpMatchArray | null = null;
-    let saveMatch: RegExpMatchArray | null = null;
     await expect
       .poll(async () => {
         const text = (await card.first().innerText().catch(() => '')) || '';
         soloMatch = text.match(/Solo ₹(\d+)\+₹(\d+) → Trip ₹(\d+)/);
-        saveMatch = text.match(/saves ₹(\d+)/);
-        return soloMatch !== null && saveMatch !== null;
+        return soloMatch !== null;
       }, { timeout: 30000, intervals: [500] })
       .toBe(true);
     // Angular gating was removed by 79e0ebb (route-based batching) — no
     // direction figure is rendered anymore.
     expect(soloMatch).not.toBeNull();
-    expect(saveMatch).not.toBeNull();
     const [, soloA, soloB, trip] = soloMatch!.map(Number);
     tripTotal = trip;
-    tripSaving = Number(saveMatch![1]);
     // Independently-known solo legs from pricing slabs (spec, not app code).
     expect(soloA).toBe(SOLO_A);
     expect(soloB).toBe(SOLO_B);
-    // Disclosure is self-consistent: trip + saving == solo total, saving real.
-    expect(tripTotal + tripSaving).toBe(SOLO_TOTAL);
-    expect(tripTotal).toBeLessThan(SOLO_TOTAL);
+    expect(tripTotal).toBe(SOLO_TOTAL);
 
     await assertNoDoubleHash(page);
 
@@ -311,39 +300,38 @@ test.describe.serial('Post-hoc merge E2E', () => {
     // merge was priced on; fees come from the stored solo legs.
     const { data: batch } = await supabase
       .from('batches')
-      .select('trip_distance_km, trip_dead_miles')
+      .select('trip_dead_miles')
       .eq('id', merged![0].batch_id)
       .single();
     expect(batch).not.toBeNull();
     const liveTripDead = batch!.trip_dead_miles as number;
-    expect(liveTripDead).toBe(Math.ceil(batch!.trip_distance_km as number) * 2);
-    const expectedSum = deliveryFeeSlab(DIST_A) + deliveryFeeSlab(DIST_B) + liveTripDead;
+    const expectedSum = SOLO_A + SOLO_B + liveTripDead;
     expect(storedSum).toBe(expectedSum);
-    // The merge REALLY saved money vs the two solos.
-    const realizedSaving = SOLO_TOTAL - storedSum;
-    expect(realizedSaving).toBeGreaterThan(0);
+    // Trip payout must never exceed the two solo legs.
+    const payoutDelta = SOLO_TOTAL - storedSum;
+    expect(payoutDelta).toBeGreaterThanOrEqual(0);
     mergedTotal = storedSum;
     test.info().annotations.push({
-      type: 'realized-saving',
-      description: `solo ${SOLO_TOTAL} -> merged ${storedSum} (saved ${realizedSaving}; disclosed ${tripSaving})`,
+      type: 'payout-delta',
+      description: `solo ${SOLO_TOTAL} -> merged ${storedSum} (delta ${payoutDelta})`,
     });
     // Disclosure accuracy (recorded, non-blocking): the banner priced the trip
-    // on a haversine estimate, the merge on the live road route. Road >=
-    // crow-flies, so any drift overstates the saving. Evidence for the report.
+    // on a haversine estimate, the merge on the live road route. Evidence for
+    // the report.
     test.info().annotations.push({
       type: 'disclosure-drift',
-      description: `banner trip ₹${tripTotal} (saves ₹${tripSaving}) vs merged ₹${storedSum} (saves ₹${realizedSaving})`,
+      description: `banner trip ₹${tripTotal} vs merged ₹${storedSum}`,
     });
     console.log(
-      `[disclosure-drift] banner trip=${tripTotal} saving=${tripSaving} | merged=${storedSum} realized=${realizedSaving}`,
+      `[disclosure-drift] banner trip=${tripTotal} | merged=${storedSum} delta=${payoutDelta}`,
     );
     // Banner is gone after the merge.
-    await expect(page.locator('text=Both stops already with')).toHaveCount(0, {
+    await expect(page.locator('text=Solo ₹')).toHaveCount(0, {
       timeout: 20000,
     });
   });
 
-  test('Case 1 (cont): rider sees ONE grouped trip card, dispatches, delivers both', async ({
+  test('Case 1 (cont): rider sees ONE grouped trip card, owner dispatches, rider delivers both', async ({
     page,
     browser,
   }) => {
@@ -364,8 +352,13 @@ test.describe.serial('Post-hoc merge E2E', () => {
 
       // The rider must be ONLINE or dispatchOrder's batch branch blocks the
       // dispatch (by design E4: never strand a trip on an offline rider).
-      await riderPage.locator('button:has-text("GO ONLINE")').click();
-      await expect(riderPage.locator('text=Online & Ready')).toBeVisible({
+      // The seed already sets is_online: true, so the toggle may render
+      // GO OFFLINE — only click it when the app shows the offline state.
+      const onlineIndicator = riderPage.locator('text=Online & Ready');
+      const goOnline = riderPage.locator('button:has-text("GO ONLINE")');
+      await expect(onlineIndicator.or(goOnline)).toBeVisible({ timeout: 15000 });
+      if (await goOnline.isVisible()) await goOnline.click();
+      await expect(onlineIndicator).toBeVisible({
         timeout: 15000,
       });
       // The toggle syncs to the DB async — wait for it, or the dispatch
@@ -384,9 +377,9 @@ test.describe.serial('Post-hoc merge E2E', () => {
         )
         .toBe(true);
 
-      // Pickup-OTP handover (b09c4a1): owner cards no longer dispatch a
-      // rider-held trip. The rider marks arrival, the owner reads the code,
-      // and the rider confirms it to move the whole batch out together.
+      // Stable pickup code: the owner card displays the visual code and the
+      // rider types it to dispatch the whole pair atomically. The rider no
+      // longer marks arrival or reads the code.
       const ownerDialogs: string[] = [];
       page.on('dialog', async (d) => {
         ownerDialogs.push(d.message());
@@ -403,37 +396,34 @@ test.describe.serial('Post-hoc merge E2E', () => {
       const tripText = (await riderPage.locator('body').innerText()) || '';
       expect(tripText).not.toContain('##');
 
-      const m1aStop = riderPage
-        .locator('div.mt-6.pt-6')
-        .filter({ hasText: `${TAG}_M1A` });
-      await m1aStop.locator('button:has-text("Arrived at restaurant")').click();
-      // The rider now SHOWS the code; the owner types it on the stop card.
-      const riderCodeEl = m1aStop
-        .locator('[data-testid="pickup-code-display"] p')
-        .first();
-      await expect(riderCodeEl).toBeVisible({ timeout: 30000 });
-      const pickupCode = (await riderCodeEl.innerText()).trim();
-      expect(pickupCode).toMatch(/^\d{4,6}$/);
+      // Retired arrival/verify controls must not come back.
+      await expect(
+        riderPage.locator('button:has-text("Arrived at restaurant")'),
+      ).toHaveCount(0);
+      await expect(stopCard.getByLabel('Owner pickup code')).toHaveCount(0);
 
-      const ownerCodeInput = stopCard.getByLabel('Owner pickup code');
-      await expect(ownerCodeInput).toBeVisible({ timeout: 30000 });
-      await ownerCodeInput.fill(pickupCode);
-      await stopCard.getByRole('button', { name: 'Verify' }).click();
       expect(ownerDialogs).toEqual([]);
-      // The owner's verification moves every stop in the batch out together.
+      const codePanel = stopCard.getByTestId('pickup-code-panel');
+      await expect(codePanel).toBeVisible({ timeout: 20000 });
+      const batchCode = (
+        await codePanel.locator('p').filter({ hasText: /^\d{6}$/ }).first().innerText()
+      ).trim();
+      expect(batchCode).toMatch(/^\d{6}$/);
+
+      // Scope to M1A's stop: each batch stop has its own order-bound code.
+      const m1aStop = riderPage.getByTestId(`rider-stop-${orderIds.M1A}`);
+      await m1aStop.getByLabel('Pickup code').fill(batchCode);
+      await m1aStop.getByRole('button', { name: /confirm pickup/i }).click();
+
       await expect
-        .poll(
-          async () =>
-            (
-              await supabase
-                .from('orders')
-                .select('id')
-                .in('id', [orderIds.M1A, orderIds.M1B])
-                .eq('order_status', 'out_for_delivery')
-            ).data?.length ?? 0,
-          { timeout: 45000 },
-        )
-        .toBe(2);
+        .poll(async () => {
+          const { data } = await supabase
+            .from('orders')
+            .select('id, order_status')
+            .in('id', [orderIds.M1A, orderIds.M1B]);
+          return data?.every((row) => row.order_status === 'out_for_delivery');
+        }, { timeout: 20000 })
+        .toBe(true);
 
       // Per-stop delivery actions, not a single shared button.
       await expect(
@@ -530,8 +520,15 @@ test.describe.serial('Post-hoc merge E2E', () => {
     const row = page.locator('tr', { hasText: riders.r1.phone });
     await expect(row).toBeVisible({ timeout: 30000 });
     const cells = await row.first().locator('td').allInnerTexts();
-    // cells: Rider | Orders | Delivery | Pickup | Bonus | Total Due | Action
-    const totalDue = Number(cells[5].replace(/[^0-9]/g, ''));
+    // Columns evolve (Penalty was added): resolve Balance by header, not index.
+    const headers = await row
+      .first()
+      .locator('xpath=ancestor::table')
+      .locator('thead th')
+      .allInnerTexts();
+    const balanceIdx = headers.findIndex((h) => /balance/i.test(h));
+    expect(balanceIdx).toBeGreaterThan(-1);
+    const totalDue = Number(cells[balanceIdx].replace(/[^0-9]/g, ''));
     // BUSINESS INVARIANT: the owner pays exactly the merged trip total —
     // not the solo total (the first-stop pickup must not be charged on top
     // of the trip earning that already carries the trip dead miles).
@@ -567,18 +564,17 @@ test.describe.serial('Post-hoc merge E2E', () => {
     // card in the pair; scope by the pair prefix, then require the banner.
     const card = page
       .locator('.glass-card', { hasText: `${TAG}_M2` })
-      .filter({ hasText: 'Both stops already with' })
+      .filter({ hasText: 'Solo ₹' })
       .first();
     await expect(card).toBeVisible({ timeout: 40000 });
-    await expect(card.locator('text=Both stops already with')).toBeVisible();
+    await expect(card.locator('text=/Solo ₹/')).toBeVisible();
     const figures = (await card.first().innerText()) || '';
     const soloMatch = figures.match(/Solo ₹(\d+)\+₹(\d+) → Trip ₹(\d+)/);
-    const saveMatch = figures.match(/saves ₹(\d+)/);
     expect(soloMatch).not.toBeNull();
-    expect(saveMatch).not.toBeNull();
     expect(Number(soloMatch![1])).toBe(SOLO_A);
     expect(Number(soloMatch![2])).toBe(SOLO_B);
-    expect(Number(soloMatch![3]) + Number(saveMatch![1])).toBe(SOLO_TOTAL);
+    expect(Number(soloMatch![3])).toBe(SOLO_TOTAL);
+    await expect(card.locator('button:has-text("Merge into 1 trip")')).toBeVisible();
     await assertNoDoubleHash(page);
   });
 
@@ -593,7 +589,7 @@ test.describe.serial('Post-hoc merge E2E', () => {
       const card = page.locator('.glass-card', { hasText: key });
       await expect(card.first()).toBeVisible();
       await expect(
-        card.first().locator('text=Both stops already with'),
+        card.first().locator('text=/Solo ₹/'),
       ).toHaveCount(0);
       await expect(
         card.first().locator('button:has-text("Merge into 1 trip")'),

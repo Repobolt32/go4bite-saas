@@ -249,6 +249,54 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
     expect(partialUpdate).toHaveProperty('refunded_amount', 617.74);
   });
 
+  it('BUG-A — pending receipt: order NOT marked refunded, stays refund_processing', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb(orderRow, updates);
+
+    razorpayPkg.fetch.mockResolvedValueOnce(cappedPayment(0));
+    // Razorpay normal-speed refunds are created 'pending' and can later fail.
+    razorpayPkg.refund.mockResolvedValueOnce({ id: 'rfnd_pending', amount: 63500, status: 'pending' });
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+
+    expect(result.success).toBe(true);
+    // The refund object is handed back; finalization is the webhook/sweep's job.
+    expect((result.data as { id?: string }).id).toBe('rfnd_pending');
+    // The atomic claim DID move the row to refund_processing…
+    expect(updates.find((u) => u.payment_status === 'refund_processing')).toBeDefined();
+    // …but nothing may close it without provider confirmation.
+    expect(updates.find((u) => u.payment_status === 'refunded')).toBeUndefined();
+  });
+
+  it('BUG-A — failed receipt: order NOT marked refunded, stays refund_processing', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb(orderRow, updates);
+
+    razorpayPkg.fetch.mockResolvedValueOnce(cappedPayment(0));
+    razorpayPkg.refund.mockResolvedValueOnce({ id: 'rfnd_failed', amount: 63500, status: 'failed' });
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+
+    expect(result.success).toBe(true);
+    expect(updates.find((u) => u.payment_status === 'refund_processing')).toBeDefined();
+    expect(updates.find((u) => u.payment_status === 'refunded')).toBeUndefined();
+  });
+
+  it('BUG-A — processed receipt: order marked refunded immediately', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb(orderRow, updates);
+
+    razorpayPkg.fetch.mockResolvedValueOnce(cappedPayment(0));
+    razorpayPkg.refund.mockResolvedValueOnce({ id: 'rfnd_ok', amount: 63500, status: 'processed' });
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+
+    expect(result.success).toBe(true);
+    const refunded = updates.find((u) => u.payment_status === 'refunded');
+    expect(refunded).toBeDefined();
+    expect(refunded).toHaveProperty('refunded_amount', 635);
+  });
+
   it('R-9 recovered — verify shows full refund landed, update payload contains refunded_amount equal to provider lifetime amount', async () => {
     const updates: Record<string, unknown>[] = [];
     stubDb(orderRow, updates);
@@ -266,45 +314,59 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
     expect(recoveredUpdate).toBeDefined();
     expect(recoveredUpdate).toHaveProperty('refunded_amount', 635);
   });
+
+  it('stage-3 stored refund nets the Razorpay fee before payout', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb({ ...orderRow, cancellation_stage: 3 }, updates);
+
+    razorpayPkg.fetch.mockResolvedValue(cappedPayment(0));
+    razorpayPkg.refund.mockResolvedValue({ id: 'rfnd_stage3', status: 'processed' });
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+
+    expect(result.success).toBe(true);
+    expect(razorpayPkg.refund).toHaveBeenCalledWith('pay_cap', expect.objectContaining({ amount: 62002 }));
+  });
 });
 
+/** Fake cron DB: refund_processing sweep (stateful), stale requires_refund claim. */
+function stubCronDb(updates: Record<string, unknown>[]) {
+  let status = 'requires_refund';
+  const staleOrder = () => ({
+    id: 'order-cap-cron',
+    razorpay_payment_id: 'pay_cap',
+    total_amount: 635,
+    order_status: 'cancelled',
+    delivered_at: null,
+    cancellation_refund_amount: 635,
+    restaurant_id: null,
+    updated_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+  });
+
+  db.from.mockImplementation(() => ({
+    select: vi.fn().mockReturnValue({
+      eq: vi.fn().mockImplementation((_col: string, val: string) => {
+        if (val === 'refund_processing') return qLink({ data: [], error: null });
+        if (status !== 'requires_refund')
+          return { lt: vi.fn().mockReturnValue(qLink({ data: [], error: null })) };
+        return { lt: vi.fn().mockReturnValue(qLink({ data: [staleOrder()], error: null })) };
+      }),
+    }),
+    update: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+      updates.push({ ...payload });
+      if (payload.payment_status === 'refund_processing') {
+        if (status !== 'requires_refund') return qLink({ data: [], error: null });
+        status = 'refund_processing';
+        return qLink({ data: [staleOrder()], error: null });
+      }
+      if (typeof payload.payment_status === 'string') status = payload.payment_status;
+      return qLink({ error: null, count: 1 });
+    }),
+  }));
+  return () => status;
+}
+
 describe('recoverStuckRefunds — failed gross refunds stay retryable (BUG-10 corrected)', () => {
-  function stubCronDb(updates: Record<string, unknown>[]) {
-    let status = 'requires_refund';
-    const staleOrder = () => ({
-      id: 'order-cap-cron',
-      razorpay_payment_id: 'pay_cap',
-      total_amount: 635,
-      order_status: 'cancelled',
-      delivered_at: null,
-      cancellation_refund_amount: 635,
-      restaurant_id: null,
-      updated_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
-    });
-
-    db.from.mockImplementation(() => ({
-      select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockImplementation((_col: string, val: string) => {
-          if (val === 'refund_processing') return qLink({ data: [], error: null });
-          if (status !== 'requires_refund')
-            return { lt: vi.fn().mockReturnValue(qLink({ data: [], error: null })) };
-          return { lt: vi.fn().mockReturnValue(qLink({ data: [staleOrder()], error: null })) };
-        }),
-      }),
-      update: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-        updates.push({ ...payload });
-        if (payload.payment_status === 'refund_processing') {
-          if (status !== 'requires_refund') return qLink({ data: [], error: null });
-          status = 'refund_processing';
-          return qLink({ data: [staleOrder()], error: null });
-        }
-        if (typeof payload.payment_status === 'string') status = payload.payment_status;
-        return qLink({ error: null, count: 1 });
-      }),
-    }));
-    return () => status;
-  }
-
   it('CASE A — gross refund rejected, nothing refunded: no close-out, row returns to requires_refund', async () => {
     const updates: Record<string, unknown>[] = [];
     const getStatus = stubCronDb(updates);
@@ -334,7 +396,7 @@ describe('recoverStuckRefunds — failed gross refunds stay retryable (BUG-10 co
       .mockResolvedValueOnce(cappedPayment(61774));
     razorpayPkg.refund
       .mockRejectedValueOnce(thrownRefundError)
-      .mockResolvedValueOnce({ id: 'rfnd_topup' });
+      .mockResolvedValueOnce({ id: 'rfnd_topup', amount: 1726, status: 'processed' });
 
     const result = await recoverStuckRefunds();
 
@@ -343,5 +405,89 @@ describe('recoverStuckRefunds — failed gross refunds stay retryable (BUG-10 co
     expect(result.autoRefunded).toBe(1);
     expect(updates.find((u) => u.payment_status === 'refunded')).toBeDefined();
     expect(getStatus()).toBe('refunded');
+  });
+});
+
+describe('recoverStuckRefunds closes only on provider confirmation (Bug A)', () => {
+  it('BUG-A — pending auto-refund receipt: no close-out, refund_processing kept', async () => {
+    const updates: Record<string, unknown>[] = [];
+    const getStatus = stubCronDb(updates);
+
+    razorpayPkg.fetch.mockResolvedValueOnce(cappedPayment(0)); // claim-time fetch
+    razorpayPkg.refund.mockResolvedValueOnce({ id: 'rfnd_pending', amount: 63500, status: 'pending' });
+
+    const result = await recoverStuckRefunds();
+
+    expect(result.success).toBe(true);
+    expect(result.autoRefunded).toBe(0);
+    expect(razorpayPkg.refund).toHaveBeenCalledTimes(1);
+    expect(updates.find((u) => u.payment_status === 'refunded')).toBeUndefined();
+    // No release either: the claim stands until the provider/webhook resolves it.
+    expect(updates.find((u) => u.payment_status === 'requires_refund')).toBeUndefined();
+    expect(getStatus()).toBe('refund_processing');
+  });
+
+  it('BUG-A — pending residual top-up: no close-out, no rollback, refund_processing kept', async () => {
+    const updates: Record<string, unknown>[] = [];
+    const getStatus = stubCronDb(updates);
+
+    razorpayPkg.fetch
+      .mockResolvedValueOnce(cappedPayment(0)) // claim-time fetch: nothing refunded yet
+      .mockResolvedValueOnce(cappedPayment(61774)); // verify: 61774 landed meanwhile
+    razorpayPkg.refund
+      .mockRejectedValueOnce(thrownRefundError)
+      .mockResolvedValueOnce({ id: 'rfnd_topup', amount: 1726, status: 'pending' });
+
+    const result = await recoverStuckRefunds();
+
+    expect(razorpayPkg.refund.mock.calls.map(([, p]) => (p as { amount: number }).amount)).toEqual([63500, 1726]);
+    expect(result.success).toBe(true);
+    expect(result.autoRefunded).toBe(0);
+    expect(updates.find((u) => u.payment_status === 'refunded')).toBeUndefined();
+    expect(updates.find((u) => u.payment_status === 'requires_refund')).toBeUndefined();
+    expect(getStatus()).toBe('refund_processing');
+  });
+
+  it('BUG-A — a refund_processing row left open by an earlier pending refund closes refunded once the provider confirms (next-sweep close-out pin)', async () => {
+    const updates: Record<string, unknown>[] = [];
+    let status = 'refund_processing';
+    const stuckRow = () => ({
+      id: 'order-cap-cron',
+      razorpay_payment_id: 'pay_cap',
+      total_amount: 635,
+      order_status: 'cancelled',
+      delivered_at: null,
+      cancellation_refund_amount: 635,
+      restaurant_id: null,
+      updated_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    });
+
+    db.from.mockImplementation(() => ({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockImplementation((_col: string, val: string) => {
+          if (val === 'refund_processing') {
+            return qLink({ data: status === 'refund_processing' ? [stuckRow()] : [], error: null });
+          }
+          return { lt: vi.fn().mockReturnValue(qLink({ data: [], error: null })) };
+        }),
+      }),
+      update: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+        updates.push({ ...payload });
+        if (typeof payload.payment_status === 'string') status = payload.payment_status;
+        return qLink({ error: null, count: 1 });
+      }),
+    }));
+
+    // Provider re-read: the refund submitted last sweep has fully landed.
+    razorpayPkg.fetch.mockResolvedValueOnce(cappedPayment(63500));
+
+    const result = await recoverStuckRefunds();
+
+    expect(result.success).toBe(true);
+    expect(result.recovered).toBe(1);
+    const close = updates.find((u) => u.payment_status === 'refunded');
+    expect(close).toBeDefined();
+    expect(close).toHaveProperty('refunded_amount', 635);
+    expect(status).toBe('refunded');
   });
 });

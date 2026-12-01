@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import {
   getRiderDashboardData,
   startRiding,
-  markArrivedAtRestaurant,
   markOrderAsDeliveredRider,
   updateLocation,
   setRiderOnline,
@@ -19,12 +18,14 @@ import { getRestoCoordinates } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import EarningsView from '@/components/rider/EarningsView';
 import HistoryView from '@/components/rider/HistoryView';
-import { Bike, BarChart3, LogOut, RefreshCw, Clock } from 'lucide-react';
+import { Bike, BarChart3, LogOut, RefreshCw, Clock, AlertCircle, X } from 'lucide-react';
 import { useBackgroundLocation, LocationSync } from '@/hooks/useBackgroundLocation';
 import { usePushRegistration } from '@/hooks/usePushRegistration';
 import { useRiderOnlineSync } from '@/components/rider/useRiderOnlineSync';
 import { useToast } from '@/components/ui/ToastProvider';
 import { readDashCache, writeDashCache, clearDashCache } from '@/lib/riderDashCache';
+import { hideRiderSplash } from '@/lib/capacitorSplash';
+import { withTimeout } from '@/lib/withTimeout';
 
 interface RiderSession {
   id: string;
@@ -39,6 +40,8 @@ interface RiderStats {
   todayDeliveries: number;
   todayEarnings: number;
   todayDistanceKm: number;
+  weekEarnings?: number;
+  weekDeliveries?: number;
 }
 
 interface ActiveOrder {
@@ -71,6 +74,10 @@ interface HistoryOrder {
 // loginRider). No session helper writes to localStorage anymore — the token is
 // held in React state only and rehydrated server-side via getRiderSession().
 
+const DASHBOARD_REQUEST_TIMEOUT_MS = 10_000;
+const HISTORY_REQUEST_TIMEOUT_MS = 8_000;
+const HISTORY_TTL_MS = 30_000;
+
 /** Restaurant coords for the return-leg navigation (env-driven; null if unset). */
 function safeRestoCoords(): { lat: number | null; lng: number | null } {
   try {
@@ -91,6 +98,8 @@ export default function RiderDashboardPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [penaltyNotice, setPenaltyNotice] = useState<{ count: number; total: number } | null>(null);
+  const [penaltyDismissed, setPenaltyDismissed] = useState(false);
   const router = useRouter();
   const { push } = useToast();
 
@@ -100,13 +109,18 @@ export default function RiderDashboardPage() {
     riderRef.current = rider;
   }, [rider]);
 
+  useEffect(() => {
+    setPenaltyNotice(null);
+    setPenaltyDismissed(false);
+  }, [rider?.id]);
+
   // Consecutive *definitive* auth-expiry results. Transient/network failures
   // never increment this — a single hiccup must not log the rider out.
   const authExpiryStreak = useRef(0);
   const isLoggingOutRef = useRef(false);
 
   // ─── Online state sync (F13: optimistic + rollback) ───────────────────────
-  const { isOnline, setIsOnline } = useRiderOnlineSync(
+  const { isOnline, setIsOnline, hydrateOnline } = useRiderOnlineSync(
     rider ? { token: rider.token, id: rider.id } : null,
   );
 
@@ -138,6 +152,9 @@ export default function RiderDashboardPage() {
     let cancelled = false;
 
     (async () => {
+      // The native splash must not wait for the session round trip.
+      void hideRiderSplash();
+
       const cached = readDashCache();
       if (cached) {
         setRider({ id: cached.rider.id, name: cached.rider.name, phone: cached.rider.phone, token: '' });
@@ -156,8 +173,7 @@ export default function RiderDashboardPage() {
       }
       setRider({ id: result.rider.id, name: result.rider.name, phone: result.rider.phone, token: result.token });
 
-      const savedOnline = localStorage.getItem('rider_isOnline') === 'true';
-      setIsOnline(savedOnline);
+      hydrateOnline(result.rider.is_online === true);
     })();
 
     return () => { cancelled = true; };
@@ -197,7 +213,11 @@ export default function RiderDashboardPage() {
     if (!currentRider?.token || isLoggingOutRef.current) return;
 
     try {
-      const res = await getRiderDashboardData(currentRider.token, currentRider.id);
+      const res = await withTimeout(
+        getRiderDashboardData(currentRider.token, currentRider.id),
+        DASHBOARD_REQUEST_TIMEOUT_MS,
+        'rider dashboard refresh',
+      );
       if (isLoggingOutRef.current || !riderRef.current) return;
 
       // Detect auth expiry from combined response. Only a run of
@@ -213,9 +233,12 @@ export default function RiderDashboardPage() {
       }
       authExpiryStreak.current = 0;
 
-      if (res.stats) setStats(res.stats as RiderStats);
-      setActiveOrders((res.activeOrders as unknown as ActiveOrder[]) || []);
-      setPendingReturns(res.pendingReturns ?? []);
+      if (res.stats !== undefined) setStats(res.stats as RiderStats);
+      if (res.activeOrders !== undefined) {
+        setActiveOrders(res.activeOrders as unknown as ActiveOrder[]);
+      }
+      if (res.pendingReturns !== undefined) setPendingReturns(res.pendingReturns);
+      if (res.penaltyNotice !== undefined) setPenaltyNotice(res.penaltyNotice);
 
       if (!isLoggingOutRef.current) {
         writeDashCache({
@@ -229,18 +252,27 @@ export default function RiderDashboardPage() {
     }
   }, [handleAuthExpired]);
 
-  const HISTORY_TTL_MS = 30_000;
   const historyFetchedAtRef = useRef(0);
+  const historyOrdersRef = useRef<HistoryOrder[]>([]);
+  useEffect(() => {
+    historyOrdersRef.current = historyOrders;
+  }, [historyOrders]);
+
   const fetchHistory = useCallback(async (force = false) => {
     const current = riderRef.current;
     if (!current?.token) return;
     if (!force && Date.now() - historyFetchedAtRef.current < HISTORY_TTL_MS) return;
     historyFetchedAtRef.current = Date.now();
-    setHistoryLoading(true);
+    // Cold loads show the skeleton; refetches keep the previous list on screen.
+    setHistoryLoading(historyOrdersRef.current.length === 0);
     try {
-      const res = await getRider24HHistory(current.token, current.id);
+      const res = await withTimeout(
+        getRider24HHistory(current.token, current.id),
+        HISTORY_REQUEST_TIMEOUT_MS,
+        'rider 24h history',
+      );
       if (res?.success) setHistoryOrders(res.data || []);
-    } catch { /* transient — keep last list */ }
+    } catch { /* transient/timeout — keep last list */ }
     finally { setHistoryLoading(false); }
   }, []);
 
@@ -278,10 +310,17 @@ export default function RiderDashboardPage() {
   }, [refreshData]);
 
   // ─── Polling (Realtime on orders is anon-blocked; polling only BUG-021) ──────
+  const pollInFlightRef = useRef(false);
   useEffect(() => {
     if (!rider?.id || !rider?.token) return;
-    const pollInterval = setInterval(() => {
-      refreshDataRef.current();
+    const pollInterval = setInterval(async () => {
+      if (document.visibilityState === 'hidden' || pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      try {
+        await refreshDataRef.current();
+      } finally {
+        pollInFlightRef.current = false;
+      }
     }, 10000);
     return () => clearInterval(pollInterval);
   }, [rider?.id, rider?.token]);
@@ -299,17 +338,15 @@ export default function RiderDashboardPage() {
 
       const currentRider = riderRef.current;
       if (!currentRider) return;
-      const savedOnline = localStorage.getItem('rider_isOnline') === 'true';
-      setRiderOnline(currentRider.token, currentRider.id, savedOnline).then((res) => {
-        if (!res.success) logger.warn('[RiderDashboard] Failed to re-sync online state on resume:', res.error);
-      }).catch((err) => {
-        logger.warn('[RiderDashboard] Failed to re-sync online state on resume:', err);
-      });
+      const session = await getRiderSession();
+      if (session.success && session.rider) {
+        hydrateOnline(session.rider.is_online === true);
+      }
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [rider?.id, rider?.token]);
+  }, [rider?.id, rider?.token, hydrateOnline]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -354,26 +391,6 @@ export default function RiderDashboardPage() {
       }
     } catch (err) {
       logger.error('[RiderDashboard] handleStartRiding error:', err);
-      push('A network error occurred. Please try again.', 'error');
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleArrived = async (orderId: string) => {
-    if (!rider) return;
-    setActionLoading(true);
-    try {
-      const result = await markArrivedAtRestaurant(rider.token, orderId, rider.id);
-      if (result.success) {
-        try { await refreshData(); } catch (e) {
-          logger.error('[RiderDashboard] refreshData after markArrived failed:', e);
-        }
-      } else {
-        push(result.error || 'Failed to mark arrival', 'error');
-      }
-    } catch (err) {
-      logger.error('[RiderDashboard] handleArrived error:', err);
       push('A network error occurred. Please try again.', 'error');
     } finally {
       setActionLoading(false);
@@ -486,6 +503,40 @@ export default function RiderDashboardPage() {
         </div>
       </header>
 
+      {penaltyNotice && penaltyNotice.total > 0 && !penaltyDismissed && (
+        <div
+          data-testid="penalty-banner"
+          role="alert"
+          className="mb-6 bg-[#252525] border border-[#E23744]/40 border-l-4 border-l-[#E23744] rounded-2xl p-4 flex items-start gap-3"
+        >
+          <AlertCircle size={20} className="text-[#E23744] shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-bold text-white">
+              Penalty this week: ₹{penaltyNotice.total}
+            </p>
+            <p className="text-xs text-[#9C9C9C] font-medium mt-1">
+              Deducted from your payout —{' '}
+              <button
+                type="button"
+                onClick={() => setActiveTab('earnings')}
+                className="text-[#3AB757] underline font-bold"
+              >
+                see the Earnings tab
+              </button>
+              .
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss penalty notice"
+            onClick={() => setPenaltyDismissed(true)}
+            className="p-1 text-[#9C9C9C] hover:text-white transition-colors"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       {/* Tab Content */}
       {activeTab === 'terminal' ? (
         <TerminalView
@@ -499,17 +550,18 @@ export default function RiderDashboardPage() {
           actionLoading={actionLoading}
           onToggleOnline={toggleOnline}
           onStartRiding={handleStartRiding}
-          onArrived={handleArrived}
           onDelivered={handleDelivered}
           onAcceptBroadcast={handleAcceptBroadcast}
           pendingReturns={pendingReturns}
           restoLat={restoCoords.lat}
           restoLng={restoCoords.lng}
           onReturnVerified={handleReturnVerified}
+          onPickupVerified={refreshData}
         />
       ) : activeTab === 'earnings' ? (
         <EarningsView
           riderId={rider.id}
+          sessionToken={rider.token}
           todayEarnings={stats?.todayEarnings ?? 0}
           todayDeliveries={stats?.todayDeliveries ?? 0}
           todayDistanceKm={stats?.todayDistanceKm ?? 0}

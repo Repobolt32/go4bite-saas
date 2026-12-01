@@ -4,9 +4,8 @@ import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useCart } from '@/hooks/useCart';
 import { createOrder, generateRazorpayOrder, verifyPaymentSignature, quoteOrder, cancelOrder } from '@/app/actions/orderActions';
-import { getPublicPaymentConfig } from '@/app/actions/paymentSettingsActions';
-import { getPublicCheckoutConfig } from '@/app/actions/restaurantProfileActions';
 import { getActiveOffers } from '@/app/actions/offerActions';
+import { getCheckoutBootstrap } from '@/app/actions/checkoutBootstrapActions';
 import { applyOffers, type ActiveOffer, type OfferResult } from '@/lib/offers';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Phone, User, MapPin, CreditCard, Loader2, Navigation, Tag, RefreshCw, AlertTriangle } from 'lucide-react';
@@ -124,6 +123,10 @@ export default function CheckoutForm({
   };
 
   useEffect(() => {
+    router.prefetch?.('/checkout/success');
+  }, [router]);
+
+  useEffect(() => {
     if (mounted && items.length === 0) clearCheckoutIdempotencyKey();
   }, [mounted, items.length]);
 
@@ -181,35 +184,7 @@ export default function CheckoutForm({
   });
   const isTestMode = paymentCfg.keyId?.startsWith('rzp_test_') ?? false;
 
-  useEffect(() => {
-    let cancelled = false;
-    getPublicPaymentConfig()
-      .then((cfg) => {
-        if (!cancelled) setPaymentCfg({ enabled: cfg.onlinePayEnabled, keyId: cfg.keyId });
-      })
-      .catch(() => {
-        // keep the env-based initial config
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const [taxCfg, setTaxCfg] = useState({ taxEnabled: false, gstRate: 5 });
-  useEffect(() => {
-    let cancelled = false;
-    getPublicCheckoutConfig()
-      .then((res) => {
-        if (!cancelled && res.success && res.data) {
-          setTaxCfg(res.data);
-          onTaxConfigChange?.(res.data);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [onTaxConfigChange]);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -228,6 +203,11 @@ export default function CheckoutForm({
   const [savingAddress, setSavingAddress] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [showMap, setShowMap] = useState(false);
+  const [mapScriptNeeded, setMapScriptNeeded] = useState(false);
+
+  useEffect(() => {
+    if (showMap) setMapScriptNeeded(true);
+  }, [showMap]);
   // Map preview center shown for a MANUAL pin drop when no verified coords
   // exist (e.g. geolocation denied). Never treated as a delivery location:
   // formData.lat/lng stay null so submit remains disabled until the user
@@ -249,8 +229,39 @@ export default function CheckoutForm({
   const mapInstanceRef = useRef<GoogleMapInstance | null>(null);
   const markerInstanceRef = useRef<GoogleMarkerInstance | null>(null);
   const dragListenerRef = useRef<MapsEventListener | null>(null);
+  const feeCfgRef = useRef(feeCfg);
   const [offersLoading, setOffersLoading] = useState(false);
   const [isRazorpayReady, setIsRazorpayReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setOffersLoading(true);
+    getCheckoutBootstrap()
+      .then((res) => {
+        if (cancelled || !res.success || !res.data) return;
+        const { payment, tax, offers } = res.data;
+        setPaymentCfg({ enabled: payment.onlinePayEnabled, keyId: payment.keyId });
+        setTaxCfg(tax);
+        onTaxConfigChange?.(tax);
+        if (Array.isArray(offers) && offers.length > 0) {
+          setActiveOffers(offers.map((o: Record<string, unknown>) => ({
+            id: o.id as string,
+            type: o.type as 'discount_percent' | 'free_delivery',
+            config: o.config as ActiveOffer['config'],
+          })));
+        }
+      })
+      .catch(() => {
+        // keep env-based fallback
+      })
+      .finally(() => {
+        if (!cancelled) setOffersLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [onTaxConfigChange]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && typeof window.Razorpay !== 'undefined') {
@@ -290,10 +301,9 @@ export default function CheckoutForm({
     } finally {
       setOffersLoading(false);
     }
-  }, []);
+  }, [setOffersLoading, setActiveOffers]);
 
   useEffect(() => {
-    fetchOffers();
     if (typeof window !== 'undefined') {
       try {
         setSavedAddresses(readAddressBook());
@@ -387,97 +397,99 @@ export default function CheckoutForm({
   }, []);
 
   useEffect(() => {
+    feeCfgRef.current = feeCfg;
+  }, [feeCfg]);
+
+  // Mount-only map init: the Map and Marker are created once per checkout.
+  // Coordinate changes flow through the update effect below and mutate the
+  // existing instances instead of constructing a new (billable) map load.
+  useEffect(() => {
     if (!showMap || !mapRef.current) return;
 
     const center = (formData.lat && formData.lng)
       ? { lat: formData.lat, lng: formData.lng }
       : mapPreview;
     if (!center) return;
+    if (mapInstanceRef.current) return;
 
-    const google = (window as unknown as { google?: { maps: { Map: new (el: HTMLElement, opt: Record<string, unknown>) => GoogleMapInstance; Marker: new (opt: Record<string, unknown>) => GoogleMarkerInstance; event?: { removeListener: (h: unknown) => void; clearInstanceListeners: (obj: unknown) => void } } } }).google;
+    const google = (window as unknown as { google?: { maps: { Map: new (el: HTMLElement, opt: Record<string, unknown>) => GoogleMapInstance; Marker: new (opt: Record<string, unknown>) => GoogleMarkerInstance } } }).google;
     if (!google || !google.maps) {
       console.warn('Google Maps API not loaded yet.');
-      if (dragListenerRef.current) {
-        try {
-          const g = (window as unknown as { google?: { maps?: { event?: { removeListener: (h: unknown) => void } } } }).google;
-          if (g?.maps?.event?.removeListener) g.maps.event.removeListener(dragListenerRef.current);
-          else dragListenerRef.current.remove();
-        } catch {}
-        dragListenerRef.current = null;
-      }
-      if (markerInstanceRef.current) {
-        try { markerInstanceRef.current.setMap(null); } catch {}
-        markerInstanceRef.current = null;
-      }
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current = null;
-      }
       return;
     }
 
     const latLng = { lat: center.lat, lng: center.lng };
 
-    if (!mapInstanceRef.current) {
-      const map = new google.maps.Map(mapRef.current, {
-        center: latLng,
-        zoom: 16,
-        disableDefaultUI: true,
-        zoomControl: true,
-      });
-      mapInstanceRef.current = map;
+    const map = new google.maps.Map(mapRef.current, {
+      center: latLng,
+      zoom: 16,
+      disableDefaultUI: true,
+      zoomControl: true,
+    });
+    mapInstanceRef.current = map;
 
-      const marker = new google.maps.Marker({
-        position: latLng,
-        map: map,
-        draggable: true,
-        title: 'Drag me to adjust your exact location!',
-      });
-      markerInstanceRef.current = marker;
+    const marker = new google.maps.Marker({
+      position: latLng,
+      map: map,
+      draggable: true,
+      title: 'Drag me to adjust your exact location!',
+    });
+    markerInstanceRef.current = marker;
 
-      const handle = marker.addListener('dragend', async () => {
-        const newPos = marker.getPosition();
-        if (newPos) {
-          const newLat = newPos.lat();
-          const newLng = newPos.lng();
-          logger.log('[GoogleMap] Marker dragged', { lat: newLat, lng: newLng });
+    const handle = marker.addListener('dragend', async () => {
+      const newPos = marker.getPosition();
+      if (newPos) {
+        const newLat = newPos.lat();
+        const newLng = newPos.lng();
+        logger.log('[GoogleMap] Marker dragged', { lat: newLat, lng: newLng });
 
-          setFormData(prev => ({ ...prev, lat: newLat, lng: newLng }));
-          setLocationStatus({ type: 'loading', message: 'Calculating delivery fee for adjusted pin…' });
-          setDeliveryFee(0);
+        setFormData(prev => ({ ...prev, lat: newLat, lng: newLng }));
+        setLocationStatus({ type: 'loading', message: 'Calculating delivery fee for adjusted pin…' });
+        setDeliveryFee(0);
 
-          try {
-            const { getAppSettings } = await import('@/app/actions/settingsActions');
-            const settingsRes = await getAppSettings();
-            const settings = settingsRes.data;
-            const distance = await resolveLocationFee(newLat, newLng);
-            if (distance === null) throw new Error('No distance source');
-            const maxRadius = settings?.max_delivery_radius || 10;
+        try {
+          const { getAppSettings } = await import('@/app/actions/settingsActions');
+          const settingsRes = await getAppSettings();
+          const settings = settingsRes.data;
+          const distance = await resolveLocationFee(newLat, newLng);
+          if (distance === null) throw new Error('No distance source');
+          const maxRadius = settings?.max_delivery_radius || 10;
 
-            if (distance > maxRadius) {
-              setLocationStatus({ type: 'error', message: `Sorry, we don't deliver in this area. (Distance: ${distance.toFixed(1)}km, Max: ${maxRadius}km)` });
-              setFormData(prev => ({ ...prev, lat: null, lng: null }));
-              setLocationConfirmed(false);
-              setDeliveryFee(0);
-              return;
-            }
-
-            const fee = calculateDeliveryFee(distance, feeCfg);
-            setDeliveryFee(fee);
-            setLocationStatus({ type: 'success', message: 'Location Verified & Fee Updated' });
-            setLocationConfirmed(true);
-          } catch (err) {
-            console.error('[GoogleMap] dragend error:', err);
-            const msg = err instanceof Error ? err.message : 'Unknown error';
-            setLocationStatus({ type: 'error', message: `Configuration Error: ${msg}` });
+          if (distance > maxRadius) {
+            setLocationStatus({ type: 'error', message: `Sorry, we don't deliver in this area. (Distance: ${distance.toFixed(1)}km, Max: ${maxRadius}km)` });
+            setFormData(prev => ({ ...prev, lat: null, lng: null }));
+            setLocationConfirmed(false);
+            setDeliveryFee(0);
+            return;
           }
-        }
-      });
-      dragListenerRef.current = handle;
-    } else {
-      mapInstanceRef.current?.setCenter(latLng);
-      markerInstanceRef.current?.setPosition(latLng);
-    }
 
+          const fee = calculateDeliveryFee(distance, feeCfgRef.current);
+          setDeliveryFee(fee);
+          setLocationStatus({ type: 'success', message: 'Location Verified & Fee Updated' });
+          setLocationConfirmed(true);
+        } catch (err) {
+          console.error('[GoogleMap] dragend error:', err);
+          const msg = err instanceof Error ? err.message : 'Unknown error';
+          setLocationStatus({ type: 'error', message: `Configuration Error: ${msg}` });
+        }
+      }
+    });
+    dragListenerRef.current = handle;
+  }, [showMap, isMapScriptLoaded, formData.lat, formData.lng, mapPreview, resolveLocationFee]);
+
+  // Recenter / move the existing instances only — never construct a new map.
+  useEffect(() => {
+    if (!showMap) return;
+    const center = (formData.lat && formData.lng)
+      ? { lat: formData.lat, lng: formData.lng }
+      : mapPreview;
+    if (!center) return;
+
+    mapInstanceRef.current?.setCenter(center);
+    markerInstanceRef.current?.setPosition(center);
+  }, [showMap, formData.lat, formData.lng, mapPreview]);
+
+  useEffect(() => {
     return () => {
       if (dragListenerRef.current) {
         try {
@@ -500,7 +512,7 @@ export default function CheckoutForm({
         mapInstanceRef.current = null;
       }
     };
-  }, [showMap, formData.lat, formData.lng, mapPreview, isMapScriptLoaded, resolveLocationFee, feeCfg]);
+  }, []);
 
 
   const detectLocation = async () => {
@@ -773,12 +785,24 @@ export default function CheckoutForm({
           try {
             const verifyResult = await verifyPaymentSignature(response);
             if (verifyResult.success) {
-              console.log('[CheckoutForm] SUCCESS: Payment verified, clearing cart and redirecting...');
-              clearCheckoutIdempotencyKey();
-              saveCustomerCache(formData);
-              pendingOrderRef.current = null;
-              clearCart();
-              router.push(`/checkout/success?order_id=${orderId}`);
+              if (verifyResult.data?.outcome === 'refund_pending') {
+                // Money was captured, but the order was already cancelled and a
+                // refund is queued. Never show the success page for this case.
+                clearCheckoutIdempotencyKey();
+                saveCustomerCache(formData);
+                pendingOrderRef.current = null;
+                clearCart();
+                setError(
+                  'Your payment was received, but this order had already been cancelled. A refund is being processed automatically.',
+                );
+              } else {
+                console.log('[CheckoutForm] SUCCESS: Payment verified, clearing cart and redirecting...');
+                clearCheckoutIdempotencyKey();
+                saveCustomerCache(formData);
+                pendingOrderRef.current = null;
+                clearCart();
+                router.push(`/checkout/success?order_id=${orderId}`);
+              }
             } else {
               const errorMsg = verifyResult.error || 'Payment verification failed';
               console.error('[CheckoutForm] FAILURE: Verification rejected by server:', errorMsg);
@@ -1306,21 +1330,23 @@ export default function CheckoutForm({
         }}
       />
 
-      <Script
-        id="google-maps-js"
-        src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ''}`}
-        strategy="lazyOnload"
-        onLoad={() => {
-          console.log('[GoogleMap] script loaded successfully');
-          setIsMapScriptLoaded(true);
-          setMapLoadError(null);
-        }}
-        onError={() => {
-          console.error('[GoogleMap] script failed to load');
-          setIsMapScriptLoaded(false);
-          setMapLoadError('Google Maps failed to load. Please check your connection or try again.');
-        }}
-      />
+      {mapScriptNeeded && (
+        <Script
+          id="google-maps-js"
+          src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ''}`}
+          strategy="afterInteractive"
+          onLoad={() => {
+            console.log('[GoogleMap] script loaded successfully');
+            setIsMapScriptLoaded(true);
+            setMapLoadError(null);
+          }}
+          onError={() => {
+            console.error('[GoogleMap] script failed to load');
+            setIsMapScriptLoaded(false);
+            setMapLoadError('Google Maps failed to load. Please check your connection or try again.');
+          }}
+        />
+      )}
 
       {priceConfirm && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50" role="dialog" aria-modal="true">

@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
-import { fetchRoutePolyline } from '@/app/actions/distanceActions';
+import { fetchRoutePolyline } from '@/lib/routePolyline';
 import { getRestoCoordinates } from '@/lib/validation';
 
 /**

@@ -5,6 +5,7 @@ import { verifyAdminSession, verifyRiderToken } from '@/lib/auth';
 import { isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { rateLimit } from '@/lib/rateLimit';
+import { refreshReturnOtp } from '@/lib/otpIssuer';
 import {
   decryptPickupOtp,
   pickupOtpMatches, isOtpExpired, isLockedOut,
@@ -33,7 +34,21 @@ export async function getOrderReturnOtp(orderId: string): Promise<ActionResult<{
       .single();
     if (error && error.code !== 'PGRST116') return { success: false, error: error.message };
     const row = data as OtpRow | null;
-    const legacy = row && /^\d{6}$/.test(row.otp_code) ? row.otp_code : null;
+    if (row && isOtpExpired(row.expires_at) && !isLockedOut(row.locked_until)) {
+      const refreshed = await refreshReturnOtp(orderId);
+      if (refreshed.success && refreshed.data) {
+        return {
+          success: true,
+          data: {
+            otp: refreshed.data.otp,
+            expiresAt: refreshed.data.expiresAt,
+            attempts: 0,
+            lockedUntil: null,
+          },
+        };
+      }
+    }
+    const legacy = row && /^\d{4,10}$/.test(row.otp_code) ? row.otp_code : null;
     return {
       success: true,
       data: {

@@ -1,25 +1,19 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronDown, TrendingUp, CheckCircle, AlertCircle, CalendarClock } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Bike, ChevronDown, Moon, RefreshCw, Sun } from 'lucide-react';
 import { getRiderEarningHistory } from '@/app/actions/riderActions';
-import { getRiderWeekSettlementStatus } from '@/app/actions/settlementActions';
-import { getCurrentWeekRange } from '@/lib/weekRange';
-import { getPayoutWeekday, getNextPayoutDate, formatPayoutDate } from '@/lib/payout';
-import WeeklyChart from './WeeklyChart';
-
-interface DayEntry {
-  date: string;
-  deliveries: number;
-  total: number;
-}
-
-interface WeekTotal {
-  deliveries: number;
-  earnings: number;
-  total: number;
-}
+import type {
+  ActivityOrder,
+  EarningsBucket,
+  EarningsDay,
+  PenaltyItem,
+  RiderEarningsSummary,
+} from '@/app/actions/riderActions';
+import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
+import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { formatPayoutDate, getNextPayoutDate, getPayoutWeekday } from '@/lib/payout';
+import WeeklyChart, { type ChartBar } from './WeeklyChart';
 
 interface EarningsViewProps {
   riderId: string;
@@ -29,186 +23,525 @@ interface EarningsViewProps {
   todayDistanceKm: number;
 }
 
+type Tab = 'overview' | 'payout';
+type Period = 'day' | 'week' | 'month';
+type Theme = 'dark' | 'light';
+type PayoutStatus = 'unsettled' | 'settled' | 'partial' | 'owes';
+
+const THEME_KEY = 'rider-earnings-theme';
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
-    style: 'currency', currency: 'INR', maximumFractionDigits: 0,
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
   }).format(amount);
 }
 
-function formatDate(dateStr: string): string {
-  const d = new Date(dateStr + 'T00:00:00');
-  return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+function formatSignedCurrency(amount: number, sign: '+' | '−'): string {
+  return `${sign}${formatCurrency(Math.abs(amount))}`;
 }
 
-export default function EarningsView({
-  riderId, sessionToken, todayEarnings, todayDeliveries, todayDistanceKm,
-}: EarningsViewProps) {
-  const [weekly, setWeekly] = useState<DayEntry[]>([]);
-  const [weekTotal, setWeekTotal] = useState<WeekTotal>({ deliveries: 0, earnings: 0, total: 0 });
-  const [expandedDay, setExpandedDay] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [settlement, setSettlement] = useState<{ settled_at: string; total_amount: number; notes: string | null } | null>(null);
+function formatDayMonth(dateStr: string): string {
+  if (!dateStr) return '';
+  const date = new Date(`${dateStr}T00:00:00+05:30`);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+  }).format(date);
+}
 
-  const nextPayout = formatPayoutDate(getNextPayoutDate(getPayoutWeekday()));
+function formatWeekRange(weekStart: string, weekEnd: string): string {
+  if (!weekStart || !weekEnd) return '';
+  const sameMonth = weekStart.slice(0, 7) === weekEnd.slice(0, 7);
+  const startOptions: Intl.DateTimeFormatOptions = {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: 'numeric',
+  };
+  if (!sameMonth) startOptions.month = 'short';
+
+  const start = new Intl.DateTimeFormat('en-IN', startOptions)
+    .format(new Date(`${weekStart}T00:00:00+05:30`));
+  const end = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+  }).format(new Date(`${weekEnd}T00:00:00+05:30`));
+
+  return `${start} – ${end}`;
+}
+
+function istDateKey(iso: string): string {
+  return new Date(new Date(iso).getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function istTodayKey(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function formatRelativeTime(iso: string, now = Date.now()): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return '';
+  const minutes = Math.max(0, Math.floor((now - then) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return formatDayMonth(istDateKey(iso));
+}
+
+function emptyBucket(): EarningsBucket {
+  return {
+    deliveredEarnings: 0,
+    cancelledEarnings: 0,
+    otherEarnings: 0,
+    penaltyTotal: 0,
+    netTotal: 0,
+    deliveries: 0,
+  };
+}
+
+function sumBuckets(buckets: EarningsBucket[]): EarningsBucket {
+  return buckets.reduce<EarningsBucket>((total, bucket) => ({
+    deliveredEarnings: total.deliveredEarnings + bucket.deliveredEarnings,
+    cancelledEarnings: total.cancelledEarnings + bucket.cancelledEarnings,
+    otherEarnings: total.otherEarnings + bucket.otherEarnings,
+    penaltyTotal: total.penaltyTotal + bucket.penaltyTotal,
+    netTotal: total.netTotal + bucket.netTotal,
+    deliveries: total.deliveries + bucket.deliveries,
+  }), emptyBucket());
+}
+
+function grossIncome(bucket: EarningsBucket): number {
+  return bucket.deliveredEarnings + bucket.cancelledEarnings + bucket.otherEarnings;
+}
+
+function penaltyLabel(reason: string | null): string {
+  const trimmed = (reason ?? '').trim();
+  if (!trimmed || /^\d+(\.\d+)?$/.test(trimmed)) return 'Food return penalty';
+  return trimmed;
+}
+
+function inDateRange(dateKey: string, start: string, end: string): boolean {
+  return start !== '' && end !== '' && dateKey >= start && dateKey <= end;
+}
+
+export default function EarningsView({ riderId, sessionToken }: EarningsViewProps) {
+  const [data, setData] = useState<RiderEarningsSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>('overview');
+  const [period, setPeriod] = useState<Period>('month');
+  const [penaltyOpen, setPenaltyOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>('dark');
+  const [reloadKey, setReloadKey] = useState(0);
+  const [weekRange, setWeekRange] = useState<{ weekStart: string; weekEnd: string } | null>(null);
+  const [monthRange, setMonthRange] = useState<{ monthStart: string; monthEnd: string } | null>(null);
+  const [todayKey, setTodayKey] = useState('');
+  const [nextPayout, setNextPayout] = useState('');
 
   useEffect(() => {
-    getRiderEarningHistory(riderId, sessionToken).then(async (result) => {
-      setWeekly(result.weekly);
-      setWeekTotal(result.weekTotal);
-      setLoading(false);
+    const stored = window.localStorage.getItem(THEME_KEY);
+    if (stored === 'dark' || stored === 'light') setTheme(stored);
+  }, []);
 
-      const { weekStart } = getCurrentWeekRange();
-      const status = await getRiderWeekSettlementStatus(riderId, weekStart);
-      if (status.success && status.data) {
-        setSettlement(status.data);
+  useEffect(() => {
+    setWeekRange(getCurrentWeekRange());
+    setMonthRange(getCurrentMonthRange());
+    setTodayKey(istTodayKey());
+    setNextPayout(formatPayoutDate(getNextPayoutDate(getPayoutWeekday())));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setData(null);
+
+    getRiderEarningHistory(riderId, sessionToken)
+      .then((result) => {
+        if (cancelled) return;
+        if (!result.success) {
+          setError(result.error || 'Could not load earnings');
+          setLoading(false);
+          return;
+        }
+        setData(result.data);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError('Could not load earnings');
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [riderId, sessionToken, reloadKey]);
+
+  const weekDays: EarningsDay[] = useMemo(() => data?.weekDays ?? [], [data]);
+  const monthWeeks = useMemo(() => data?.monthWeeks ?? [], [data]);
+  const penalties = useMemo(() => data?.penalties ?? [], [data]);
+  const recentOrders = useMemo(() => data?.recentOrders ?? [], [data]);
+
+  const weekTotal = useMemo(() => sumBuckets(weekDays), [weekDays]);
+  const monthTotal = useMemo(() => sumBuckets(monthWeeks), [monthWeeks]);
+  const dayTotal = useMemo(
+    () => weekDays.find((day) => day.date === todayKey) ?? emptyBucket(),
+    [weekDays, todayKey],
+  );
+
+  const periodStart = period === 'day'
+    ? todayKey
+    : period === 'week'
+      ? weekRange?.weekStart ?? ''
+      : monthRange?.monthStart ?? '';
+  const periodEnd = todayKey;
+  const selectedTotal = period === 'day' ? dayTotal : period === 'week' ? weekTotal : monthTotal;
+
+  const periodPenalties = useMemo(
+    () => penalties.filter((penalty) =>
+      inDateRange(istDateKey(penalty.at), periodStart, periodEnd)),
+    [penalties, periodStart, periodEnd],
+  );
+
+  const recentActivity = useMemo(() => {
+    const deliveries = recentOrders.map((order: ActivityOrder) => ({
+      kind: 'delivery' as const,
+      ...order,
+    }));
+    const penaltyItems = penalties.map((penalty: PenaltyItem) => ({
+      kind: 'penalty' as const,
+      ...penalty,
+    }));
+
+    return [...deliveries, ...penaltyItems]
+      .filter((item) => inDateRange(istDateKey(item.at), periodStart, periodEnd))
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, 5);
+  }, [recentOrders, penalties, periodStart, periodEnd]);
+
+  const chartBars: ChartBar[] = useMemo(() => {
+    if (period === 'month') {
+      return monthWeeks.map((week) => ({
+        key: week.startDate,
+        label: week.label,
+        total: grossIncome(week),
+        deliveries: week.deliveries,
+      }));
+    }
+
+    return weekDays.map((day, index) => ({
+      key: day.date,
+      label: DAY_LABELS[index] ?? day.date,
+      total: grossIncome(day),
+      deliveries: day.deliveries,
+      highlight: period === 'day' && day.date === todayKey,
+    }));
+  }, [period, monthWeeks, weekDays, todayKey]);
+
+  const settlement = data?.settlement ?? null;
+  const settledAmount = settlement?.settledAmount ?? 0;
+  const settledAtKey = settlement?.settledAt ? istDateKey(settlement.settledAt) : '';
+  const payoutBalance = weekTotal.netTotal - settledAmount;
+  const finalPayable = Math.max(0, payoutBalance);
+  const payoutStatus: PayoutStatus = !settlement
+    ? 'unsettled'
+    : payoutBalance < -0.01
+      ? 'owes'
+      : payoutBalance > 0.01
+        ? 'partial'
+        : 'settled';
+
+  const palette = theme === 'dark'
+    ? {
+        surface: 'bg-[#252525] border-[#363636]',
+        subtle: 'bg-[#2C2C2C]',
+        text: 'text-white',
+        muted: 'text-[#9C9C9C]',
+        divider: 'border-[#363636]',
+        chip: 'bg-[#2C2C2C] text-[#9C9C9C]',
       }
+    : {
+        surface: 'bg-white border-[#E5E5E5]',
+        subtle: 'bg-[#F3F4F6]',
+        text: 'text-[#1C1C1C]',
+        muted: 'text-[#696969]',
+        divider: 'border-[#E5E5E5]',
+        chip: 'bg-[#F3F4F6] text-[#696969]',
+      };
+
+  const toggleTheme = () => {
+    setTheme((current) => {
+      const next: Theme = current === 'dark' ? 'light' : 'dark';
+      window.localStorage.setItem(THEME_KEY, next);
+      return next;
     });
-  }, [riderId, sessionToken]);
+  };
+
+  const retry = () => setReloadKey((key) => key + 1);
+  const changePeriod = (next: Period) => {
+    setPeriod(next);
+    setPenaltyOpen(false);
+  };
 
   return (
-    <div className="space-y-6">
-      {/* Today Summary Card */}
-      <div className="bg-[#252525] border border-[#363636] rounded-2xl p-5 border-l-4 border-l-[#3AB757]">
-        <div className="flex items-center gap-3 mb-3">
-          <div className="w-10 h-10 bg-[#3AB757]/10 rounded-xl flex items-center justify-center">
-            <TrendingUp size={20} className="text-[#3AB757]" />
-          </div>
-          <span className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">Today&apos;s Earnings</span>
-        </div>
-        <p className="text-3xl font-bold text-white">{formatCurrency(todayEarnings)}</p>
-        <p className="text-xs text-[#9C9C9C] font-medium mt-1">
-          {todayDeliveries} deliveries · {todayDistanceKm} km
-        </p>
+    <div data-theme={theme} data-testid="earnings-view" className={`space-y-5 ${palette.text}`}>
+      <div className="flex items-center justify-between">
+        <h1 className="font-heading text-2xl font-bold">Earnings</h1>
+        <button
+          type="button"
+          data-testid="theme-toggle"
+          aria-label="Toggle theme"
+          aria-pressed={theme === 'light'}
+          onClick={toggleTheme}
+          className={`flex h-9 w-9 items-center justify-center rounded-xl border ${palette.surface} ${palette.muted}`}
+        >
+          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
       </div>
 
-      {/* Next payout (display-only, Spec Part C) */}
-      <div className="bg-[#252525] border border-[#363636] rounded-2xl p-4 flex items-center justify-between">
-        <span className="flex items-center gap-2 text-xs font-medium text-[#9C9C9C]">
-          <CalendarClock size={16} className="text-[#3AB757]" />
-          Next payout
-        </span>
-        <span data-testid="next-payout-date" className="text-sm font-bold text-white">
-          {nextPayout}
-        </span>
+      <div
+        role="tablist"
+        aria-label="Earnings sections"
+        className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${palette.surface}`}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'overview'}
+          data-testid="tab-overview"
+          onClick={() => setTab('overview')}
+          className={`rounded-lg py-2 text-xs font-bold ${tab === 'overview' ? 'bg-[#3AB757] text-white' : palette.muted}`}
+        >
+          Overview
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'payout'}
+          data-testid="tab-payout"
+          onClick={() => setTab('payout')}
+          className={`rounded-lg py-2 text-xs font-bold ${tab === 'payout' ? 'bg-[#3AB757] text-white' : palette.muted}`}
+        >
+          Payout
+        </button>
       </div>
 
-      {/* Weekly Chart */}
-      {loading ? (
-        <div className="bg-[#252525] border border-[#363636] rounded-2xl p-5 animate-pulse">
-          <div className="h-4 w-24 bg-[#2C2C2C] rounded mb-4" />
-          <div className="h-40 bg-[#2C2C2C]/50 rounded-xl" />
-        </div>
-      ) : (
-        <WeeklyChart data={weekly.map(d => ({ date: d.date, deliveries: d.deliveries, total: d.total }))} />
-      )}
-
-      {/* Daily Breakdown Accordion */}
-      {!loading && (
-        <div className="bg-[#252525] border border-[#363636] rounded-2xl overflow-hidden">
-          <div className="px-5 py-3 border-b border-[#363636]">
-            <h3 className="font-heading text-sm font-bold text-[#9C9C9C] normal-case tracking-wide">
-              Daily Breakdown
-            </h3>
+      {error ? (
+        <div data-testid="earnings-error" className={`rounded-2xl border p-5 ${palette.surface}`}>
+          <div className={`flex items-center gap-3 ${palette.muted}`}>
+            <AlertTriangle size={18} className="text-[#E23744]" />
+            <p className="text-xs font-medium">{error}</p>
           </div>
-
-          {weekly.filter(d => d.deliveries > 0).reverse().map((day) => (
-            <div key={day.date} className="border-b border-[#363636]/30 last:border-0">
+          <button
+            type="button"
+            data-testid="earnings-retry"
+            onClick={retry}
+            className="mt-3 inline-flex items-center gap-2 rounded-lg bg-[#3AB757] px-3 py-2 text-xs font-bold text-white"
+          >
+            <RefreshCw size={14} /> Retry
+          </button>
+        </div>
+      ) : loading ? (
+        <div data-testid="earnings-loading" className="space-y-3">
+          <div className={`h-24 animate-pulse rounded-2xl border ${palette.surface}`} />
+          <div className={`h-48 animate-pulse rounded-2xl border ${palette.surface}`} />
+        </div>
+      ) : tab === 'overview' ? (
+        <>
+          <div
+            role="group"
+            aria-label="Earnings period"
+            className={`grid grid-cols-3 gap-1 rounded-xl border p-1 ${palette.surface}`}
+          >
+            {(['day', 'week', 'month'] as Period[]).map((option) => (
               <button
-                onClick={() => setExpandedDay(expandedDay === day.date ? null : day.date)}
-                className="w-full flex items-center justify-between px-5 py-3.5 hover:bg-[#2C2C2C]/30 transition-colors"
+                key={option}
+                type="button"
+                data-testid={`period-${option}`}
+                aria-pressed={period === option}
+                onClick={() => changePeriod(option)}
+                className={`rounded-lg py-2 text-xs font-bold ${period === option ? 'bg-[#3AB757] text-white' : palette.muted}`}
               >
-                <span className="text-xs font-medium text-white">&#128197; {formatDate(day.date)}</span>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs font-medium text-[#9C9C9C]">{day.deliveries} orders</span>
-                  <span className="text-xs font-bold text-white">{formatCurrency(day.total)}</span>
-                  <ChevronDown
-                    size={14}
-                    className={`text-[#9C9C9C] transition-transform duration-200 ${expandedDay === day.date ? 'rotate-180' : ''}`}
-                  />
-                </div>
+                {option === 'day' ? 'Day' : option === 'week' ? 'Week' : 'Month'}
               </button>
+            ))}
+          </div>
 
-              <AnimatePresence>
-                {expandedDay === day.date && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="overflow-hidden"
-                  >
-                    <div className="px-5 pb-4 space-y-1.5 bg-[#2C2C2C]/10">
-                      <div className="flex justify-between text-xs font-medium">
-                        <span className="text-[#9C9C9C]">Orders</span>
-                        <span className="text-white">{day.deliveries}</span>
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+          <div className="grid grid-cols-3 gap-3">
+            <div data-testid="kpi-total-income" className={`rounded-2xl border p-3 ${palette.surface}`}>
+              <p className={`text-[10px] font-bold tracking-wide ${palette.muted}`}>TOTAL INCOME</p>
+              <p className="mt-1 text-xl font-bold">{formatCurrency(grossIncome(selectedTotal))}</p>
+              <p className={`mt-0.5 text-[10px] font-medium ${palette.muted}`}>all trips</p>
             </div>
-          ))}
+            <div data-testid="kpi-orders" className={`rounded-2xl border p-3 ${palette.surface}`}>
+              <p className={`text-[10px] font-bold tracking-wide ${palette.muted}`}>ORDERS</p>
+              <p className="mt-1 text-xl font-bold">{selectedTotal.deliveries}</p>
+              <p className={`mt-0.5 text-[10px] font-medium ${palette.muted}`}>delivered</p>
+            </div>
+            <div data-testid="kpi-order-amount" className={`rounded-2xl border p-3 ${palette.surface}`}>
+              <p className={`text-[10px] font-bold tracking-wide ${palette.muted}`}>ORDER AMOUNT</p>
+              <p className="mt-1 text-xl font-bold">{formatCurrency(selectedTotal.deliveredEarnings)}</p>
+              <p className={`mt-0.5 text-[10px] font-medium ${palette.muted}`}>delivered</p>
+            </div>
+          </div>
 
-          {weekly.every(d => d.deliveries === 0) && (
-            <div className="px-5 py-8 text-center">
-              <p className="text-xs text-[#9C9C9C] font-medium">No deliveries this week yet</p>
+          {selectedTotal.penaltyTotal > 0 && (
+            <div className={`rounded-xl border-l-4 border-[#E23744] ${palette.surface}`}>
+              <button
+                type="button"
+                data-testid="penalty-strip"
+                aria-expanded={penaltyOpen}
+                onClick={() => setPenaltyOpen((open) => !open)}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3"
+              >
+                <span className="flex items-center gap-2 text-xs font-bold text-[#E23744]">
+                  <AlertTriangle size={15} />
+                  {formatCurrency(selectedTotal.penaltyTotal)} penalties · {penaltyOpen ? 'tap to close' : 'tap to view'}
+                </span>
+                <ChevronDown
+                  size={14}
+                  className={`text-[#E23744] transition-transform ${penaltyOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+              {penaltyOpen && (
+                <div data-testid="penalty-list" className={`border-t px-4 py-2 ${palette.divider}`}>
+                  {periodPenalties.map((penalty) => (
+                    <div
+                      key={penalty.id}
+                      data-testid="penalty-row"
+                      className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                    >
+                      <span className="min-w-0 truncate">
+                        Order {formatFriendlyId(penalty.reference, penalty.orderId)} · {penaltyLabel(penalty.reason)} · {formatDayMonth(istDateKey(penalty.at))}
+                      </span>
+                      <span className="shrink-0 font-bold text-[#E23744]">
+                        {formatSignedCurrency(penalty.amount, '−')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      {/* Week Settled Badge */}
-      {!loading && settlement && (
-        (() => {
-          const isPartial = settlement.total_amount < weekTotal.total - 0.01;
-          if (isPartial) {
-            return (
-              <div className="bg-[#252525] border border-[#E2B93B] border-l-4 border-l-[#E2B93B] rounded-2xl p-4 flex items-center gap-3">
-                <div className="w-10 h-10 bg-[#E2B93B]/10 rounded-xl flex items-center justify-center">
-                  <AlertCircle size={20} className="text-[#E2B93B]" />
-                </div>
-                <div className="flex-1">
-                  <p className="text-sm font-bold text-white">Partial Settlement Done</p>
-                  <p className="text-xs text-[#9C9C9C] font-medium mt-0.5">
-                    Paid {formatCurrency(settlement.total_amount)} of {formatCurrency(weekTotal.total)}. Remaining amount will be settled soon.
-                  </p>
-                  {settlement.notes && (
-                    <p className="text-[10px] text-[#696969] font-medium mt-1 italic">&ldquo;{settlement.notes}&rdquo;</p>
-                  )}
-                </div>
-              </div>
-            );
-          }
-          return (
-            <div className="bg-[#252525] border border-[#3AB757] border-l-4 border-l-[#3AB757] rounded-2xl p-4 flex items-center gap-3">
-              <div className="w-10 h-10 bg-[#3AB757]/10 rounded-xl flex items-center justify-center">
-                <CheckCircle size={20} className="text-[#3AB757]" />
-              </div>
-              <div className="flex-1">
-                <p className="text-sm font-bold text-white">This Week is Settled</p>
-                <p className="text-xs text-[#9C9C9C] font-medium mt-0.5">
-                  Paid {formatCurrency(settlement.total_amount)} on{' '}
-                  {new Date(settlement.settled_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                </p>
-                {settlement.notes && (
-                  <p className="text-[10px] text-[#696969] font-medium mt-1 italic">&ldquo;{settlement.notes}&rdquo;</p>
-                )}
-              </div>
-            </div>
-          );
-        })()
-      )}
+          <WeeklyChart bars={chartBars} tone={theme} />
 
-      {/* Week Total Footer */}
-      {!loading && weekTotal.total > 0 && (
-        <div className="bg-[#252525] border border-[#363636] rounded-2xl p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">This Week</span>
-            <span className="text-lg font-bold text-[#3AB757]">{formatCurrency(weekTotal.total)}</span>
+          <div data-testid="recent-activity" className={`rounded-2xl border p-4 ${palette.surface}`}>
+            <h3 className={`mb-3 text-xs font-bold tracking-wide ${palette.muted}`}>Recent Activity</h3>
+            {recentActivity.length === 0 ? (
+              <p data-testid="activity-empty" className={`text-xs font-medium ${palette.muted}`}>
+                No deliveries or penalties in this period
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {recentActivity.map((item, index) => (
+                  <div
+                    key={`${item.kind}-${item.orderId}-${index}`}
+                    data-testid={`activity-${item.kind}`}
+                    className="flex items-center justify-between gap-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {item.kind === 'delivery'
+                        ? <Bike size={14} className="shrink-0 text-[#3AB757]" />
+                        : <AlertTriangle size={14} className="shrink-0 text-[#E23744]" />}
+                      <div className="min-w-0">
+                        <p className="truncate text-[11px] font-bold">
+                          Order {formatFriendlyId(item.reference, item.orderId)}
+                        </p>
+                        <p className={`text-[10px] font-medium ${palette.muted}`}>
+                          {formatRelativeTime(item.at)}
+                          {item.kind === 'penalty'
+                            ? ` · Penalty · ${penaltyLabel(item.reason)}`
+                            : ' · Delivered'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className={`shrink-0 text-xs font-bold ${item.kind === 'delivery' ? 'text-[#3AB757]' : 'text-[#E23744]'}`}>
+                      {item.kind === 'delivery'
+                        ? formatSignedCurrency(item.amount, '+')
+                        : formatSignedCurrency(item.amount, '−')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-          <p className="text-xs text-[#9C9C9C] font-medium mt-1">
-            {weekTotal.deliveries} deliveries
+        </>
+      ) : (
+        <div data-testid="payout-card" className={`rounded-2xl border p-5 ${palette.surface}`}>
+          <p className={`text-[10px] font-bold tracking-wide ${palette.muted}`}>
+            CURRENT WEEK · {weekRange ? formatWeekRange(weekRange.weekStart, weekRange.weekEnd) : ''}
           </p>
+          <p data-testid="final-payable" className="mt-3 text-4xl font-bold">
+            {formatCurrency(finalPayable)}
+          </p>
+          <p className={`text-xs font-medium ${palette.muted}`}>Final payable</p>
+
+          <div className={`mt-4 space-y-2 border-t pt-3 text-xs font-medium ${palette.divider}`}>
+            <div className="flex justify-between">
+              <span className={palette.muted}>Earned</span>
+              <span>{formatCurrency(grossIncome(weekTotal))}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className={palette.muted}>Penalties</span>
+              <span className={weekTotal.penaltyTotal > 0 ? 'text-[#E23744]' : ''}>
+                {weekTotal.penaltyTotal > 0
+                  ? formatSignedCurrency(weekTotal.penaltyTotal, '−')
+                  : formatCurrency(0)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className={palette.muted}>Net</span>
+              <span>{formatCurrency(weekTotal.netTotal)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className={palette.muted}>Settled</span>
+              <span>
+                {settlement
+                  ? `${formatCurrency(settledAmount)}${settledAtKey ? ` · ${formatDayMonth(settledAtKey)}` : ''}`
+                  : 'Not settled'}
+              </span>
+            </div>
+            {payoutStatus === 'owes' && (
+              <div data-testid="payout-owes" className="flex justify-between text-[#E23744]">
+                <span>Owe</span>
+                <span>{formatCurrency(Math.abs(payoutBalance))}</span>
+              </div>
+            )}
+            {payoutStatus === 'partial' && (
+              <div data-testid="payout-partial" className="flex justify-between text-[#E2B93B]">
+                <span>Remaining</span>
+                <span>{formatCurrency(payoutBalance)}</span>
+              </div>
+            )}
+          </div>
+
+          {settlement?.notes && (
+            <p className={`mt-3 text-[10px] italic ${palette.muted}`}>
+              &ldquo;{settlement.notes}&rdquo;
+            </p>
+          )}
+
+          <div
+            data-testid="payout-status"
+            className={`mt-4 rounded-lg px-3 py-2 text-[11px] font-bold ${palette.chip}`}
+          >
+            {payoutStatus === 'unsettled' && `Unsettled · next payout ${nextPayout}`}
+            {payoutStatus === 'settled' && `Settled${settledAtKey ? ` · ${formatDayMonth(settledAtKey)}` : ''}`}
+            {payoutStatus === 'partial' && `Partial · remaining ${formatCurrency(payoutBalance)}`}
+            {payoutStatus === 'owes' && `Rider owes owner · ${formatCurrency(Math.abs(payoutBalance))}`}
+          </div>
         </div>
       )}
     </div>

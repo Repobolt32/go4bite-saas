@@ -1,12 +1,22 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { toOrderRecord } from '@/types/orders';
+import { toOrderRecord, type OrderRecord } from '@/types/orders';
 import CancelledOrdersClient from '@/components/admin/CancelledOrdersClient';
+import { requireAdminSession } from '@/lib/adminGuard';
 
 export const dynamic = 'force-dynamic';
 
-export default async function AdminCancelledOrdersPage() {
+export async function getCancelledOrdersPageData(): Promise<{
+  orders: OrderRecord[];
+  returnMap: Record<string, { order_id: string; status: string; handed_back_at: string | null }>;
+}> {
   const [cancelledOrdersRes, returnStatus] = await Promise.all([
-    supabaseAdmin.from('orders').select('*').eq('order_status', 'cancelled').is('deleted_at', null).order('created_at', { ascending: false }),
+    supabaseAdmin
+      .from('orders')
+      .select('*')
+      .eq('order_status', 'cancelled')
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .limit(100),
     supabaseAdmin.from('order_returns').select('order_id, status, handed_back_at'),
   ]);
 
@@ -23,9 +33,17 @@ export default async function AdminCancelledOrdersPage() {
     ((returnStatus.data as Array<{ order_id: string; status: string; handed_back_at: string | null }> | null) ?? []).map((r) => [r.order_id, r])
   );
 
+  return { orders: normalizedOrders, returnMap };
+}
+
+export default async function AdminCancelledOrdersPage() {
+  await requireAdminSession();
+
+  const { orders, returnMap } = await getCancelledOrdersPageData();
+
   return (
     <div className="space-y-8">
-      <CancelledOrdersClient initialOrders={normalizedOrders} returnMap={returnMap} />
+      <CancelledOrdersClient initialOrders={orders} returnMap={returnMap} />
     </div>
   );
 }

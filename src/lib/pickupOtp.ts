@@ -4,7 +4,7 @@ import { envInt } from '@/lib/envNumber';
 export const PICKUP_OTP_TTL_SECONDS = envInt('PICKUP_OTP_TTL_SECONDS', 180);
 export const PICKUP_OTP_MAX_ATTEMPTS = envInt('PICKUP_OTP_MAX_ATTEMPTS', 3);
 export const PICKUP_OTP_LOCKOUT_SECONDS = envInt('PICKUP_OTP_LOCKOUT_SECONDS', 300);
-export const PICKUP_OTP_LENGTH = envInt('PICKUP_OTP_LENGTH', 6);
+export const PICKUP_OTP_LENGTH = envInt('PICKUP_OTP_LENGTH', 4);
 
 export function generateOtpCode(length: number = PICKUP_OTP_LENGTH): string {
   const digits = Math.min(10, Math.max(4, Math.floor(length)));

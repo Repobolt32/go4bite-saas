@@ -64,13 +64,12 @@ const mergeAlert: LostBatchAlert = {
   soloA: 34,
   soloB: 39,
   tripEarning: 65,
-  ownerSaving: 8,
 };
 
 const noop = () => {};
 
 describe('OrderCard merge banner (post-hoc merge)', () => {
-  it('shows the merge banner with rider name and saving', () => {
+  it('shows the merge action', () => {
     const order = toOrderRecord(heldSoloRow({}));
     render(
       <OrderCard
@@ -83,9 +82,7 @@ describe('OrderCard merge banner (post-hoc merge)', () => {
         onMerge={noop}
       />,
     );
-    expect(
-      screen.getByText(/Both stops already with Rider X — tap Merge to combine into 1 trip\./),
-    ).toBeDefined();
+    expect(screen.getByRole('button', { name: /Merge into 1 trip/ })).toBeDefined();
   });
 
   it('discloses Solo ₹X+₹Y → Trip ₹T pay math', () => {
@@ -104,9 +101,9 @@ describe('OrderCard merge banner (post-hoc merge)', () => {
     expect(screen.getByText(/Solo ₹34\+₹39 → Trip ₹65/)).toBeDefined();
   });
 
-  it('shows the Start-Riding window note', () => {
+  it('shows no savings or window wording', () => {
     const order = toOrderRecord(heldSoloRow({}));
-    render(
+    const { container } = render(
       <OrderCard
         order={order}
         updating={false}
@@ -117,7 +114,7 @@ describe('OrderCard merge banner (post-hoc merge)', () => {
         onMerge={noop}
       />,
     );
-    expect(screen.getByText(/window closes when rider taps Start Riding/)).toBeDefined();
+    expect(container.textContent).not.toMatch(/saves ₹|window closes|Both stops already with/);
   });
 
   it('calls onMerge with (orderAId, orderBId) on Merge tap', () => {
@@ -155,9 +152,7 @@ describe('OrderCard merge banner (post-hoc merge)', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: /Not now/ }));
-    expect(
-      queryByText(/Both stops already with Rider X/),
-    ).toBeNull();
+    expect(queryByText(/Solo ₹34/)).toBeNull();
   });
 
   it('renders no merge banner without an alert and never renders ##', () => {
@@ -171,7 +166,7 @@ describe('OrderCard merge banner (post-hoc merge)', () => {
         onDispatch={noop}
       />,
     );
-    expect(screen.queryByText(/Both stops already with/)).toBeNull();
+    expect(screen.queryByText(/Solo ₹/)).toBeNull();
     expect(container.innerHTML).not.toContain('##');
   });
 });

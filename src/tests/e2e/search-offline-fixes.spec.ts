@@ -172,7 +172,7 @@ test.describe.serial('Search + offline-dispatch fixes', () => {
     await expect(page.locator('.glass-card', { hasText: `${TAG}_FXA` }).first()).toBeVisible();
   });
 
-  test('Bug 2: offline rider on a batched trip shows chip, dispatch disabled', async ({
+  test('Bug 2: offline rider on a batched trip shows chip, dispatch blocked server-side', async ({
     page,
   }) => {
     test.setTimeout(120000);
@@ -186,19 +186,25 @@ test.describe.serial('Search + offline-dispatch fixes', () => {
 
     const card = page.locator('.glass-card', { hasText: `${TAG}_FXA` });
     await expect(card.first()).toBeVisible({ timeout: 20000 });
-    // Inline chip names the remedy — no click, no alert.
+    // Inline chip names the remedy before any click.
     await expect(card.first().locator('text=/trip won.t dispatch/')).toBeVisible({
       timeout: 20000,
     });
-    // The pickup-OTP flow replaced owner-side dispatch for rider-held trips:
-    // the card shows "Awaiting rider arrival" and exposes no dispatch control,
-    // so an offline batched trip cannot be dispatched by a blocked click.
-    await expect(card.first().locator('text=Awaiting rider arrival')).toBeVisible({
-      timeout: 20000,
-    });
+    // The stable-code flow exposes Manual dispatch for every ready order; the
+    // offline-rider guard lives in dispatchOrder, so clicking is refused inline
+    // and the trip stays ready (never stranded, never a blocked-click alert).
+    const dispatchBtn = card.first().getByRole('button', { name: /Manual dispatch/ });
+    await expect(dispatchBtn).toBeVisible({ timeout: 20000 });
+    await dispatchBtn.click();
     await expect(
-      card.first().locator('button:has-text("Out for Delivery")'),
-    ).toHaveCount(0);
+      card.first().locator('text=/Dispatch failed: Rider is offline or inactive/'),
+    ).toBeVisible({ timeout: 20000 });
+    const { data: orderRow } = await supabase
+      .from('orders')
+      .select('order_status')
+      .eq('id', orderIds.FXA)
+      .single();
+    expect(orderRow?.order_status).toBe('ready');
     expect(blockedAlerts).toEqual([]);
   });
 });

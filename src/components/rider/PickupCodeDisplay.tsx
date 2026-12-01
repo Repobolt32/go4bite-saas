@@ -1,66 +1,103 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { getRiderPickupOtp } from '@/app/actions/riderActions';
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { Loader2 } from 'lucide-react';
+import { verifyRiderPickupCode } from '@/app/actions/riderActions';
 
-interface PickupCodeDisplayProps {
+const CODE_LENGTH = 6;
+
+interface PickupCodeEntryProps {
   orderId: string;
   sessionToken: string;
   riderId: string;
+  orderStatus: string;
+  onPickupVerified?: () => void;
 }
 
-export default function PickupCodeDisplay({ orderId, sessionToken, riderId }: PickupCodeDisplayProps) {
-  const [otp, setOtp] = useState<string | null>(null);
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+export default function PickupCodeEntry({
+  orderId,
+  sessionToken,
+  riderId,
+  orderStatus,
+  onPickupVerified,
+}: PickupCodeEntryProps) {
+  const router = useRouter();
+  const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const [pending, setPending] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const res = await getRiderPickupOtp(sessionToken, orderId, riderId);
-        if (!active) return;
-        if (res.success && res.data) {
-          setOtp(res.data.otp);
-          setExpiresAt(res.data.expiresAt);
-          setError(null);
-        } else {
-          setError(res.error ?? 'Code unavailable');
-        }
-      } catch {
-        if (active) setError('Retrying…');
+  const canEnter = orderStatus === 'ready';
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canEnter || pending || code.length !== CODE_LENGTH) return;
+
+    setPending(true);
+    setError(null);
+    try {
+      const res = await verifyRiderPickupCode(sessionToken, orderId, riderId, code);
+      if (!res.success) {
+        setError(res.error ?? 'Could not confirm pickup.');
+        return;
       }
-    };
-    load();
-    const interval = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(interval);
-    };
-  }, [orderId, sessionToken, riderId]);
-
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, []);
-
-  const secsLeft = expiresAt ? Math.max(0, Math.round((new Date(expiresAt).getTime() - now) / 1000)) : 0;
-
-  if (otp === null) {
-    return (
-      <div className="w-full py-4 bg-[#1C1C1C] border border-[#363636] rounded-xl text-center">
-        <p className="text-xs text-[#696969]">{error ?? 'Loading pickup code…'}</p>
-      </div>
-    );
-  }
+      setCode('');
+      onPickupVerified?.();
+      router.refresh();
+    } catch {
+      setError('Could not confirm pickup. Try again.');
+    } finally {
+      setPending(false);
+    }
+  };
 
   return (
-    <div className="space-y-2" data-testid="pickup-code-display">
-      <p className="text-3xl font-bold tracking-[0.3em] text-white text-center">{otp}</p>
-      <p className="text-xs text-[#696969] text-center">
-        Show this code to the restaurant to release your next stop{expiresAt ? ` · ${secsLeft}s` : ''}.
+    <form onSubmit={submit} className="space-y-3" data-testid="pickup-code-entry">
+      <div>
+        <label
+          htmlFor={`pickup-code-${orderId}`}
+          className="block text-xs font-semibold text-[#9C9C9C] mb-2"
+        >
+          Pickup code
+        </label>
+        <input
+          id={`pickup-code-${orderId}`}
+          value={code}
+          onChange={(event) =>
+            setCode(event.target.value.replace(/\D/g, '').slice(0, CODE_LENGTH))
+          }
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={CODE_LENGTH}
+          placeholder={'0'.repeat(CODE_LENGTH)}
+          disabled={!canEnter || pending}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `pickup-code-error-${orderId}` : undefined}
+          className="w-full px-4 py-3 bg-[#1C1C1C] border border-[#363636] rounded-xl text-white text-center text-2xl tracking-[0.4em] focus:outline-none focus:border-[#3AB757] disabled:opacity-50"
+        />
+      </div>
+      <p className="text-[11px] text-[#696969]">
+        {canEnter
+          ? 'Ask the restaurant staff for the 6-digit code shown on their screen.'
+          : 'Waiting for the restaurant to mark the order ready.'}
       </p>
-    </div>
+      {error && (
+        <p
+          id={`pickup-code-error-${orderId}`}
+          className="text-[11px] text-red-400"
+          role="alert"
+        >
+          {error}
+        </p>
+      )}
+      <button
+        type="submit"
+        disabled={!canEnter || pending || code.length !== CODE_LENGTH}
+        className="w-full py-3 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+      >
+        {pending ? <Loader2 size={16} className="animate-spin" /> : null}
+        Confirm pickup
+      </button>
+    </form>
   );
 }

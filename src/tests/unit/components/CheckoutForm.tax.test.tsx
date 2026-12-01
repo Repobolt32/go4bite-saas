@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { buildBill } = require('../../../../electron/printer/bill.js');
 
 const mocks = vi.hoisted(() => ({
+  mockGetCheckoutBootstrap: vi.fn(),
   mockGetPublicCheckoutConfig: vi.fn(),
   mockUseCart: vi.fn(() => ({
     items: [
@@ -19,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), prefetch: vi.fn() }),
 }));
 
 vi.mock('next/script', () => ({
@@ -80,6 +81,10 @@ vi.mock('@/app/actions/restaurantProfileActions', () => ({
   getPublicCheckoutConfig: () => mocks.mockGetPublicCheckoutConfig(),
 }));
 
+vi.mock('@/app/actions/checkoutBootstrapActions', () => ({
+  getCheckoutBootstrap: () => mocks.mockGetCheckoutBootstrap(),
+}));
+
 const TAX_FEE_CONFIG = { upTo2Km: 20, upTo3Km: 35, upTo5Km: 45, after5Base: 15, after5PerKm: 7 };
 
 function makePrinterStub() {
@@ -103,6 +108,17 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    mocks.mockGetCheckoutBootstrap.mockImplementation(async () => {
+      const taxRes = await mocks.mockGetPublicCheckoutConfig();
+      return {
+        success: true,
+        data: {
+          payment: { onlinePayEnabled: true, keyId: 'rzp_test_123' },
+          tax: taxRes?.data ?? { taxEnabled: false, gstRate: 5 },
+          offers: [],
+        },
+      };
+    });
   });
 
   it('VC-3 (on): renders tax rows and GST microcopy when tax_enabled is true', async () => {
@@ -244,5 +260,28 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
     const { default: CheckoutFormSet } = await import('@/components/CheckoutForm');
     render(<CheckoutFormSet feeConfig={TAX_FEE_CONFIG} />);
     expect(screen.getByText('Cash on Delivery')).toBeInTheDocument();
+  });
+
+  it('T4.3: CheckoutForm mount triggers exactly 1 bootstrap action and derives rendered bill from payload', async () => {
+    vi.resetModules();
+    mocks.mockGetCheckoutBootstrap.mockResolvedValue({
+      success: true,
+      data: {
+        payment: { onlinePayEnabled: true, keyId: 'rzp_test_custom_bootstrap' },
+        tax: { taxEnabled: true, gstRate: 5 },
+        offers: [],
+      },
+    });
+
+    const { default: CheckoutForm } = await import('@/components/CheckoutForm');
+    render(<CheckoutForm feeConfig={TAX_FEE_CONFIG} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('GST (5%)')).toBeInTheDocument();
+    });
+
+    expect(mocks.mockGetCheckoutBootstrap).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('₹23.95')).toBeInTheDocument();
+    expect(screen.getByText('GRAND TOTAL')).toBeInTheDocument();
   });
 });

@@ -7,6 +7,14 @@ import { logger } from '@/lib/logger';
 const STORAGE_KEY = 'resto_cart_v2';
 const LEGACY_KEY = 'resto_cart';
 
+function persistCart(items: CartItem[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Storage unavailable (quota/private mode); in-memory state still works.
+  }
+}
+
 function isValidCartItem(item: unknown): item is CartItem {
   if (typeof item !== 'object' || item === null) return false;
   const c = item as Record<string, unknown>;
@@ -98,28 +106,32 @@ export const useCart = () => {
   const addToCart = useCallback((item: MenuItem) => {
     setItems((prev) => {
       const existing = prev.find((i) => i.id === item.id);
-      if (existing) {
-        return prev.map((i) =>
-          i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i
-        );
-      }
-      return [...prev, { ...item, quantity: 1 }];
+      const next = existing
+        ? prev.map((i) =>
+            i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i
+          )
+        : [...prev, { ...item, quantity: 1 }];
+      persistCart(next);
+      return next;
     });
   }, []);
 
   const removeFromCart = useCallback((id: string) => {
     setItems((prev) => {
       const existing = prev.find((i) => i.id === id);
-      if (existing && existing.quantity > 1) {
-        return prev.map((i) =>
-          i.id === id ? { ...i, quantity: i.quantity - 1 } : i
-        );
-      }
-      return prev.filter((i) => i.id !== id);
+      const next =
+        existing && existing.quantity > 1
+          ? prev.map((i) =>
+              i.id === id ? { ...i, quantity: i.quantity - 1 } : i
+            )
+          : prev.filter((i) => i.id !== id);
+      persistCart(next);
+      return next;
     });
   }, []);
 
   const clearCart = useCallback(() => {
+    persistCart([]);
     setItems([]);
   }, []);
 
@@ -132,7 +144,9 @@ export const useCart = () => {
     const validIds = new Set(menuItems.map((entry) => (typeof entry === 'string' ? entry : entry.id)));
     setItems((prev) => {
       const next = prev.filter((item) => validIds.has(item.id));
-      return next.length === prev.length ? prev : next;
+      if (next.length === prev.length) return prev;
+      persistCart(next);
+      return next;
     });
   }, []);
 

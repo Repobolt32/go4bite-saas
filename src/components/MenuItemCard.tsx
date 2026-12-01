@@ -16,9 +16,10 @@ interface MenuItemCardProps {
   onAdd: () => void;
   onRemove: () => void;
   rating?: DishRatingSummary;
+  priority?: boolean;
 }
 
-export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating }: MenuItemCardProps) {
+export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating, priority = false }: MenuItemCardProps) {
   // Logic derivations based on feedback (UI only, no DB change)
   const isBestseller = item.tags.includes('Recommended') || item.tags.includes('Most Ordered');
 
@@ -29,15 +30,8 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating }
   const isVeg = item.is_veg ?? true;
 
   return (
-    <motion.div
-      layout
-      whileHover={{ 
-        scale: 1.04, 
-        boxShadow: "0 25px 40px -10px rgba(0,0,0,0.15)",
-        filter: "brightness(1.05)"
-      }}
-      transition={{ type: "spring", stiffness: 300, damping: 20 }}
-      className="bento-card relative bg-store-card rounded-store-lg border border-store-muted/10 flex flex-row gap-4 p-4 h-full group text-left"
+    <div
+      className="bento-card relative bg-store-card rounded-store-lg border border-store-muted/10 flex flex-row gap-4 p-4 h-full group text-left transition-all duration-200 hover:scale-[1.02] hover:shadow-[0_25px_40px_-10px_rgba(0,0,0,0.15)] hover:brightness-[1.05]"
     >
       {/* Left column — text-left, all content stacked in specified order */}
       <div className="flex flex-1 flex-col text-left min-w-0">
@@ -137,6 +131,7 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating }
                 fill
                 className="object-cover transition-transform duration-700 group-hover:scale-110"
                 sizes="80px"
+                priority={priority}
                 unoptimized={!canOptimizeImageSrc(imageSrc)}
                 onError={() => setImgError(true)}
               />
@@ -184,6 +179,6 @@ export default function MenuItemCard({ item, quantity, onAdd, onRemove, rating }
           </div>
         </div>
       )}
-    </motion.div>
+    </div>
   );
 }

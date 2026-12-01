@@ -247,6 +247,22 @@ describe('business journeys (JT-1..JT-6) — goal-session verification', () => {
     expect(mockPush).not.toHaveBeenCalled();
   });
 
+  it('1.5: restaurant closes mid-checkout — server rejection is shown and no order/redirect happens', async () => {
+    seedCustomer(HOME.lat, HOME.lng);
+    (quoteOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { total_amount: 495, delivery_fee: 45, distance_km: 4.35, discount_amount: 0 } });
+    (createOrder as ReturnType<typeof vi.fn>).mockResolvedValue({
+      success: false,
+      error: 'Restaurant is currently closed. Please check operating hours.',
+    });
+
+    await mount();
+    await tapCOD();
+
+    expect(createOrder).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Restaurant is currently closed. Please check operating hours.')).toBeInTheDocument();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
   it('JT-6: book survives remount, removal, and corruption without crashing', async () => {
     seedBook(HOME);
     seedCustomer(HOME.lat, HOME.lng);

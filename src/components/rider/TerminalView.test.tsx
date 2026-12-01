@@ -1,10 +1,15 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import TerminalView from './TerminalView';
-import { getRiderPickupOtp } from '@/app/actions/riderActions';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+}));
+
+import { verifyRiderPickupCode } from '@/app/actions/riderActions';
 
 vi.mock('@/app/actions/riderActions', () => ({
-  getRiderPickupOtp: vi.fn().mockResolvedValue({ success: true, data: { otp: '640', expiresAt: null } }),
+  verifyRiderPickupCode: vi.fn().mockResolvedValue({ success: true, data: { orderIds: [] } }),
 }));
 
 vi.mock('framer-motion', () => ({
@@ -200,6 +205,50 @@ describe('TerminalView', () => {
     expect(zeroValues.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('shows this week\'s earnings and delivery count', () => {
+    render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="tok"
+        isOnline={true}
+        geoError={null}
+        stats={{ ...defaultStats, weekEarnings: 2450, weekDeliveries: 18 }}
+        activeOrder={null}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onDelivered={vi.fn()}
+        onAcceptBroadcast={vi.fn()}
+      />
+    );
+
+    const strip = screen.getByTestId('week-earnings');
+    expect(strip).toHaveTextContent('₹2450');
+    expect(strip).toHaveTextContent('18 deliveries');
+  });
+
+  it('shows zero this week when stats are missing', () => {
+    render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="tok"
+        isOnline={false}
+        geoError={null}
+        stats={null}
+        activeOrder={null}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onDelivered={vi.fn()}
+        onAcceptBroadcast={vi.fn()}
+      />
+    );
+
+    const strip = screen.getByTestId('week-earnings');
+    expect(strip).toHaveTextContent('₹0');
+    expect(strip).toHaveTextContent('0 deliveries');
+  });
+
   // ─── Active Order Card ────────────────────────────────────────────
   it('should not render active order card when no active order', () => {
     render(
@@ -305,10 +354,34 @@ describe('TerminalView', () => {
     expect(screen.getByText('Premium Guest')).toBeInTheDocument();
   });
 
-  it('should show the handover-waiting chip while preparing', () => {
+  it('shows the entry box for a ready order and never the code', async () => {
     render(
       <TerminalView
         riderId="rider-1"
+        sessionToken="tok"
+        isOnline={true}
+        geoError={null}
+        stats={defaultStats}
+        activeOrder={{ ...mockActiveOrder, order_status: 'ready' }}
+        actionLoading={false}
+        onToggleOnline={vi.fn()}
+        onStartRiding={vi.fn()}
+        onDelivered={vi.fn()}
+        onAcceptBroadcast={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByTestId('pickup-code-entry')).toBeInTheDocument();
+    expect(screen.getByLabelText('Pickup code')).toBeInTheDocument();
+    expect(screen.queryByText(/^\d{6}$/)).not.toBeInTheDocument();
+    expect(vi.mocked(verifyRiderPickupCode)).not.toHaveBeenCalled();
+  });
+
+  it('shows a waiting message and a disabled input while preparing', () => {
+    render(
+      <TerminalView
+        riderId="rider-1"
+        sessionToken="tok"
         isOnline={true}
         geoError={null}
         stats={defaultStats}
@@ -316,129 +389,13 @@ describe('TerminalView', () => {
         actionLoading={false}
         onToggleOnline={vi.fn()}
         onStartRiding={vi.fn()}
-        onArrived={vi.fn()}
         onDelivered={vi.fn()}
         onAcceptBroadcast={vi.fn()}
       />
     );
 
-    expect(screen.getByText(/Waiting for Restaurant Handover/)).toBeInTheDocument();
-    expect(screen.queryByText('Arrived at restaurant')).not.toBeInTheDocument();
-  });
-
-  it('should show "Arrived at restaurant" button for ready status', () => {
-    render(
-      <TerminalView
-        riderId="rider-1"
-        isOnline={true}
-        geoError={null}
-        stats={defaultStats}
-        activeOrder={{ ...mockActiveOrder, order_status: 'ready' }}
-        actionLoading={false}
-        onToggleOnline={vi.fn()}
-        onStartRiding={vi.fn()}
-        onArrived={vi.fn()}
-        onDelivered={vi.fn()}
-        onAcceptBroadcast={vi.fn()}
-      />
-    );
-
-    expect(screen.getByText('Arrived at restaurant')).toBeInTheDocument();
-  });
-
-  it('should show Waiting for Restaurant Handover when preparing', () => {
-    render(
-      <TerminalView
-        riderId="rider-1"
-        isOnline={true}
-        geoError={null}
-        stats={defaultStats}
-        activeOrder={{ ...mockActiveOrder, order_status: 'preparing' }}
-        actionLoading={false}
-        onToggleOnline={vi.fn()}
-        onStartRiding={vi.fn()}
-        onArrived={vi.fn()}
-        onDelivered={vi.fn()}
-        onAcceptBroadcast={vi.fn()}
-      />
-    );
-
-    expect(screen.getByText(/Waiting for Restaurant Handover/)).toBeInTheDocument();
-    expect(screen.queryByText('Arrived at restaurant')).not.toBeInTheDocument();
-  });
-
-  it('should call onArrived when the Arrived button is clicked', () => {
-    const onArrived = vi.fn();
-    render(
-      <TerminalView
-        riderId="rider-1"
-        isOnline={true}
-        geoError={null}
-        stats={defaultStats}
-        activeOrder={{ ...mockActiveOrder, order_status: 'ready' }}
-        actionLoading={false}
-        onToggleOnline={vi.fn()}
-        onStartRiding={vi.fn()}
-        onArrived={onArrived}
-        onDelivered={vi.fn()}
-        onAcceptBroadcast={vi.fn()}
-      />
-    );
-
-    fireEvent.click(screen.getByText('Arrived at restaurant'));
-    expect(onArrived).toHaveBeenCalledWith('order-001');
-  });
-
-  it('should show the pickup code for awaiting_pickup_otp status (rider shows, not types)', async () => {
-    vi.mocked(getRiderPickupOtp).mockResolvedValue({
-      success: true,
-      data: { otp: '123456', expiresAt: new Date(Date.now() + 60_000).toISOString() },
-    } as never);
-    render(
-      <TerminalView
-        riderId="rider-1"
-        isOnline={true}
-        geoError={null}
-        stats={defaultStats}
-        activeOrder={{ ...mockActiveOrder, order_status: 'awaiting_pickup_otp' }}
-        actionLoading={false}
-        onToggleOnline={vi.fn()}
-        onStartRiding={vi.fn()}
-        onArrived={vi.fn()}
-        onDelivered={vi.fn()}
-        onAcceptBroadcast={vi.fn()}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('pickup-code-display')).toBeInTheDocument();
-      expect(screen.getByText('123456')).toBeInTheDocument();
-      expect(screen.queryByLabelText('Pickup code')).not.toBeInTheDocument();
-      expect(screen.queryByText('Confirm pickup')).not.toBeInTheDocument();
-    });
-  });
-
-  it('should show loading spinner instead of Arrived when actionLoading is true', () => {
-    render(
-      <TerminalView
-        riderId="rider-1"
-        isOnline={true}
-        geoError={null}
-        stats={defaultStats}
-        activeOrder={{ ...mockActiveOrder, order_status: 'ready' }}
-        actionLoading={true}
-        onToggleOnline={vi.fn()}
-        onStartRiding={vi.fn()}
-        onArrived={vi.fn()}
-        onDelivered={vi.fn()}
-        onAcceptBroadcast={vi.fn()}
-      />
-    );
-
-    const buttons = screen.getAllByRole('button');
-    const actionBtn = buttons.find(b => b.hasAttribute('disabled'));
-    expect(actionBtn).toBeTruthy();
-    expect(screen.queryByText('Arrived at restaurant')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Pickup code')).toBeDisabled();
+    expect(screen.getByText(/waiting for the restaurant/i)).toBeInTheDocument();
   });
 
   it('should show Navigate and Delivered buttons for out_for_delivery', () => {

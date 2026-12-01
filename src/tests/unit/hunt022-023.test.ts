@@ -10,12 +10,24 @@ const mocks = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockSelect: vi.fn(),
   mockEq: vi.fn(),
+  mockRequireTenant: vi.fn(),
+  mockTenantDb: vi.fn(),
+  mockTenantMaybeSingle: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.mockVerifyAdminSession,
   verifyRiderToken: mocks.mockVerifyRiderToken,
   verifyRiderSession: mocks.mockVerifyRiderSession,
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenant: mocks.mockRequireTenant,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: mocks.mockTenantDb,
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -54,6 +66,18 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
     mocks.mockVerifyRiderToken.mockResolvedValue({ success: false, error: 'Unauthorized' });
     mocks.mockVerifyRiderSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
+    mocks.mockRequireTenant.mockResolvedValue({
+      id: 'tenant-1',
+      slug: 'demo',
+      name: 'Demo',
+      status: 'active',
+      timezone: 'Asia/Kolkata',
+      currency: 'INR',
+    });
+    mocks.mockTenantMaybeSingle.mockResolvedValue({ data: null, error: null });
+    mocks.mockTenantDb.mockReturnValue({
+      select: vi.fn(() => ({ maybeSingle: mocks.mockTenantMaybeSingle })),
+    });
   });
 
   it('getRestaurantSettings unauthenticated → Unauthorized, no data', async () => {
@@ -94,14 +118,28 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
     expect(result.error).toBe('Unauthorized');
   });
 
-  it('getRestaurantSettings authorized admin succeeds', async () => {
+  it('getRestaurantSettings authorized admin succeeds and overlays tenant v2 settings', async () => {
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-    mocks.mockSingle.mockResolvedValueOnce({ data: { id: 1, prep_time_minutes: 20 }, error: null });
+    mocks.mockSingle.mockResolvedValueOnce({
+      data: { id: 1, prep_time_minutes: 20, auto_reject_minutes: 5, cancellation_fee: 0, min_order_amount: 0 },
+      error: null,
+    });
+    mocks.mockTenantMaybeSingle.mockResolvedValueOnce({
+      data: { auto_reject_minutes: 12, cancellation_fee: 35, min_order_amount: 150 },
+      error: null,
+    });
 
     const result = await getRestaurantSettings();
 
     expect(result.success).toBe(true);
-    expect(result.data).toEqual({ id: 1, prep_time_minutes: 20 });
+    expect(mocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+    expect(result.data).toEqual({
+      id: 1,
+      prep_time_minutes: 20,
+      auto_reject_minutes: 12,
+      cancellation_fee: 35,
+      min_order_amount: 150,
+    });
   });
 
   it('verifyRiderExists authorized rider (own id + token) succeeds when active', async () => {
