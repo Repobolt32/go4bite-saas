@@ -75,17 +75,17 @@ export async function proxy(request: NextRequest) {
       return new NextResponse('E2E not allowed in production', { status: 500 });
     }
 
-    if (
+    // The bypass must skip ONLY the auth checks: slug-prefixed admin URLs still
+    // need the rewrite at the bottom, or /<slug>/admin/* 404s under E2E.
+    const e2eBypass =
       process.env.E2E_MODE === 'true' &&
       process.env.NODE_ENV !== 'production' &&
-      process.env.E2E_ALLOWED === 'true'
-    ) {
-      console.warn('[E2E] admin auth bypass ACTIVE — dev/E2E environments only');
-      return passThrough();
-    }
+      process.env.E2E_ALLOWED === 'true';
 
-    // 2. Login page skips auth but still needs the slug rewrite below.
-    if (effectivePath !== '/admin/login') {
+    if (e2eBypass) {
+      console.warn('[E2E] admin auth bypass ACTIVE — dev/E2E environments only');
+    } else if (effectivePath !== '/admin/login') {
+      // 2. Login page skips auth but still needs the slug rewrite below.
       const loginPath = slug ? `/${slug}/admin/login` : '/admin/login';
 
       // 3. Check for session cookie

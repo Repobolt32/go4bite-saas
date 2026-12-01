@@ -11,6 +11,7 @@ import {
 } from '@/app/actions/riderActions';
 import { getOrdersByPhone } from '@/app/actions/trackActions';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
+import { decryptDeliveryCode } from '@/lib/deliveryCode';
 import { Category } from '@/types/menu';
 import bcrypt from 'bcryptjs';
 
@@ -44,6 +45,7 @@ vi.mock('next/headers', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
 }));
 
 const TAG = `life${Date.now().toString(36)}`;
@@ -268,8 +270,14 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     expect(codeRow?.closed_at).toBeTruthy();
     expect(codeRow?.closed_reason).toBe('dispatched');
 
-    // deliver_order requires the rider GPS at the drop location.
-    await supabase.from('riders').update({ current_location: { lat: 24.79, lng: 85.01 } }).eq('id', riderAId as string);
+    // deliver_order requires fresh rider GPS at the drop location.
+    await supabase
+      .from('riders')
+      .update({
+        current_location: { lat: 24.79, lng: 85.01 },
+        location_updated_at: new Date().toISOString(),
+      })
+      .eq('id', riderAId as string);
   }, 45000);
 
   it('startRiding stays idempotent once out_for_delivery', async () => {
@@ -278,7 +286,20 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
   }, 30000);
 
   it('rider delivers -> delivered, stats settled', async () => {
-    const result = await markOrderAsDeliveredRider(riderAToken as string, orderId as string, riderAId as string);
+    const { data: codeBundle } = await supabase
+      .from('orders')
+      .select('delivery_code_encrypted')
+      .eq('id', orderId as string)
+      .single();
+    const deliveryCode = decryptDeliveryCode(codeBundle?.delivery_code_encrypted);
+    expect(deliveryCode).toMatch(/^[0-9]{6}$/);
+
+    const result = await markOrderAsDeliveredRider(
+      riderAToken as string,
+      orderId as string,
+      riderAId as string,
+      deliveryCode as string
+    );
     expect(result.success).toBe(true);
 
     const { data: order } = await supabase.from('orders').select('order_status, delivered_at').eq('id', orderId as string).single();

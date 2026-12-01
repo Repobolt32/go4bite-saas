@@ -70,6 +70,7 @@ vi.mock('next/headers', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
 }));
 
 vi.mock('@/lib/rateLimit', () => ({

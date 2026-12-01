@@ -69,6 +69,14 @@ describe('proxy tenant resolution', () => {
     expect(nextSpy).toHaveBeenCalled();
   });
 
+  it('treats the /t short-link route as an app route, not a tenant slug', async () => {
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    const nextSpy = vi.spyOn(NextResponse, 'next');
+    await proxy(createRequest('/t/abc123'));
+    expect(rewriteSpy).not.toHaveBeenCalled();
+    expect(nextSpy).toHaveBeenCalled();
+  });
+
   it('redirects /<slug>/admin/* to the slug login page', async () => {
     const redirectSpy = vi.spyOn(NextResponse, 'redirect');
     await proxy(createRequest('/resto-a/admin/orders'));
@@ -83,15 +91,25 @@ describe('proxy tenant resolution', () => {
     expect(call[0].pathname).toBe('/admin/login');
   });
 
-  it('keeps the tenant header on the E2E bypass', async () => {
+  it('skips auth but still rewrites the slug on the E2E bypass', async () => {
     process.env.E2E_MODE = 'true';
     process.env.E2E_ALLOWED = 'true';
-    const nextSpy = vi.spyOn(NextResponse, 'next');
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    const redirectSpy = vi.spyOn(NextResponse, 'redirect');
     await proxy(createRequest('/resto-a/admin/orders'));
+    expect(redirectSpy).not.toHaveBeenCalled();
+    const call = rewriteSpy.mock.calls[0] as RewriteCall;
+    expect(call[0].pathname).toBe('/admin/orders');
+    expect(call[1].request.headers.get(TENANT_HEADER)).toBe('resto-a');
+  });
+
+  it('passes apex admin paths through on the E2E bypass', async () => {
+    process.env.E2E_MODE = 'true';
+    process.env.E2E_ALLOWED = 'true';
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    const nextSpy = vi.spyOn(NextResponse, 'next');
+    await proxy(createRequest('/admin/orders'));
+    expect(rewriteSpy).not.toHaveBeenCalled();
     expect(nextSpy).toHaveBeenCalled();
-    const init = nextSpy.mock.calls[0]?.[0] as
-      | { request?: { headers?: Headers } }
-      | undefined;
-    expect(init?.request?.headers?.get(TENANT_HEADER)).toBe('resto-a');
   });
 });

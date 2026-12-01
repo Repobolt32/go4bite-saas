@@ -3,6 +3,7 @@ import { createOrder } from '@/app/actions/orderActions';
 import { acceptOrder, markFoodReady, getOrderPickupCode } from '@/app/actions/ownerActions';
 import { acceptOrder as riderAcceptOrder, verifyRiderPickupCode, markOrderAsDeliveredRider } from '@/app/actions/riderActions';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
+import { decryptDeliveryCode } from '@/lib/deliveryCode';
 import { Category } from '@/types/menu';
 import bcrypt from 'bcryptjs';
 
@@ -36,6 +37,7 @@ vi.mock('next/headers', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
 }));
 
 describe('COD Integration: Owner Lifecycle', () => {
@@ -213,11 +215,31 @@ describe('COD Integration: Owner Lifecycle', () => {
     expect(codeRow?.closed_at).toBeTruthy();
     expect(codeRow?.closed_reason).toBe('dispatched');
 
-    // deliver_order also requires the rider GPS at the drop location.
-    await supabase.from('riders').update({ current_location: { lat: 24.79, lng: 85.01 } }).eq('id', testRiderId as string);
+    // deliver_order also requires fresh rider GPS at the drop location and the
+    // customer's 6-digit handover code (VC-5.2).
+    await supabase
+      .from('riders')
+      .update({
+        current_location: { lat: 24.79, lng: 85.01 },
+        location_updated_at: new Date().toISOString(),
+      })
+      .eq('id', testRiderId as string);
+
+    const { data: codeBundle } = await supabase
+      .from('orders')
+      .select('delivery_code_encrypted')
+      .eq('id', testOrderId as string)
+      .single();
+    const deliveryCode = decryptDeliveryCode(codeBundle?.delivery_code_encrypted);
+    expect(deliveryCode).toMatch(/^[0-9]{6}$/);
 
     // 7. Rider marks delivered -> delivered
-    const deliverResult = await markOrderAsDeliveredRider('mock-rider-token', testOrderId as string, testRiderId as string);
+    const deliverResult = await markOrderAsDeliveredRider(
+      'mock-rider-token',
+      testOrderId as string,
+      testRiderId as string,
+      deliveryCode as string
+    );
     expect(deliverResult.success).toBe(true);
 
     const { data: deliveredOrder } = await supabase

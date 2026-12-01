@@ -24,16 +24,19 @@ async function resolveTargetRestaurant(): Promise<TenantTarget | null> {
 
   const envId = process.env.NEXT_PUBLIC_RESTO_ID?.trim();
   if (envId) {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(envId);
     const { data } = await supabase
       .from('restaurants')
       .select('id, slug')
-      .eq('id', envId)
+      .eq(isUuid ? 'id' : 'restaurant_id', envId)
       .maybeSingle();
     if (data?.id) {
       cachedTargetTenant = { id: data.id, slug: data.slug ?? null };
       return cachedTargetTenant;
     }
-    return { id: envId, slug: process.env.NEXT_PUBLIC_RESTO_SLUG?.trim() || null };
+    if (isUuid) {
+      return { id: envId, slug: process.env.NEXT_PUBLIC_RESTO_SLUG?.trim() || null };
+    }
   }
 
   const envSlug = process.env.NEXT_PUBLIC_RESTO_SLUG?.trim();
@@ -102,7 +105,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
     await page.waitForURL(/\/admin\/orders/, { timeout: 20000 });
-    await expect(page.locator('text=Owner Dashboard')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'Owner Dashboard' })).toBeVisible({ timeout: 15000 });
 
     // ------------------------------------------------------------------------
     // Step 2: Navigate to Settings -> Security tab
@@ -182,7 +185,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     await page.fill('input[name="totp"]', loginTotpCode);
     await page.click('button:has-text("Verify & Enter")');
     await page.waitForURL(/\/admin\/orders/, { timeout: 20000 });
-    await expect(page.locator('text=Owner Dashboard')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'Owner Dashboard' })).toBeVisible({ timeout: 15000 });
 
     // ------------------------------------------------------------------------
     // Step 5: Login with Recovery Code
@@ -200,7 +203,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     await page.fill('input[name="recoveryCode"]', recoveryCodes[0]);
     await page.click('button:has-text("Verify Recovery Code")');
     await page.waitForURL(/\/admin\/orders/, { timeout: 20000 });
-    await expect(page.locator('text=Owner Dashboard')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'Owner Dashboard' })).toBeVisible({ timeout: 15000 });
 
     // ------------------------------------------------------------------------
     // Step 6: Verify Recovery Code Single-Use (replay recoveryCodes[0])
@@ -278,6 +281,6 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
       { message: 'Waiting for single-step login redirect to /admin/orders', timeout: 70000, intervals: [3000, 5000] }
     ).toBe(true);
 
-    await expect(page.locator('text=Owner Dashboard')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'Owner Dashboard' })).toBeVisible({ timeout: 15000 });
   });
 });

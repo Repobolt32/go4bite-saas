@@ -1,7 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { getCancelledOrdersPageData } from '@/app/admin/cancelled-orders/page';
-import { loadHomeMenu, MENU_ITEM_PERF_COLUMNS } from '@/lib/homeMenu';
+import { loadHomeMenuForTenant, MENU_ITEM_PERF_COLUMNS } from '@/lib/homeMenu';
+import { resolveBridgeTenant } from '@/lib/tenant';
 import { supabase } from '@/lib/supabase';
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
+
+vi.mock('next/cache', () => ({
+  revalidatePath: vi.fn(),
+  unstable_cache: (fn: unknown) => fn,
+}));
 
 const ALLOWED_MENU_COLUMNS = new Set([
   'id',
@@ -52,8 +59,20 @@ describe('perf-query-clamping integration (T1.3, T4.4)', () => {
     }
   });
 
-  it('T4.4: calls real loadHomeMenu loader and returns valid menu data', async () => {
-    const data = await loadHomeMenu();
+  it('T4.4: calls real loadHomeMenuForTenant loader and returns valid menu data', async () => {
+    let tenantId = (await resolveBridgeTenant())?.id ?? null;
+    if (!tenantId) {
+      const { data: firstTenant } = await supabaseAdmin
+        .from('restaurants')
+        .select('id')
+        .eq('status', 'active')
+        .limit(1)
+        .maybeSingle();
+      tenantId = firstTenant?.id ?? null;
+    }
+    expect(tenantId).toBeTruthy();
+
+    const data = await loadHomeMenuForTenant(tenantId!);
     // In test environment, data can be non-null if menu items exist
     if (data) {
       expect(Array.isArray(data.categories)).toBe(true);

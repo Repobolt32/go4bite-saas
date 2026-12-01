@@ -23,17 +23,28 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
   it('a paid stale confirmed order is stamped stage 0 with a full-refund amount', async () => {
     await client.query('BEGIN');
     try {
+      const tenantRes = await client.query<{ id: string }>(
+        `SELECT public.provision_tenant($1, $2, 24.79, 85.01) AS id`,
+        [`zz-acr0-${Date.now().toString(36)}`, 'ZZ AutoCancel Stage0']
+      );
+      const tenantId = tenantRes.rows[0].id;
       await client.query(
-        'UPDATE public.restaurant_settings SET auto_reject_minutes = $1, cancellation_fee = $2, updated_at = now() WHERE id = 1',
-        [5, 30]
+        `INSERT INTO public.restaurant_settings_v2 (restaurant_id, auto_reject_minutes, cancellation_fee)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (restaurant_id) DO UPDATE
+           SET auto_reject_minutes = EXCLUDED.auto_reject_minutes,
+               cancellation_fee = EXCLUDED.cancellation_fee,
+               updated_at = now()`,
+        [tenantId, 5, 30]
       );
       const inserted = await client.query(
         `INSERT INTO public.orders
-           (customer_name, customer_phone, delivery_address, payment_method, payment_status,
+           (restaurant_id, customer_name, customer_phone, delivery_address, payment_method, payment_status,
             total_amount, items, order_status, created_at)
-         VALUES ('ZZ-AUTO-STAGE0', '9000000011', 'Test Address', 'online', 'paid',
+         VALUES ($1, 'ZZ-AUTO-STAGE0', '9000000011', 'Test Address', 'online', 'paid',
                  340, '[]'::jsonb, 'confirmed', now() - INTERVAL '30 minutes')
-         RETURNING id, total_amount`
+         RETURNING id, total_amount`,
+        [tenantId]
       );
       const orderId = inserted.rows[0].id as string;
       const total = Number(inserted.rows[0].total_amount);
@@ -60,25 +71,37 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
   it('a paid stale preparing order is stamped stage 1 with total minus the configured fee', async () => {
     await client.query('BEGIN');
     try {
+      const tenantRes = await client.query<{ id: string }>(
+        `SELECT public.provision_tenant($1, $2, 24.79, 85.01) AS id`,
+        [`zz-acr1-${Date.now().toString(36)}`, 'ZZ AutoCancel Stage1']
+      );
+      const tenantId = tenantRes.rows[0].id;
       await client.query(
-        'UPDATE public.restaurant_settings SET cancellation_fee = $1, updated_at = now() WHERE id = 1',
-        [30]
+        `INSERT INTO public.restaurant_settings_v2 (restaurant_id, auto_reject_minutes, cancellation_fee)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (restaurant_id) DO UPDATE
+           SET auto_reject_minutes = EXCLUDED.auto_reject_minutes,
+               cancellation_fee = EXCLUDED.cancellation_fee,
+               updated_at = now()`,
+        [tenantId, 30, 30]
       );
       const normalInserted = await client.query(
         `INSERT INTO public.orders
-           (customer_name, customer_phone, delivery_address, payment_method, payment_status,
+           (restaurant_id, customer_name, customer_phone, delivery_address, payment_method, payment_status,
             total_amount, items, order_status, rider_id, created_at, prep_deadline)
-         VALUES ('ZZ-AUTO-STAGE1', '9000000012', 'Test Address', 'online', 'paid',
+         VALUES ($1, 'ZZ-AUTO-STAGE1', '9000000012', 'Test Address', 'online', 'paid',
                  340, '[]'::jsonb, 'preparing', NULL, now() - INTERVAL '60 minutes', now() - INTERVAL '30 minutes')
-         RETURNING id`
+         RETURNING id`,
+        [tenantId]
       );
       const clampedInserted = await client.query(
         `INSERT INTO public.orders
-           (customer_name, customer_phone, delivery_address, payment_method, payment_status,
+           (restaurant_id, customer_name, customer_phone, delivery_address, payment_method, payment_status,
             total_amount, items, order_status, rider_id, created_at, prep_deadline)
-         VALUES ('ZZ-AUTO-STAGE1-CLAMP', '9000000013', 'Test Address', 'online', 'paid',
+         VALUES ($1, 'ZZ-AUTO-STAGE1-CLAMP', '9000000013', 'Test Address', 'online', 'paid',
                  20, '[]'::jsonb, 'ready', NULL, now() - INTERVAL '60 minutes', now() - INTERVAL '30 minutes')
-         RETURNING id`
+         RETURNING id`,
+        [tenantId]
       );
       const normalId = normalInserted.rows[0].id as string;
       const clampedId = clampedInserted.rows[0].id as string;

@@ -1050,9 +1050,6 @@ isOneToOne: false
 "db_now":
 { Args: Record<PropertyKey, never>; Returns: string
                            },
-"dearmor":
-{ Args: { "": string }; Returns: string
-                           },
 "deliver_order":
 { Args: { "p_order_id": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
                            } |
@@ -1072,17 +1069,8 @@ isOneToOne: false
 "finish_whatsapp_outbox":
 { Args: { "p_error"?: string,"p_id": string,"p_next_attempt_at"?: string,"p_provider_message_id"?: string,"p_status": string }; Returns: undefined
                            },
-"fips_mode":
-{ Args: Record<PropertyKey, never>; Returns: boolean
-                           },
 "force_close_stale_returns":
 { Args: { "p_timeout_minutes"?: number }; Returns: number
-                           },
-"gen_random_uuid":
-{ Args: Record<PropertyKey, never>; Returns: string
-                           },
-"gen_salt":
-{ Args: { "": string }; Returns: string
                            },
 "increment_rider_settlement":
 { Args: { "p_amount": number,"p_rider_id": string }; Returns: undefined
@@ -1092,9 +1080,6 @@ isOneToOne: false
                            },
 "join_batch_held_pair":
 { Args: { "p_batch_id": string,"p_batched_eta_min_stop2": number,"p_created_by": string,"p_earning_a": number,"p_earning_b": number,"p_order_a_id": string,"p_order_b_id": string,"p_promise_min_stop2": number,"p_rider_id": string,"p_rider_phone": string,"p_solo_eta_min_stop2": number,"p_stop_order": Json,"p_trip_dead_miles": number,"p_trip_km": number }; Returns: undefined
-                           },
-"pgp_armor_headers":
-{ Args: { "": string }; Returns: Record<string, unknown>[]
                            },
 "provision_tenant":
 { Args: { "p_latitude"?: number,"p_longitude"?: number,"p_name": string,"p_slug": string }; Returns: string
