@@ -50,6 +50,23 @@ async function resolveAdminTenant(): Promise<
   }
 }
 
+async function resolveOptionalBatchTenant(): Promise<
+  { ok: true; tenant: Tenant | null } | { ok: false; error: string }
+> {
+  try {
+    const tenant = await requireTenant();
+    return { ok: true, tenant };
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      if (err.message === 'No tenant in request path') {
+        return { ok: true, tenant: null };
+      }
+      return { ok: false, error: 'Unknown restaurant' };
+    }
+    return { ok: true, tenant: null };
+  }
+}
+
 export async function getRestaurantSettings() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: 'Unauthorized' };
@@ -582,10 +599,11 @@ interface BatchOrderRow {
   prep_deadline: string | null;
   rider_accepted_at: string | null;
   food_ready_at: string | null;
+  restaurant_id?: string | null;
 }
 
 const BATCH_ORDER_COLS =
-  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at';
+  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, restaurant_id';
 
 function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
   return {
@@ -616,6 +634,10 @@ export async function getBatchRecommendations(): Promise<{
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
+    const tenantRes = await resolveOptionalBatchTenant();
+    if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+    const activeTenantId = tenantRes.tenant?.id ?? null;
+
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -623,9 +645,13 @@ export async function getBatchRecommendations(): Promise<{
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    const { data: candidates, error: candError } = await supabaseAdmin
+    let candidatesQuery = supabaseAdmin
       .from('orders')
-      .select(BATCH_ORDER_COLS)
+      .select(BATCH_ORDER_COLS);
+    if (activeTenantId) {
+      candidatesQuery = candidatesQuery.eq('restaurant_id', activeTenantId);
+    }
+    const { data: candidates, error: candError } = await candidatesQuery
       .eq('order_status', 'ready')
       .is('rider_id', null)
       .is('rapido_booked_at', null)
@@ -635,9 +661,13 @@ export async function getBatchRecommendations(): Promise<{
     if (candError) return { success: false, error: candError.message };
     if (!candidates || candidates.length === 0) return { success: true, data: [] };
 
-    const { data: anchorRows, error: anchorError } = await supabaseAdmin
+    let anchorQuery = supabaseAdmin
       .from('orders')
-      .select(BATCH_ORDER_COLS)
+      .select(BATCH_ORDER_COLS);
+    if (activeTenantId) {
+      anchorQuery = anchorQuery.eq('restaurant_id', activeTenantId);
+    }
+    const { data: anchorRows, error: anchorError } = await anchorQuery
       .in('order_status', ['preparing', 'ready'])
       .not('rider_id', 'is', null)
       .is('batch_id', null)
@@ -696,6 +726,8 @@ export async function getBatchRecommendations(): Promise<{
         if (anchor.orderA.lat == null || anchor.orderA.lng == null) continue;
         const anchorRow = anchorRowById.get(anchor.orderA.id);
         if (!anchorRow) continue;
+        if ((anchorRow.restaurant_id ?? null) !== (candidate.restaurant_id ?? null)) continue;
+        if (activeTenantId && candidate.restaurant_id !== activeTenantId) continue;
         const key = `${anchor.orderA.id}:${orderB.id}`;
         pairs.push({
           key,
@@ -763,6 +795,9 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
+    const tenantRes = await resolveOptionalBatchTenant();
+    if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
     if (!isValidUUID(orderAId) || !isValidUUID(orderBId)) {
       return { success: false, error: 'Invalid order ID' };
     }
@@ -792,6 +827,12 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       .single();
 
     if (!orderB) return { success: false, error: 'Order B not found' };
+    if ((orderA.restaurant_id ?? null) !== (orderB.restaurant_id ?? null)) {
+      return { success: false, error: 'Cannot batch orders from different restaurants' };
+    }
+    if (tenantRes.tenant && orderA.restaurant_id !== tenantRes.tenant.id) {
+      return { success: false, error: 'Orders do not belong to this restaurant' };
+    }
     if (!orderA.rider_id) return { success: false, error: 'A not held by rider' };
 
     const { data: rider } = await supabaseAdmin
@@ -987,6 +1028,10 @@ export async function getLostBatchAlerts(): Promise<{
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
+    const tenantRes = await resolveOptionalBatchTenant();
+    if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+    const activeTenantId = tenantRes.tenant?.id ?? null;
+
     let resto: LatLng;
     try {
       resto = getRestoCoordinates();
@@ -994,9 +1039,13 @@ export async function getLostBatchAlerts(): Promise<{
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    const { data: heldRows, error: heldError } = await supabaseAdmin
+    let heldQuery = supabaseAdmin
       .from('orders')
-      .select(BATCH_ORDER_COLS)
+      .select(BATCH_ORDER_COLS);
+    if (activeTenantId) {
+      heldQuery = heldQuery.eq('restaurant_id', activeTenantId);
+    }
+    const { data: heldRows, error: heldError } = await heldQuery
       .in('order_status', ['preparing', 'ready'])
       .not('rider_id', 'is', null)
       .is('rapido_booked_at', null)
@@ -1040,6 +1089,8 @@ export async function getLostBatchAlerts(): Promise<{
       const rowA = heldRowById.get(lostPair.orderA.id);
       const rowB = heldRowById.get(lostPair.orderB.id);
       if (!rowA || !rowB) continue;
+      if ((rowA.restaurant_id ?? null) !== (rowB.restaurant_id ?? null)) continue;
+      if (activeTenantId && rowA.restaurant_id !== activeTenantId) continue;
       const key = `${lostPair.orderA.id}:${lostPair.orderB.id}`;
       pairs.push({
         key,
@@ -1135,6 +1186,9 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
+    const tenantRes = await resolveOptionalBatchTenant();
+    if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
     if (!isValidUUID(orderAId) || !isValidUUID(orderBId)) {
       return { success: false, error: 'Invalid order ID' };
     }
@@ -1164,6 +1218,12 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       .single();
 
     if (!orderB) return { success: false, error: 'Order B not found' };
+    if ((orderA.restaurant_id ?? null) !== (orderB.restaurant_id ?? null)) {
+      return { success: false, error: 'Cannot batch orders from different restaurants' };
+    }
+    if (tenantRes.tenant && orderA.restaurant_id !== tenantRes.tenant.id) {
+      return { success: false, error: 'Orders do not belong to this restaurant' };
+    }
     if (!orderA.rider_id || orderA.rider_id !== orderB.rider_id) {
       return { success: false, error: 'Orders are held by different riders (use normal combine)' };
     }

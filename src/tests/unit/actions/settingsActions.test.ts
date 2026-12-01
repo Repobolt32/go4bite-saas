@@ -186,8 +186,8 @@ describe('settingsActions', () => {
       });
       expect(result.success).toBe(true);
       expect(mocks.mockUpdate.mock.calls[0][0]).toMatchObject({
-        delivery_fee_upto_2_km: '40', delivery_fee_upto_3_km: '50', delivery_fee_upto_5_km: '60',
-        delivery_fee_after_5_base: '20', delivery_fee_after_5_per_km: '9',
+        delivery_fee_upto_2_km: 40, delivery_fee_upto_3_km: 50, delivery_fee_upto_5_km: 60,
+        delivery_fee_after_5_base: 20, delivery_fee_after_5_per_km: 9,
       });
     });
 

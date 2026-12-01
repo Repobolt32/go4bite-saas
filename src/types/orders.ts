@@ -18,8 +18,6 @@ export interface OrderItem {
 
 export interface OrderRecord extends Omit<OrderRow, 'items'> {
   items: OrderItem[];
-  /** R-9: provider lifetime refunded amount (rupees) — see 20261026000000_order_refunded_amount.sql */
-  refunded_amount?: number | null;
 }
 
 export interface OrderSummary extends Omit<OrderSummaryRow, 'items'> {

@@ -93,13 +93,6 @@ export async function updateAppSettings(updates: {
     'delivery_fee_after_5_per_km',
   ] as const;
   const providedFeeKeys = feeKeys.filter((key) => updates[key] !== undefined);
-  const feePayload: {
-    delivery_fee_upto_2_km?: string;
-    delivery_fee_upto_3_km?: string;
-    delivery_fee_upto_5_km?: string;
-    delivery_fee_after_5_base?: string;
-    delivery_fee_after_5_per_km?: string;
-  } = {};
   if (providedFeeKeys.length > 0) {
     if (providedFeeKeys.length !== feeKeys.length) {
       return { success: false, error: 'All five delivery fee fields are required together.' };
@@ -112,25 +105,11 @@ export async function updateAppSettings(updates: {
       after5PerKm: updates.delivery_fee_after_5_per_km as number,
     });
     if (feeError) return { success: false, error: feeError };
-    feePayload.delivery_fee_upto_2_km = String(updates.delivery_fee_upto_2_km);
-    feePayload.delivery_fee_upto_3_km = String(updates.delivery_fee_upto_3_km);
-    feePayload.delivery_fee_upto_5_km = String(updates.delivery_fee_upto_5_km);
-    feePayload.delivery_fee_after_5_base = String(updates.delivery_fee_after_5_base);
-    feePayload.delivery_fee_after_5_per_km = String(updates.delivery_fee_after_5_per_km);
   }
-
-  const {
-    delivery_fee_upto_2_km: _delivery_fee_upto_2_km,
-    delivery_fee_upto_3_km: _delivery_fee_upto_3_km,
-    delivery_fee_upto_5_km: _delivery_fee_upto_5_km,
-    delivery_fee_after_5_base: _delivery_fee_after_5_base,
-    delivery_fee_after_5_per_km: _delivery_fee_after_5_per_km,
-    ...restUpdates
-  } = updates;
 
   const { error } = await supabaseAdmin
     .from('app_settings')
-    .update({ ...restUpdates, ...feePayload, updated_at: new Date().toISOString() })
+    .update({ ...updates, updated_at: new Date().toISOString() })
     .eq('id', 'global');
 
   if (error) {

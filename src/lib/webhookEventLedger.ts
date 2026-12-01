@@ -40,7 +40,7 @@ export async function finalizeWebhookEvent(
     const { data, error } = await supabaseAdmin.rpc('finalize_webhook_event', {
       p_event_id: eventId,
       p_status: status,
-      p_last_error: lastError ?? null,
+      p_last_error: (lastError ?? null) as unknown as string | undefined,
     });
     if (error) {
       logger.error(`[Webhook] ledger finalize failed for ${eventId}:`, error);

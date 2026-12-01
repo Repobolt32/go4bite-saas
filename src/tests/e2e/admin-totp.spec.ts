@@ -12,10 +12,71 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseKey);
 
+interface TenantTarget {
+  id: string;
+  slug: string | null;
+}
+
+let cachedTargetTenant: TenantTarget | null = null;
+
+async function resolveTargetRestaurant(): Promise<TenantTarget | null> {
+  if (cachedTargetTenant) return cachedTargetTenant;
+
+  const envId = process.env.NEXT_PUBLIC_RESTO_ID?.trim();
+  if (envId) {
+    const { data } = await supabase
+      .from('restaurants')
+      .select('id, slug')
+      .eq('id', envId)
+      .maybeSingle();
+    if (data?.id) {
+      cachedTargetTenant = { id: data.id, slug: data.slug ?? null };
+      return cachedTargetTenant;
+    }
+    return { id: envId, slug: process.env.NEXT_PUBLIC_RESTO_SLUG?.trim() || null };
+  }
+
+  const envSlug = process.env.NEXT_PUBLIC_RESTO_SLUG?.trim();
+  if (envSlug) {
+    const { data } = await supabase
+      .from('restaurants')
+      .select('id, slug')
+      .eq('slug', envSlug)
+      .maybeSingle();
+    if (data?.id) {
+      cachedTargetTenant = { id: data.id, slug: data.slug ?? null };
+      return cachedTargetTenant;
+    }
+  }
+
+  const { data } = await supabase
+    .from('restaurants')
+    .select('id, slug')
+    .eq('status', 'active')
+    .order('created_at', { ascending: true })
+    .limit(1);
+
+  if (data && data[0]?.id) {
+    cachedTargetTenant = { id: data[0].id, slug: data[0].slug ?? null };
+    return cachedTargetTenant;
+  }
+  return null;
+}
+
+function adminPath(tenant: TenantTarget | null, path: string): string {
+  return tenant?.slug ? `/${tenant.slug}${path}` : path;
+}
+
 async function cleanupTotpState() {
-  await supabase.from('owner_totp').delete().eq('id', 1);
-  await supabase.from('owner_recovery_codes').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-  await supabase.from('auth_throttle').delete().ilike('key', 'admin:%');
+  const tenant = await resolveTargetRestaurant();
+  if (tenant?.id) {
+    await supabase.from('owner_totp').delete().eq('restaurant_id', tenant.id);
+    await supabase.from('owner_recovery_codes').delete().eq('restaurant_id', tenant.id);
+  } else {
+    await supabase.from('owner_totp').delete().not('restaurant_id', 'is', null);
+    await supabase.from('owner_recovery_codes').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+  }
+  await supabase.from('auth_throttle').delete().ilike('key', '%admin:%');
 }
 
 test.describe('Admin TOTP & Recovery Codes flow', () => {
@@ -29,11 +90,14 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
 
   test('completes 2FA enrollment, two-step login, recovery login & single-use check, and 2FA disable', async ({ page }) => {
     test.setTimeout(180000);
+    const tenant = await resolveTargetRestaurant();
+    const loginUrl = adminPath(tenant, '/admin/login');
+    const securityUrl = adminPath(tenant, '/admin/settings?tab=security');
 
     // ------------------------------------------------------------------------
     // Step 1: Initial Login with password (single-step when 2FA is disabled)
     // ------------------------------------------------------------------------
-    await page.goto('/admin/login');
+    await page.goto(loginUrl);
     await page.waitForSelector('input[name="password"]', { timeout: 15000 });
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
@@ -43,7 +107,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // ------------------------------------------------------------------------
     // Step 2: Navigate to Settings -> Security tab
     // ------------------------------------------------------------------------
-    await page.goto('/admin/settings?tab=security');
+    await page.goto(securityUrl);
     await expect(page.locator('button:has-text("Enable 2FA")')).toBeVisible({ timeout: 15000 });
 
     // ------------------------------------------------------------------------
@@ -95,13 +159,17 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
 
     // Ensure last_used_step allows current step login without replay block
     const currentStep = Math.floor(Date.now() / 1000 / 30);
-    await supabase.from('owner_totp').update({ last_used_step: currentStep - 1 }).eq('id', 1);
+    if (tenant?.id) {
+      await supabase.from('owner_totp').update({ last_used_step: currentStep - 1 }).eq('restaurant_id', tenant.id);
+    } else {
+      await supabase.from('owner_totp').update({ last_used_step: currentStep - 1 }).not('restaurant_id', 'is', null);
+    }
 
     // ------------------------------------------------------------------------
     // Step 4: Two-Step Login with fresh TOTP code
     // ------------------------------------------------------------------------
     await page.context().clearCookies();
-    await page.goto('/admin/login');
+    await page.goto(loginUrl);
     await page.waitForSelector('input[name="password"]', { timeout: 15000 });
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
@@ -120,7 +188,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // Step 5: Login with Recovery Code
     // ------------------------------------------------------------------------
     await page.context().clearCookies();
-    await page.goto('/admin/login');
+    await page.goto(loginUrl);
     await page.waitForSelector('input[name="password"]', { timeout: 15000 });
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
@@ -138,7 +206,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // Step 6: Verify Recovery Code Single-Use (replay recoveryCodes[0])
     // ------------------------------------------------------------------------
     await page.context().clearCookies();
-    await page.goto('/admin/login');
+    await page.goto(loginUrl);
     await page.waitForSelector('input[name="password"]', { timeout: 15000 });
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
@@ -159,7 +227,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // ------------------------------------------------------------------------
     // Log in using second recovery code (recoveryCodes[1])
     await page.context().clearCookies();
-    await page.goto('/admin/login');
+    await page.goto(loginUrl);
     await page.waitForSelector('input[name="password"]', { timeout: 15000 });
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
@@ -172,7 +240,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     await page.waitForURL(/\/admin\/orders/, { timeout: 20000 });
 
     // Navigate to security settings
-    await page.goto('/admin/settings?tab=security');
+    await page.goto(securityUrl);
     await expect(page.locator('text=Two-Factor Authentication is Enabled')).toBeVisible({ timeout: 15000 });
 
     // Click Disable 2FA button to reveal disable form
@@ -189,13 +257,13 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     await expect(page.locator('button:has-text("Enable 2FA")')).toBeVisible({ timeout: 15000 });
 
     // Clear throttle records in DB to prevent durable throttle lock
-    await supabase.from('auth_throttle').delete().ilike('key', 'admin:%');
+    await supabase.from('auth_throttle').delete().ilike('key', '%admin:%');
 
     // Verify single-step login without 2FA.
     // Use expect.poll to handle the 60s in-memory rate-limiter window cooling down
     // after the rapid sequence of 5 previous logins.
     await page.context().clearCookies();
-    await page.goto('/admin/login');
+    await page.goto(loginUrl);
     await page.waitForSelector('input[name="password"]', { timeout: 15000 });
 
     await expect.poll(

@@ -40,10 +40,38 @@ import {
   resolveRazorpayCredentials,
   PaymentTenantError,
 } from '@/lib/razorpayCredentials';
+import {
+  getTenantSlugFromHeaders,
+  requireTenant,
+  TenantResolutionError,
+} from '@/lib/tenant';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
 import { buildDeliveryCode } from '@/lib/deliveryCode';
+
+/**
+ * Resolves the order tenant server-side:
+ * - When a tenant slug header is present (from proxy.ts path routing), requireTenant()
+ *   must succeed; unknown or suspended slugs fail closed.
+ * - On apex requests (no slug header) or outside Next.js request scope, falls back
+ *   to the deployment bridge tenant (getDeploymentTenantId).
+ */
+async function resolveOrderTenantId(): Promise<string | null> {
+  let slug: string | null = null;
+  try {
+    slug = await getTenantSlugFromHeaders();
+  } catch {
+    return await getDeploymentTenantId();
+  }
+
+  if (slug) {
+    const tenant = await requireTenant();
+    return tenant.id;
+  }
+
+  return await getDeploymentTenantId();
+}
 
 async function kickWhatsAppOutboxSafe(restaurantId?: string | null): Promise<void> {
   try {
@@ -183,8 +211,11 @@ async function computeOrderPricing(
   let resolvedRestaurantId = restaurantId;
   if (resolvedRestaurantId === undefined) {
     try {
-      resolvedRestaurantId = await getDeploymentTenantId();
-    } catch {
+      resolvedRestaurantId = await resolveOrderTenantId();
+    } catch (err) {
+      if (err instanceof TenantResolutionError) {
+        return { ok: false, error: err.message };
+      }
       resolvedRestaurantId = null;
     }
   }
@@ -428,8 +459,11 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
 
   let restaurantId: string | null = null;
   try {
-    restaurantId = await getDeploymentTenantId();
-  } catch {
+    restaurantId = await resolveOrderTenantId();
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: err.message };
+    }
     restaurantId = null;
   }
 
@@ -461,13 +495,13 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
 export async function createOrder(input: OrderInput) {
   let restaurantId: string | null = null;
   try {
-    restaurantId = await getDeploymentTenantId();
+    restaurantId = await resolveOrderTenantId();
   } catch (err) {
-    logger.error('[createOrder] deployment tenant resolution failed:', err);
+    logger.error('[createOrder] tenant resolution failed:', err);
     return {
       success: false,
       error:
-        err instanceof PaymentTenantError
+        err instanceof PaymentTenantError || err instanceof TenantResolutionError
           ? err.message
           : 'Payment tenant not configured',
     };
@@ -545,7 +579,7 @@ export async function createOrder(input: OrderInput) {
       return { success: false, error: 'Too many order attempts. Please try again in 1 minute.' };
     }
 
-    const pricing = await computeOrderPricing(input);
+    const pricing = await computeOrderPricing(input, restaurantId);
     if (!pricing.ok) {
       return { success: false, error: pricing.error };
     }

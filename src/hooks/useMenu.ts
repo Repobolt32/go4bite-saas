@@ -114,12 +114,10 @@ export const useMenu = (category: Category | 'All', { enabled = true }: UseMenuO
         // Availability is filtered in memory so the query can feed both the
         // visible menu and the reconcile id list from a single fetch.
         const available = data.filter(item => item.is_available === true);
-        // Map category back in memory to preserve compatibility. Prefer the
-        // category_id lookup (stays correct across renames); the legacy
-        // `category` text column is only a fallback for rows without one.
+        // Map category back in memory to preserve compatibility.
         const mapped = available.map(item => ({
           ...item,
-          category: (item.category_id ? ((map.get(item.category_id) || item.category) || 'Other') : (item.category || 'Other'))
+          category: item.category_id ? (map.get(item.category_id) || 'Other') : 'Other',
         }));
 
         const validated = validateMenuItems(mapped);

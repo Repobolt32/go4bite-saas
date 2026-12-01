@@ -1115,6 +1115,7 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: null,
       food_ready_at: null,
+      restaurant_id: 'tenant-1',
     };
     const anchorRow = {
       id: ORDER_A_ID,
@@ -1128,6 +1129,7 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: '2026-05-31T10:00:00.000Z',
       food_ready_at: null,
+      restaurant_id: 'tenant-1',
     };
     const riderRow = {
       id: RIDER_ID,
@@ -1137,27 +1139,31 @@ describe('ownerActions', () => {
       is_active: true,
     };
 
-    // candidates: select → eq → is → is → is → is(promise) — extra rapido guard
+    // candidates: select → eq('restaurant_id') → eq('order_status') → is × 4(promise)
     const candidatesChain = (data: unknown) => ({
       select: () => ({
         eq: () => ({
-          is: () => ({
+          eq: () => ({
             is: () => ({
               is: () => ({
-                is: () => Promise.resolve({ data, error: null }),
+                is: () => ({
+                  is: () => Promise.resolve({ data, error: null }),
+                }),
               }),
             }),
           }),
         }),
       }),
     });
-    // anchors: select → in → not → is → is(promise)
+    // anchors: select → eq('restaurant_id') → in → not → is → is(promise)
     const anchorsChain = (data: unknown) => ({
       select: () => ({
-        in: () => ({
-          not: () => ({
-            is: () => ({
-              is: () => Promise.resolve({ data, error: null }),
+        eq: () => ({
+          in: () => ({
+            not: () => ({
+              is: () => ({
+                is: () => Promise.resolve({ data, error: null }),
+              }),
             }),
           }),
         }),
@@ -1279,7 +1285,9 @@ describe('ownerActions', () => {
       const spyChain = {
         select: () => ({
           eq: () => ({
-            is: isSpy,
+            eq: () => ({
+              is: isSpy,
+            }),
           }),
         }),
       };
@@ -1288,6 +1296,17 @@ describe('ownerActions', () => {
       await getBatchRecommendations();
 
       expect(isSpy).toHaveBeenCalledWith('rapido_booked_at', null);
+    });
+
+    it('V2.9: never recommends combining orders from different restaurants', async () => {
+      mocks.mockFrom
+        .mockReturnValueOnce(candidatesChain([orderBRow]))
+        .mockReturnValueOnce(anchorsChain([{ ...anchorRow, restaurant_id: 'tenant-2' }]))
+        .mockReturnValueOnce(ridersChain([riderRow]));
+
+      const result = await getBatchRecommendations();
+      expect(result.success).toBe(true);
+      expect(result.data).toEqual([]);
     });
   });
 
@@ -1308,6 +1327,7 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: '2026-05-31T10:00:00.000Z',
       food_ready_at: null,
+      restaurant_id: 'tenant-1',
     };
     const orderBRow = {
       id: ORDER_B_ID,
@@ -1321,6 +1341,7 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: null,
       food_ready_at: null,
+      restaurant_id: 'tenant-1',
     };
     const riderRow = {
       id: RIDER_ID,
@@ -1349,6 +1370,28 @@ describe('ownerActions', () => {
       const result = await combineAndDispatch(ORDER_A_ID, ORDER_A_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Cannot batch an order with itself');
+    });
+
+    it('V2.9: should reject combining orders from different restaurants', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: orderARow, error: null })
+        .mockResolvedValueOnce({ data: { ...orderBRow, restaurant_id: 'tenant-2' }, error: null });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/different restaurants/i);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('V2.9: should reject combining orders belonging to another restaurant', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: { ...orderARow, restaurant_id: 'tenant-2' }, error: null })
+        .mockResolvedValueOnce({ data: { ...orderBRow, restaurant_id: 'tenant-2' }, error: null });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/do not belong to this restaurant/i);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
     });
 
     it('should reject when Order A is not held by a rider', async () => {
@@ -1616,9 +1659,11 @@ describe('ownerActions', () => {
       isSpy.mockReturnValue(promise as unknown as ReturnType<typeof isSpy>);
       const spyChain = {
         select: () => ({
-          in: () => ({
-            not: () => ({
-              is: isSpy,
+          eq: () => ({
+            in: () => ({
+              not: () => ({
+                is: isSpy,
+              }),
             }),
           }),
         }),
@@ -1849,6 +1894,7 @@ describe('ownerActions', () => {
       distance_km: 1.5,
       duration_seconds: 300,
       prep_deadline: '2099-01-01T00:00:00.000Z',
+      restaurant_id: 'tenant-1',
     };
 
     const orderBHeld = {
@@ -1861,6 +1907,7 @@ describe('ownerActions', () => {
       distance_km: 2.2,
       duration_seconds: 480,
       prep_deadline: '2099-01-01T00:00:00.000Z',
+      restaurant_id: 'tenant-1',
     };
 
     const riderHeld = {

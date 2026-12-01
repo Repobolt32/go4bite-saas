@@ -85,6 +85,125 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
            )
       `);
       expect(defaultAcl.rows[0]?.count).toBe('0');
+
+      // V2.9 & V3.10 runtime SQL verification against replayed schema
+      const tA = (
+        await client.query<{ id: string }>(
+          "SELECT public.provision_tenant('v-guard-a', 'Guard A', 24.79, 85.01) AS id",
+        )
+      ).rows[0].id;
+      const tB = (
+        await client.query<{ id: string }>(
+          "SELECT public.provision_tenant('v-guard-b', 'Guard B', 24.80, 85.02) AS id",
+        )
+      ).rows[0].id;
+
+      const riderId = (
+        await client.query<{ id: string }>(
+          "INSERT INTO public.riders (username, phone, password_hash, name, is_active, is_online) VALUES ('vguardrider', '9999900001', 'hash', 'Guard Rider', true, true) RETURNING id",
+        )
+      ).rows[0].id;
+
+      // V3.10: order_items blocks UPDATE and direct DELETE while parent order exists,
+      // but still allows ON DELETE CASCADE cleanup when parent order is deleted.
+      const guardOrderId = (
+        await client.query<{ id: string }>(
+          `SELECT public.create_order_with_items(
+             $1::jsonb,
+             $2::jsonb
+           ) AS id`,
+          [
+            JSON.stringify({
+              customer_name: 'Guard Test',
+              customer_phone: '9000000001',
+              delivery_address: '123 Guard Lane',
+              items: [{ name: 'Item', price: 100, quantity: 1 }],
+              total_amount: 100,
+              payment_method: 'cod',
+              payment_status: 'pending',
+              order_status: 'confirmed',
+              lat: 24.79,
+              lng: 85.01,
+              delivery_fee: 0,
+              discount_amount: 0,
+              restaurant_id: tA,
+            }),
+            JSON.stringify([{ menu_item_id: null, price_at_order: 100, quantity: 1 }]),
+          ],
+        )
+      ).rows[0].id;
+
+      await expect(
+        client.query('UPDATE public.order_items SET quantity = 5 WHERE order_id = $1', [guardOrderId]),
+      ).rejects.toThrow(/cannot modify snapshotted order items/i);
+
+      await expect(
+        client.query('DELETE FROM public.order_items WHERE order_id = $1', [guardOrderId]),
+      ).rejects.toThrow(/cannot delete snapshotted order items/i);
+
+      await client.query('DELETE FROM public.orders WHERE id = $1', [guardOrderId]);
+      const remItems = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.order_items WHERE order_id = $1',
+        [guardOrderId],
+      );
+      expect(remItems.rows[0]?.count).toBe('0');
+
+      // V2.9: join_batch and join_batch_held_pair reject cross-tenant pairs and stamp batches.restaurant_id
+      const oA = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, lat, lng, distance_km, restaurant_id)
+           VALUES ('A', '9000000011', 'Addr A', '[]'::jsonb, 100, 'cod', 'ready', $1, 24.80, 85.02, 1.5, $2) RETURNING id`,
+          [riderId, tA],
+        )
+      ).rows[0].id;
+      const oB = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, lat, lng, distance_km, restaurant_id)
+           VALUES ('B', '9000000012', 'Addr B', '[]'::jsonb, 100, 'cod', 'ready', NULL, 24.805, 85.025, 2.0, $1) RETURNING id`,
+          [tB],
+        )
+      ).rows[0].id;
+
+      await expect(
+        client.query(
+          `SELECT public.join_batch(gen_random_uuid(), $1, $2, $3, '9999900001', $4::jsonb, 40, 40, 2.5, 10, 8, 18, 0, 'admin')`,
+          [oA, oB, riderId, JSON.stringify([oA, oB])],
+        ),
+      ).rejects.toThrow(/different restaurants/i);
+
+      const oBHeld = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, lat, lng, distance_km, restaurant_id)
+           VALUES ('BH', '9000000013', 'Addr BH', '[]'::jsonb, 100, 'cod', 'ready', $1, 24.805, 85.025, 2.0, $2) RETURNING id`,
+          [riderId, tB],
+        )
+      ).rows[0].id;
+
+      await expect(
+        client.query(
+          `SELECT public.join_batch_held_pair(gen_random_uuid(), $1, $2, $3, '9999900001', $4::jsonb, 40, 40, 2.5, 10, 8, 18, 0, 'admin')`,
+          [oA, oBHeld, riderId, JSON.stringify([oA, oBHeld])],
+        ),
+      ).rejects.toThrow(/different restaurants/i);
+
+      const oASame = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, lat, lng, distance_km, restaurant_id)
+           VALUES ('BSame', '9000000014', 'Addr BSame', '[]'::jsonb, 100, 'cod', 'ready', NULL, 24.805, 85.025, 2.0, $1) RETURNING id`,
+          [tA],
+        )
+      ).rows[0].id;
+      const sameBatchId = '44444444-4444-4444-4444-444444444444';
+      await client.query('UPDATE public.orders SET rider_id = NULL WHERE id = $1', [oBHeld]);
+      await client.query(
+        `SELECT public.join_batch($1, $2, $3, $4, '9999900001', $5::jsonb, 40, 40, 2.5, 10, 8, 18, 0, 'admin')`,
+        [sameBatchId, oA, oASame, riderId, JSON.stringify([oA, oASame])],
+      );
+      const batchRow = await client.query<{ restaurant_id: string }>(
+        'SELECT restaurant_id FROM public.batches WHERE id = $1',
+        [sameBatchId],
+      );
+      expect(batchRow.rows[0]?.restaurant_id).toBe(tA);
     } finally {
       await client.end().catch(() => {});
       await pg.stop().catch(() => {});

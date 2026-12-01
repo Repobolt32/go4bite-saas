@@ -251,6 +251,16 @@ describe('getLostBatchAlerts', () => {
     expect(result.success).toBe(true);
     expect(result.data).toEqual([]);
   });
+
+  it('V2.9: excludes held pairs from different restaurants', async () => {
+    mocks.mockFrom
+      .mockReturnValueOnce(heldChain([{ ...heldRowA, restaurant_id: 'tenant-1' }, { ...heldRowB, restaurant_id: 'tenant-2' }]))
+      .mockReturnValueOnce(ridersChain([activeRiderRow]));
+
+    const result = await getLostBatchAlerts();
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual([]);
+  });
 });
 
 describe('combineHeldPair', () => {
@@ -304,6 +314,17 @@ describe('combineHeldPair', () => {
     const result = await combineHeldPair(ORDER_A_ID, ORDER_A_ID);
     expect(result.success).toBe(false);
     expect(result.error).toBe('Cannot batch an order with itself');
+  });
+
+  it('V2.9: should reject merging orders from different restaurants', async () => {
+    mocks.mockSingle
+      .mockResolvedValueOnce({ data: { ...heldRowA, restaurant_id: 'tenant-1' }, error: null })
+      .mockResolvedValueOnce({ data: { ...heldRowB, restaurant_id: 'tenant-2' }, error: null });
+
+    const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/different restaurants/i);
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
   });
 
   it('should block pairs held by different riders', async () => {

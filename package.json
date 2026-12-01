@@ -39,7 +39,8 @@
     "electron:build": "electron-builder --win",
     "electron:icons": "node scripts/generate-icons.js",
     "tunnel": "node scripts/start-tunnel.mjs",
-    "verify:scheduler": "node scripts/verify-scheduler.mjs"
+    "verify:scheduler": "node scripts/verify-scheduler.mjs",
+    "db:types": "node scripts/gen-db-types.mjs"
   },
   "dependencies": {
     "@capacitor/core": "^6.2.2",

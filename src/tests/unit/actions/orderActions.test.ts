@@ -4,6 +4,7 @@ import type { OrderInput } from '@/app/actions/orderActions';
 const mocks = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockSingle: vi.fn(),
+  mockMaybeSingle: vi.fn(),
   mockEq: vi.fn(),
   mockNeq: vi.fn(),
   mockIn: vi.fn(),
@@ -58,6 +59,20 @@ const credMocks = vi.hoisted(() => ({
     webhookSecret: 'whsec_test',
   })),
 }));
+
+const tenantMocks = vi.hoisted(() => ({
+  getTenantSlugFromHeaders: vi.fn(async (): Promise<string | null> => null),
+  requireTenant: vi.fn(),
+}));
+
+vi.mock('@/lib/tenant', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/tenant')>('@/lib/tenant');
+  return {
+    ...actual,
+    getTenantSlugFromHeaders: tenantMocks.getTenantSlugFromHeaders,
+    requireTenant: tenantMocks.requireTenant,
+  };
+});
 
 vi.mock('@/lib/razorpayCredentials', () => ({
   PaymentTenantError: class PaymentTenantError extends Error {
@@ -132,6 +147,7 @@ import {
 } from '@/app/actions/orderActions';
 import { getLicenseState } from '@/lib/license';
 import { PaymentTenantError } from '@/lib/razorpayCredentials';
+import { TenantResolutionError } from '@/lib/tenant';
 
 describe('orderActions', () => {
   let currentTable = '';
@@ -155,6 +171,7 @@ describe('orderActions', () => {
     in: mocks.mockIn,
     is: mocks.mockIs,
     single: mocks.mockSingle,
+    maybeSingle: mocks.mockMaybeSingle,
   };
 
   beforeEach(() => {
@@ -169,6 +186,8 @@ describe('orderActions', () => {
     mocks.mockIn.mockReset();
     mocks.mockIs.mockReset();
     mocks.mockSingle.mockReset();
+    mocks.mockMaybeSingle.mockReset();
+    mocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
     mocks.mockRpc.mockReset();
     rzpMocks.razorpayOrdersCreate.mockReset();
     rzpMocks.razorpayOrdersFetch.mockReset();
@@ -179,6 +198,9 @@ describe('orderActions', () => {
     credMocks.resolveRazorpayCredentials.mockResolvedValue({ keyId: 'rzp_test_unit', keySecret: 'test_secret', webhookSecret: 'whsec_test' });
     credMocks.getDeploymentTenantId.mockReset();
     credMocks.getDeploymentTenantId.mockResolvedValue(null);
+    tenantMocks.getTenantSlugFromHeaders.mockReset();
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(null);
+    tenantMocks.requireTenant.mockReset();
     vi.mocked(getRazorpayClient).mockReset();
     vi.mocked(getRazorpayClient).mockResolvedValue({ orders: { create: rzpMocks.razorpayOrdersCreate, fetch: rzpMocks.razorpayOrdersFetch }, payments: { fetch: rzpMocks.razorpayPaymentsFetch } } as unknown as Awaited<ReturnType<typeof getRazorpayClient>>);
     distanceMocks.getGoogleMapsRouteData.mockReset();
@@ -555,6 +577,38 @@ authMocks.verifyCustomerSession.mockReset();
       expect(result.success).toBe(false);
       expect(result.error).toContain('clone-config.sql step 3');
       expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('prefers path-resolved tenant over NEXT_PUBLIC_RESTO_ID bridge when slug header is present', async () => {
+      tenantMocks.getTenantSlugFromHeaders.mockResolvedValueOnce('resto-b');
+      tenantMocks.requireTenant.mockResolvedValueOnce({
+        id: 'tenant-B',
+        slug: 'resto-b',
+        name: 'Resto B',
+        status: 'active',
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+      });
+      credMocks.getDeploymentTenantId.mockResolvedValueOnce('tenant-A');
+
+      const result = await createOrder(validInput);
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc.mock.calls[0][1].p_order.restaurant_id).toBe('tenant-B');
+      expect(credMocks.getDeploymentTenantId).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when path slug header is invalid or suspended without falling back to bridge', async () => {
+      tenantMocks.getTenantSlugFromHeaders.mockResolvedValueOnce('suspended-slug');
+      tenantMocks.requireTenant.mockRejectedValueOnce(
+        new TenantResolutionError('Restaurant unavailable: suspended-slug')
+      );
+      credMocks.getDeploymentTenantId.mockResolvedValueOnce('tenant-A');
+
+      const result = await createOrder(validInput);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('Restaurant unavailable');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+      expect(credMocks.getDeploymentTenantId).not.toHaveBeenCalled();
     });
 
     it('stores the checkout route polyline on the new order (trip start will skip its Google call)', async () => {

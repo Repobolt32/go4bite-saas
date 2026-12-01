@@ -32,8 +32,7 @@ describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
       discount_amount: 0,
     };
     const p_items = [{ menu_item_id: null, price_at_order: 100, quantity: 2 }];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: orderId, error } = await admin.rpc('create_order_with_items' as any, {
+    const { data: orderId, error } = await admin.rpc('create_order_with_items', {
       p_order,
       p_items,
     });
@@ -68,8 +67,7 @@ describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
     };
     const p_items = [{ menu_item_id: null, price_at_order: 150, quantity: 2 }];
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: orderId, error } = await admin.rpc('create_order_with_items' as any, {
+    const { data: orderId, error } = await admin.rpc('create_order_with_items', {
       p_order,
       p_items,
     });

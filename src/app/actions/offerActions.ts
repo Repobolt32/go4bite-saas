@@ -79,7 +79,9 @@ export async function createOffer(input: {
     }
 
     const validation = validateOfferConfig(type, config as Record<string, unknown>);
-    if (!validation.valid) return { success: false, error: validation.error };
+    if (!validation.valid || config === null) {
+      return { success: false, error: validation.error || 'Invalid offer configuration' };
+    }
 
     const autoLabel = label || generateLabel(type, config);
 
@@ -143,8 +145,10 @@ export async function updateOffer(
     const validation = validateOfferConfig(typeToCheck as ActiveOffer['type'], updates.config ? (updates.config as Record<string, unknown>) : (configToCheck as Record<string, unknown>));
     if (!validation.valid) return { success: false, error: validation.error };
 
+    const { config: updatedConfig, ...restUpdates } = updates;
     const updateData: Database['public']['Tables']['offers']['Update'] = {
-      ...updates,
+      ...restUpdates,
+      ...(updatedConfig !== undefined && updatedConfig !== null ? { config: updatedConfig } : {}),
       updated_at: new Date().toISOString(),
     };
 
