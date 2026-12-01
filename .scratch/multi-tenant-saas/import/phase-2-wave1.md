@@ -1,21 +1,27 @@
 # Phase 2 — Wave 1 import (through `v0.2.0`)
 
 **Commit range:** `8cf7d80..1f8bf31`
-**Workflow:** Actions → Source import → `phase=wave1`
+**Mode:** local
 **Precondition:** Phase 1 preflight green. **This phase changes product code** —
 run it only after the Phase 1 checklist is complete.
 
-## What the workflow has already done when the agent starts
+## Local staging (run before the agent starts)
 
-1. Full-history checkout of `master` (no shallow clone).
-2. Fetched source A into a temporary remote, then removed the remote.
-3. `git replace --graft 5342114 8cf7d80` (local replace ref; never pushed) and
-   asserted `merge-base(master, 1f8bf31) = 8cf7d80`.
-4. Created branch `import/source-common-wave1-r<run>` from `origin/master`.
-5. `git merge --no-commit --no-ff 1f8bf31`.
-6. Applied `.github/import/exclusions.list`: tenant-core and clone/license/docs
-   paths restored to B; A-added excluded paths removed.
-7. Left the remaining unmerged paths in `$RUNNER_TEMP/merge-conflicts.txt`.
+From `master` with a clean tree:
+
+```bash
+git fetch source main
+git checkout -B import/source-common-wave1 origin/master
+git replace --graft 5342114 8cf7d80
+git merge --no-commit --no-ff 1f8bf31 || true
+bash .github/import/scripts/apply-exclusions.sh
+git replace -d 5342114
+git diff --name-only --diff-filter=U
+```
+
+Exclusions restore tenant-core and clone/license/docs paths to B and remove
+A-added excluded paths. The replace ref is local-only and is deleted once the
+merge state exists.
 
 A local dry run (2026-12-01) of the same scripts left exactly six conflicts:
 `scripts/apply_migrations.mjs`, `src/app/actions/ownerActions.ts`,
@@ -25,13 +31,12 @@ expected set; a different set means the merge input changed and deserves a
 second look.
 
 The agent resolves what is left, completes the phase tasks below, runs the
-gates, and commits locally. The workflow then re-runs the gates, applies the
-guard, and (unless `dry_run`) pushes and opens a draft PR.
+gates, and commits locally. The human merges.
 
 ## Agent tasks
 
 1. **Resolve remaining conflicts** using the conflict protocol table. Never
-   hand-merge `database.types.ts` (restore B's copy; the workflow DB step
+   hand-merge `database.types.ts` (restore B's copy; the local DB step
    regenerates it) or `package-lock.json` (regenerate it from the merged
    `package.json` with `npm install --package-lock-only`).
 2. **Apply the mixed-commit hunk rules** (wave 1 mixed commits): keep the
@@ -85,8 +90,8 @@ guard, and (unless `dry_run`) pushes and opens a draft PR.
 
 ## Type-failure policy
 
-The workflow regenerates `src/types/database.types.ts` from the merged schema
-only after your commit. Do not hand-edit that file and do not hand-add columns.
+The local DB step regenerates `src/types/database.types.ts` from the merged
+schema after your commit. Do not hand-edit that file and do not hand-add columns.
 If `typecheck`/`build` fails **only** on types introduced by the new migrations
 (the DB step will supply them), commit the merge and say so in the commit body.
 Every other type/lint/test failure must be fixed before committing.
@@ -95,7 +100,7 @@ Every other type/lint/test failure must be fixed before committing.
 
 | File | Rule |
 |---|---|
-| `src/types/database.types.ts` | Never hand-merge. It auto-merged in the dry run; restore B's copy (`git restore --source=origin/master -- src/types/database.types.ts`). The workflow's DB step regenerates it from the merged schema before the quality gates. Do not hand-add columns. |
+| `src/types/database.types.ts` | Never hand-merge. It auto-merged in the dry run; restore B's copy (`git restore --source=origin/master -- src/types/database.types.ts`). The local DB step regenerates it from the merged schema before the quality gates. Do not hand-add columns. |
 | `src/app/actions/ownerActions.ts` | **Whole-file conflict (observed in the dry run).** Start from B's `verifyAdminSession()` version and port A's behaviour hunks: pickup-code mint/get/verify (A's `getOrderPickupCode`/`mintPickupCode`; delete B's `verifyPickupOtpByOwner`/`getOrderPickupOtp`), refunds/returns, `updateCancellationFee`/`updateMinOrderAmount`, rider payout/settlement, route/ETA, printing. Keep B's admin-session guard; for every ported order/earning/refund action resolve `requireTenant()` and verify `order.restaurant_id === tenant.id`. Do not import A's singleton `restaurant_settings.eq('id', 1)` reads for the ported settings; use `restaurant_settings_v2` per task 5. |
 | `src/app/actions/adminActions.ts` | Auto-merged in the dry run, but review it: A's hunks add `loadCancellationFee()` and cancellation-stage writes. Keep B's `requireTenant`/`tenantDb` imports and pass the order's `restaurant_id` to `loadCancellationFee`. |
 | `src/lib/homeMenu.ts` | Keep B's `loadHomeMenuForTenant(tenantId)` (it filters `.eq('restaurant_id', tenantId)`); add A's `MENU_ITEM_PERF_COLUMNS` to its select; keep tenant-namespaced cache keys. Do not restore A's singleton `loadHomeMenu()`. |
@@ -134,13 +139,14 @@ Dependency order: `20261101000001` → `20261111000000` → `...000001` →
 ## Approval gates
 
 - The destructive `20261112000100_drop_awaiting_pickup_otp_status.sql` is
-  applied only to the throwaway DB by CI. Its PR entry must be explicitly
-  approved before merge. If approval is absent, keep the migration file and the
-  legacy column (do not drop) and open the PR with the gate noted.
+  applied only to the throwaway DB by the local run. Its entry in the phase
+  review must be explicitly approved before merge. If approval is absent, keep
+  the migration file and the legacy column (do not drop) and commit with the
+  gate noted.
 - Removing the legacy OTP path deletes
   `src/components/owner/PickupOtpPanel.tsx` and
-  `src/tests/unit/components/PickupOtpPanel.test.tsx`. The PR must list every
-  deleted file, and a human confirms the deletion before merge; the agent never
+  `src/tests/unit/components/PickupOtpPanel.test.tsx`. The phase review must
+  list every deleted file, and a human confirms the deletion before merge; the agent never
   deletes directly on `master`.
 - No changes to the approval-gated files `src/lib/razorpay.ts`,
   `src/lib/razorpayCredentials.ts`, `src/app/api/webhook/razorpay/**`,
@@ -162,7 +168,7 @@ Dependency order: `20261101000001` → `20261111000000` → `...000001` →
 | V2.7 | Cancellation fee is read per tenant. | Set different v2 fees for A and B; `getRestaurantSettings()` and `loadCancellationFee(order.restaurant_id)` return the order's tenant's fee; cancel an order in A; assert A's fee and B's unchanged settings. | Integration/manual pass; no singleton fee read remains. |
 | V2.8 | Auto-cancel refund amount is read per tenant. | Run `auto_reject_expired_orders()` over stale orders from A and B with different `auto_reject_minutes`/`cancellation_fee`; assert each order gets its own tenant's values. | Integration pass; no cross-tenant value applied. |
 | V2.9 | Batches combine only same-tenant orders. | Attempt to join an A order and a B order to one batch. | Rejected; same-tenant combine works. |
-| V2.10 | Migrations apply cleanly on a fresh DB and incrementally on the pre-import schema. | Workflow DB step: full chain on the throwaway DB; manual incremental on a snapshot of the pre-import schema. | Both clean; no reset required. |
+| V2.10 | Migrations apply cleanly on a fresh DB and incrementally on the pre-import schema. | Local DB step: full chain on the throwaway DB; manual incremental on a snapshot of the pre-import schema. | Both clean; no reset required. |
 | V2.11 | No A-only license/clone code entered shared files. | Grep shared `src/app` and `src/lib` for imports of A-only modules (`LicenseLock`, `PlanUsage`, `RenewalCard`, `plans`, `config/restaurant`). | No matches. |
 | V2.12 | The scheduler config is real and verified. | `npm run verify:scheduler` (B has no `vercel.json` at HEAD; A adds one) and assert the four imported crons exist. | Exit 0; `recover-refunds`, `reconcile-payments`, `returns-sla`, `reconcile-webhook-events` present. |
 | V2.13 | No new `any` entered the diff. | `git diff origin/master..HEAD` grep for explicit `any` (lint/typecheck do not enforce it). | No new explicit `any`. |
@@ -170,17 +176,17 @@ Dependency order: `20261101000001` → `20261111000000` → `...000001` →
 ## Exit criteria
 
 - All V2 behaviour VCs pass.
-- Workflow quality gates (lint, typecheck, unit, build) exit 0.
+- Quality gates (lint, typecheck, unit, build) exit 0.
 - `verify:static` green; tenant core and exclusions byte-identical to
   `origin/master`.
 - Migrations clean on fresh and incremental runs.
-- Draft PR opened; approval recorded for the destructive migration.
+- Local commit created; approval recorded for the destructive migration.
 - Human merges Wave 1 to `master` (squash **disabled** — the merge commit and
   its second parent must survive; use a merge commit).
 
 ## Rollback
 
-- Before merge: close the PR and delete the run branch.
+- Before merge: delete the local run branch.
 - After merge: revert the merge commit (`git revert -m 1 <sha>`) or reset
   `master` to `pre-import-2026-11-30` if nothing else landed. The tag is the
   authoritative rollback point.

@@ -4,17 +4,17 @@ Imports the common product work from source A (`Repobolt32/go4bite`, forks at
 `8cf7d80`) into fork B (`Repobolt32/go4bite-saas`) **without** importing the
 clone/license machinery and **without** overwriting B's tenant layer.
 
-- Full original plan (provenance, not executable): [`./source-plan.md`](./source-plan.md)
-- CI machinery, exclusion manifest, scripts: [`.github/import/`](../../../.github/import/README.md)
-- Workflow: [`.github/workflows/source-import.yml`](../../../.github/workflows/source-import.yml)
+Runs locally. The full original plan is provenance, not executable:
+[`./source-plan.md`](./source-plan.md). Exclusion manifest and scripts:
+`.github/import/`.
 
 ## Phase split
 
-| Phase | Workflow input | What changes | Exit gate |
-|---|---|---|---|
-| 1 — Preflight | `phase=preflight` | Nothing. Proves history, credentials, rollback point, baseline CI. | All P1 VCs pass; no branch pushed. |
-| 2 — Wave 1 | `phase=wave1` | Merge `1f8bf31` (common work through `v0.2.0`): rider earnings/settlements, pickup codes, refunds/returns, printing, batch combine, cancellation fee, COD settlement, perf, Electron/Android. | All V2 behavior VCs pass; draft PR green; human merge. |
-| 3 — Wave 2 | `phase=wave2` | Merge `85e9e30` (security/integration batch): tenant-keyed TOTP 2FA, auth throttling, delivery handover code, signed tracking links, WhatsApp outbox, webhook ledger lifecycle, QA/CI hardening. | All V3 behavior VCs pass; approval-gated files reviewed; human merge. |
+| Phase | What changes | Exit gate |
+|---|---|---|
+| 1 — Preflight | Nothing. Proves history, rollback point, baseline gates. | All P1 VCs pass; no branch created. |
+| 2 — Wave 1 | Merge `1f8bf31` (common work through `v0.2.0`): rider earnings/settlements, pickup codes, refunds/returns, printing, batch combine, cancellation fee, COD settlement, perf, Electron/Android. | All V2 behaviour VCs pass; commit locally; human merge. |
+| 3 — Wave 2 | Merge `85e9e30` (security/integration batch): tenant-keyed TOTP 2FA, auth throttling, delivery handover code, signed tracking links, WhatsApp outbox, webhook ledger lifecycle, QA/CI hardening. | All V3 behaviour VCs pass; approval-gated files reviewed; human merge. |
 
 Phase 2 is a precondition for Phase 3: `git merge-base(master, 85e9e30)` must
 equal `1f8bf31`, which only holds after Wave 1 is merged.
@@ -42,26 +42,23 @@ Wave 1 range and keeps its original name, and the whole-file conflict is
    `batch_todo.md`, `docs/plans/`, `docs/specs/`, `docs/archive/`,
    `docs/superpowers/**`).
 5. Migrations stay restaurant-neutral and are renumbered as stated per phase.
-6. The CI agent commits locally but never pushes. The workflow pushes a branch
-   and opens a draft PR. Merging to `master` stays human.
+6. The agent commits locally but never pushes. Merging to `master` stays human.
 7. No production database, no live Razorpay account. DB verification uses a
-   throwaway Supabase project (`IMPORT_DB_URL`); Razorpay uses test keys.
-8. `npm run verify:static` must be green before any commit is published. New
+   throwaway Supabase project; Razorpay uses test keys.
+8. `npm run verify:static` must be green before any commit. New
    `DEBT_ALLOWLIST` entries are phase-labelled; `TENANT_TABLES`/`TENANT_RPCS`
    are not extended in this import.
 
-## Dispatch
+## Run order
 
-Actions → **Source import** → *Run workflow*:
-
-- `phase`: `preflight`, then `wave1`, then (after Wave 1 merged) `wave2`.
-- `dry_run`: defaults to `true` (runs the merge, exclusions, agent, guards, and
-  uploads a patch artifact — no push, no PR). Set to `false` to publish.
+1. Phase 1 — checks only.
+2. Phase 2 — stage the merge, the agent completes the tasks, gates pass,
+   commit locally, human merges with a **merge commit**.
+3. Phase 3 — same, after Wave 1 is merged.
 
 ## What stays human
 
-- Committing/pushing the one-time working-tree docs reset (Phase 1).
-- Adding repository secrets and variables (Phase 1).
-- Reviewing and merging each wave's PR.
+- Committing the docs reset (Phase 1).
+- Reviewing and merging each phase.
 - Approving the destructive `drop_awaiting_pickup_otp_status` migration and the
   approval-gated auth/webhook/razorpay files.

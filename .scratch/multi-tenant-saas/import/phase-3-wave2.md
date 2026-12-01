@@ -1,20 +1,23 @@
 # Phase 3 — Wave 2 import (security / integration batch)
 
 **Commit range:** `1f8bf31..85e9e30`
-**Workflow:** Actions → Source import → `phase=wave2`
+**Mode:** local
 **Precondition:** Wave 1 merged to `master`; `git merge-base(master, 85e9e30)`
 must equal `1f8bf31`.
 
-## What the workflow has already done when the agent starts
+## Local staging (run before the agent starts)
 
-1. Full-history checkout of `master`.
-2. Fetched source A into a temporary remote, then removed it.
-3. Asserted `merge-base(master, 85e9e30) = 1f8bf31` (no graft needed — Wave 1
-   already connected the histories).
-4. Created branch `import/source-common-wave2-r<run>` from `origin/master`.
-5. `git merge --no-commit --no-ff 85e9e30`.
-6. Applied `.github/import/exclusions.list`.
-7. Left remaining conflicts in `$RUNNER_TEMP/merge-conflicts.txt`.
+From `master` after Wave 1 is merged, with a clean tree:
+
+```bash
+git fetch source main
+git checkout -B import/source-common-wave2 origin/master
+git merge --no-commit --no-ff 85e9e30 || true
+bash .github/import/scripts/apply-exclusions.sh
+git diff --name-only --diff-filter=U
+```
+
+No graft is needed — Wave 1 already connected the histories.
 
 ## Agent tasks
 
@@ -24,7 +27,7 @@ must equal `1f8bf31`.
    tenant; `auth_throttle` keys include the tenant. Two tenants may enrol the
    same phone/secret independently without colliding.
 3. **Keep the approval-gated auth/webhook/razorpay changes reviewable.** They
-   are imported but must be listed in the PR as requiring approval:
+   are imported but must be listed in the phase review as requiring approval:
    `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`,
    `src/app/actions/authActions.ts`, `src/lib/supabaseAdmin.ts`,
    `src/app/api/webhook/razorpay/**`, `src/app/actions/paymentSettingsActions.ts`,
@@ -44,8 +47,7 @@ must equal `1f8bf31`.
 9. **Merge `vercel.json` cron lists** (B's + A's) and adapt
    `scripts/verify-scheduler.mjs`; keep B's tenant-related crons.
 10. **Merge CI files** (`security.yml`, lockfile fixes, Next/eslint bumps) after
-    reading `node_modules/next/dist/docs/` for breaking changes. Do not edit
-    `.github/workflows/source-import.yml`.
+    reading `node_modules/next/dist/docs/` for breaking changes.
 11. **Regenerate `package-lock.json`**; do not hand-edit.
 12. **Run the gates you can** (same policy as Wave 1): lint, verify:static, and
     unit tests must pass; typecheck/build may fail only on types the merged
@@ -53,8 +55,8 @@ must equal `1f8bf31`.
 
 ## Type-failure policy
 
-The workflow regenerates `src/types/database.types.ts` from the merged schema
-after your commit. Do not hand-edit it and do not hand-add columns. If
+The local DB step regenerates `src/types/database.types.ts` from the merged
+schema after your commit. Do not hand-edit it and do not hand-add columns. If
 `typecheck`/`build` fails **only** on types introduced by the new migrations,
 commit and note it. Every other type/lint/test failure must be fixed.
 
@@ -79,8 +81,8 @@ Pickup chain already imported in Wave 1: `...000004` → `...000005` →
 
 ## Approval gates
 
-This phase touches every approval-gated auth/webhook/razorpay file. The PR is
-opened as a **draft** and must not leave draft state until a human has:
+This phase touches every approval-gated auth/webhook/razorpay file. It must
+not be merged until a human has:
 - reviewed the tenant keying of TOTP, recovery codes, and `auth_throttle`;
 - reviewed tracking-link construction (host + slug + token, no client input);
 - reviewed the webhook replay path for double-processing and tenant scoping;
@@ -108,14 +110,14 @@ opened as a **draft** and must not leave draft state until a human has:
 ## Exit criteria
 
 - All V3 behaviour VCs pass.
-- Workflow quality gates (lint, typecheck, unit, build) exit 0.
+- Quality gates (lint, typecheck, unit, build) exit 0.
 - Types regenerated from the merged schema; `verify:static` green.
-- Draft PR reviewed; approval-gated files signed off; human merges with a merge
+- Phase diff reviewed; approval-gated files signed off; human merges with a merge
   commit (no squash).
-- Delete local `refs/replace/*` (ephemeral runner refs were never pushed).
+- Delete local `refs/replace/*` (the import run never pushes them).
 
 ## Rollback
 
-- Before merge: close the PR, delete the branch.
+- Before merge: delete the local branch.
 - After merge: revert the Wave 2 merge commit (`git revert -m 1 <sha>`); Wave 1
   remains. Full reset remains `pre-import-2026-11-30`.
