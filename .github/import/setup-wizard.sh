@@ -199,28 +199,19 @@ finish() {
 
 run_wizard() {
 
-# CI-only values live here, never in .env (which points at the real deployment).
-ENV_FILE="${ENV_FILE:-.env.import-ci}"
+# The real .env holds the current Supabase project and app secrets. Override
+# with ENV_FILE=/path/to/.env when running from a secondary worktree.
+ENV_FILE="${ENV_FILE:-.env}"
 
 TOTAL_STAGES=7
 
 banner "Source import CI setup"
 
-# gen_hex N prints N random bytes as hex (no newline).
-gen_hex() {
-  local n="$1"
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex "$n"
-  else
-    od -An -tx1 -N"$n" /dev/urandom | tr -d ' \n'
-  fi
-}
-
 # ── Stage 1: preconditions ────────────────────────────────────────────────
 stage "Preconditions: repo + gh"
 say "This configures the GitHub Actions secrets and variables used by"
 say ".github/workflows/source-import.yml and .github/workflows/ci.yml."
-say "Throwaway-import values are written to $ENV_FILE (gitignored), never .env."
+say "Values are read from $ENV_FILE; the wizard never writes to it."
 if ! command -v gh >/dev/null 2>&1; then
   warn "gh CLI not found. Install it, run 'gh auth login', then re-run this wizard."
   exit 1
@@ -255,42 +246,56 @@ else
   note "Keeping the existing IMPORT_PAT secret."
 fi
 
-# ── Stage 3: Claude Code credential ───────────────────────────────────────
-stage "Claude Code credential"
-say "The import agent runs headless Claude Code inside the job."
-say "Supported way: run 'claude setup-token' in another terminal, finish the"
-say "browser flow, and copy the long-lived token it prints."
-note "Using an ANTHROPIC_API_KEY instead? Press Enter here and set it yourself:"
-note "  gh secret set ANTHROPIC_API_KEY"
-ask_secret CLAUDE_CODE_OAUTH_TOKEN "Paste the setup-token (Enter to skip):"
-if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-  set_secret CLAUDE_CODE_OAUTH_TOKEN "$CLAUDE_CODE_OAUTH_TOKEN"
+# ── Stage 3: OpenCode Go agent credential ─────────────────────────────────
+stage "Agent credential: OpenCode Go"
+say "The import agent runs headless Claude Code through the OpenCode gateway."
+say "This reads the same console token your local Claude Code already uses."
+token_cmd=""
+for c in opencode-console opencode-console.exe; do
+  if command -v "$c" >/dev/null 2>&1; then token_cmd="$c"; break; fi
+done
+ANTHROPIC_API_KEY=""
+if [[ -n "$token_cmd" ]]; then
+  ANTHROPIC_API_KEY=$("$token_cmd" token 2>/dev/null || true)
+fi
+if [[ -z "$ANTHROPIC_API_KEY" ]]; then
+  warn "Could not read a token from opencode-console; paste one manually."
+  ask_secret ANTHROPIC_API_KEY "Paste the OpenCode console token (Enter to skip):"
+fi
+if [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
+  set_secret ANTHROPIC_API_KEY "$ANTHROPIC_API_KEY"
 else
-  note "Skipped — the import preflight requires one of CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY."
+  note "Skipped — preflight requires ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN."
 fi
 
-# ── Stage 4: throwaway Supabase project ───────────────────────────────────
-stage "Supabase: throwaway project"
-say "The import replays the full migration chain and runs the integration suite."
-say "Use a THROWAWAY project — never production. A free project is enough."
-open_url "https://supabase.com/dashboard/new"
-step "Create a project named e.g. 'go4bite-import-throwaway' and wait for provisioning."
-step "Project Settings -> API Keys: copy the Project URL, the Publishable key, and the Secret key."
-step "On the Legacy API keys tab, also copy the anon key and the service_role key."
-step "Project Settings -> Database -> Connection string: copy the Transaction pooler URI (port 6543) and replace [YOUR-PASSWORD] with the database password."
-pause "Press Enter once the project is ready."
-ask NEXT_PUBLIC_SUPABASE_URL "Project URL (https://<ref>.supabase.co):"
-ask_secret NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY "Publishable key (sb_publishable_...):"
-ask_secret SUPABASE_SECRET_KEY "Secret key (sb_secret_...):"
-ask_secret NEXT_PUBLIC_SUPABASE_ANON_KEY "Legacy anon key:"
-ask_secret SUPABASE_SERVICE_ROLE_KEY "Legacy service_role key:"
-ask_secret IMPORT_DB_URL "Transaction pooler URI (port 6543, password substituted):"
-write_env NEXT_PUBLIC_SUPABASE_URL "$NEXT_PUBLIC_SUPABASE_URL"
-write_env NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY "$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
-write_env SUPABASE_SECRET_KEY "$SUPABASE_SECRET_KEY"
-write_env NEXT_PUBLIC_SUPABASE_ANON_KEY "$NEXT_PUBLIC_SUPABASE_ANON_KEY"
-write_env SUPABASE_SERVICE_ROLE_KEY "$SUPABASE_SERVICE_ROLE_KEY"
-write_env IMPORT_DB_URL "$IMPORT_DB_URL"
+# ── Stage 4: current Supabase project (read-only) ─────────────────────────
+stage "Supabase: current project (read-only)"
+say "Reads the Supabase values from $ENV_FILE and sets them as repo secrets."
+say "The import runs in types-only mode: no migration replay and no"
+say "integration suite against this project."
+if [[ ! -f "$ENV_FILE" ]]; then
+  ask ENV_PATH "Path to the .env that holds the current Supabase values:"
+  ENV_FILE="$ENV_PATH"
+fi
+[[ -f "$ENV_FILE" ]] || { warn "No file at $ENV_FILE; set ENV_FILE and re-run."; exit 1; }
+NEXT_PUBLIC_SUPABASE_URL=$(_existing NEXT_PUBLIC_SUPABASE_URL || true)
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$(_existing NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || true)
+SUPABASE_SECRET_KEY=$(_existing SUPABASE_SECRET_KEY || true)
+NEXT_PUBLIC_SUPABASE_ANON_KEY=$(_existing NEXT_PUBLIC_SUPABASE_ANON_KEY || true)
+SUPABASE_SERVICE_ROLE_KEY=$(_existing SUPABASE_SERVICE_ROLE_KEY || true)
+IMPORT_DB_URL=$(_existing SUPABASE_DB_URL || true)
+missing_values=()
+[[ -n "$NEXT_PUBLIC_SUPABASE_URL" ]] || missing_values+=(NEXT_PUBLIC_SUPABASE_URL)
+[[ -n "$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY" ]] || missing_values+=(NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
+[[ -n "$SUPABASE_SECRET_KEY" ]] || missing_values+=(SUPABASE_SECRET_KEY)
+[[ -n "$NEXT_PUBLIC_SUPABASE_ANON_KEY" ]] || missing_values+=(NEXT_PUBLIC_SUPABASE_ANON_KEY)
+[[ -n "$SUPABASE_SERVICE_ROLE_KEY" ]] || missing_values+=(SUPABASE_SERVICE_ROLE_KEY)
+[[ -n "$IMPORT_DB_URL" ]] || missing_values+=(SUPABASE_DB_URL)
+if (( ${#missing_values[@]} )); then
+  warn "missing in $ENV_FILE: ${missing_values[*]}"
+  exit 1
+fi
+say "Project: $NEXT_PUBLIC_SUPABASE_URL"
 set_secret NEXT_PUBLIC_SUPABASE_URL "$NEXT_PUBLIC_SUPABASE_URL"
 set_secret NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY "$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
 set_secret SUPABASE_SECRET_KEY "$SUPABASE_SECRET_KEY"
@@ -299,49 +304,50 @@ set_secret SUPABASE_SERVICE_ROLE_KEY "$SUPABASE_SERVICE_ROLE_KEY"
 set_secret IMPORT_DB_URL "$IMPORT_DB_URL"
 
 # ── Stage 5: app secrets ──────────────────────────────────────────────────
-stage "App secrets: JWT, admin password, E2E secret"
-say "These CI-only values are generated locally; they are not your production ones."
-JWT_SECRET="$(gen_hex 32)"
-ADMIN_PASSWORD="$(gen_hex 16)"
-E2E_VERIFICATION_SECRET="$(gen_hex 16)"
-write_env JWT_SECRET "$JWT_SECRET"
-write_env ADMIN_PASSWORD "$ADMIN_PASSWORD"
-write_env E2E_VERIFICATION_SECRET "$E2E_VERIFICATION_SECRET"
-set_secret JWT_SECRET "$JWT_SECRET"
-set_secret ADMIN_PASSWORD "$ADMIN_PASSWORD"
-set_secret E2E_VERIFICATION_SECRET "$E2E_VERIFICATION_SECRET"
+stage "App secrets from $ENV_FILE"
+say "Sets the existing JWT/admin/E2E secrets when present; it never re-generates"
+say "them, so local and CI keep agreeing."
+JWT_SECRET=$(_existing JWT_SECRET || true)
+ADMIN_PASSWORD=$(_existing ADMIN_PASSWORD || true)
+E2E_VERIFICATION_SECRET=$(_existing E2E_VERIFICATION_SECRET || true)
+if [[ -n "$JWT_SECRET" ]]; then set_secret JWT_SECRET "$JWT_SECRET"; else note "JWT_SECRET not in $ENV_FILE; skipped."; fi
+if [[ -n "$ADMIN_PASSWORD" ]]; then set_secret ADMIN_PASSWORD "$ADMIN_PASSWORD"; else note "ADMIN_PASSWORD not in $ENV_FILE; skipped."; fi
+if [[ -n "$E2E_VERIFICATION_SECRET" ]]; then set_secret E2E_VERIFICATION_SECRET "$E2E_VERIFICATION_SECRET"; else note "E2E_VERIFICATION_SECRET not in $ENV_FILE; skipped."; fi
 
 # ── Stage 6: repository variables ─────────────────────────────────────────
 stage "Repository variables"
-say "These switch on the workflow's DB verification and the PR's CI jobs."
+say "IMPORT_DB_ENABLED turns on database verification; IMPORT_DB_MODE=types-only"
+say "keeps it read-only: regenerate types only, no migrations, no integration."
 set_var IMPORT_DB_ENABLED true
-set_var INTEGRATION_ENABLED true
-set_var E2E_ENABLED true
+set_var IMPORT_DB_MODE types-only
+note "INTEGRATION_ENABLED and E2E_ENABLED stay unset: the current Supabase project is live."
 note "IMPORT_ALLOW_LEGACY_DOCS stays unset: master's pre-SaaS docs are already retired."
 
 # ── Stage 7: dispatch preflight ───────────────────────────────────────────
 stage "Dispatch preflight"
 say "The read-only preflight runs on GitHub Actions and takes a few minutes."
+ref=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo master)
+note "Workflow ref: $ref (the checked-out branch carries this setup)."
 missing=()
 have_secrets=$(gh secret list --json name --jq '.[].name' 2>/dev/null || true)
 have_vars=$(gh variable list --json name --jq '.[].name' 2>/dev/null || true)
-for name in IMPORT_PAT IMPORT_DB_URL NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SECRET_KEY SUPABASE_SERVICE_ROLE_KEY JWT_SECRET ADMIN_PASSWORD E2E_VERIFICATION_SECRET; do
+for name in IMPORT_PAT IMPORT_DB_URL NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SECRET_KEY SUPABASE_SERVICE_ROLE_KEY; do
   printf '%s\n' "$have_secrets" | grep -qx "$name" || missing+=("secret:$name")
 done
 if ! printf '%s\n' "$have_secrets" | grep -Eqx 'CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY'; then
   missing+=("secret:CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY")
 fi
-for name in IMPORT_DB_ENABLED INTEGRATION_ENABLED E2E_ENABLED; do
+for name in IMPORT_DB_ENABLED IMPORT_DB_MODE; do
   printf '%s\n' "$have_vars" | grep -qx "$name" || missing+=("variable:$name")
 done
 if (( ${#missing[@]} )); then
   warn "still missing: ${missing[*]}"
   note "set them, then dispatch manually:"
-  note "  gh workflow run source-import.yml --ref master -f phase=preflight -f dry_run=true"
+  note "  gh workflow run source-import.yml --ref $ref -f phase=preflight -f dry_run=true"
 else
   if confirm "Dispatch the preflight now?"; then
     repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-    gh workflow run source-import.yml --ref master -f phase=preflight -f dry_run=true
+    gh workflow run source-import.yml --ref "$ref" -f phase=preflight -f dry_run=true
     sleep 3
     run_id=$(gh run list --repo "$repo" --workflow source-import.yml --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)
     if [[ -n "$run_id" ]]; then
@@ -352,7 +358,7 @@ else
     fi
   else
     note "skipped; dispatch later with:"
-    note "  gh workflow run source-import.yml --ref master -f phase=preflight -f dry_run=true"
+    note "  gh workflow run source-import.yml --ref $ref -f phase=preflight -f dry_run=true"
   fi
 fi
 

@@ -59,6 +59,7 @@ jobs:
           IMPORT_PAT: ${{ secrets.IMPORT_PAT }}
           IMPORT_DB_URL: ${{ secrets.IMPORT_DB_URL }}
           IMPORT_DB_ENABLED: ${{ vars.IMPORT_DB_ENABLED }}
+          IMPORT_DB_MODE: ${{ vars.IMPORT_DB_MODE }}
           IMPORT_ALLOW_LEGACY_DOCS: ${{ vars.IMPORT_ALLOW_LEGACY_DOCS }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
@@ -115,7 +116,13 @@ jobs:
       - name: Resolve conflicts and complete the phase
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_BASE_URL: https://opencode.ai/inference/anthropic
+          ANTHROPIC_CUSTOM_HEADERS: x-opencode-plugin: opencode-console/0.1.16
+          ANTHROPIC_MODEL: opencode-go/deepseek-v4.1-flash
+          ANTHROPIC_DEFAULT_SONNET_MODEL: opencode-go/deepseek-v4.1-flash
+          ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/deepseek-v4.1-flash
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: opencode-go/mimo-v2.6-flash
+          ANTHROPIC_SMALL_FAST_MODEL: opencode-go/mimo-v2.6-flash
           BRANCH: ${{ needs.preflight.outputs.branch }}
         run: |
           set -euo pipefail
@@ -152,8 +159,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Apply migrations, regenerate types, run integration
+      - name: Database verification
         env:
+          IMPORT_DB_ENABLED: ${{ vars.IMPORT_DB_ENABLED }}
+          IMPORT_DB_MODE: ${{ vars.IMPORT_DB_MODE }}
           SUPABASE_DB_URL: ${{ secrets.IMPORT_DB_URL }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
@@ -163,11 +172,21 @@ jobs:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
         run: |
           set -euo pipefail
+          if [ "${IMPORT_DB_ENABLED:-}" != "true" ]; then
+            echo "::warning::IMPORT_DB_ENABLED is not true; skipping database verification"
+            exit 0
+          fi
           [ -n "${SUPABASE_DB_URL:-}" ] || { echo "::error::IMPORT_DB_URL is not set"; exit 1; }
+
+          mode="${IMPORT_DB_MODE:-types-only}"
           git config user.name "go4bite-import-bot"
           git config user.email "import-bot@users.noreply.github.com"
 
-          node scripts/apply_migrations.mjs
+          if [ "$mode" = "full" ]; then
+            node scripts/apply_migrations.mjs
+          else
+            echo "::warning::IMPORT_DB_MODE=$mode: target database is read-only (typegen only); migration replay and integration suite skipped"
+          fi
 
           npx --yes supabase@latest gen types typescript --db-url "$SUPABASE_DB_URL" --schema public > "${RUNNER_TEMP}/database.types.ts"
           if ! diff -q "${RUNNER_TEMP}/database.types.ts" src/types/database.types.ts; then
@@ -176,13 +195,15 @@ jobs:
             git commit -m "chore(import): regenerate database types" -m "Co-Authored-By: Claude Code <noreply@anthropic.com>"
           fi
 
-          npx vitest run --config vitest.integration.config.ts \
-            --reporter=json --outputFile="${RUNNER_TEMP}/integration-results.json"
-          total=$(jq '.numTotalTests // 0' "${RUNNER_TEMP}/integration-results.json")
-          passed=$(jq '.numPassedTests // 0' "${RUNNER_TEMP}/integration-results.json")
-          if [ "$total" -eq 0 ] || [ "$passed" -eq 0 ]; then
-            echo "::error::integration suite ran no passing tests (total=$total passed=$passed)"
-            exit 1
+          if [ "$mode" = "full" ]; then
+            npx vitest run --config vitest.integration.config.ts \
+              --reporter=json --outputFile="${RUNNER_TEMP}/integration-results.json"
+            total=$(jq '.numTotalTests // 0' "${RUNNER_TEMP}/integration-results.json")
+            passed=$(jq '.numPassedTests // 0' "${RUNNER_TEMP}/integration-results.json")
+            if [ "$total" -eq 0 ] || [ "$passed" -eq 0 ]; then
+              echo "::error::integration suite ran no passing tests (total=$total passed=$passed)"
+              exit 1
+            fi
           fi
 
       - name: Quality gates

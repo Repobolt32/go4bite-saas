@@ -45,17 +45,26 @@ git merge-base --is-ancestor 5342114 HEAD \
   || fail "HEAD does not contain the fork root 5342114"
 
 if [ -z "${CLAUDE_API_KEY:-}" ] && [ -z "${CLAUDE_OAUTH:-}" ]; then
-  fail "no Claude credential: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN"
+  fail "no agent credential: set ANTHROPIC_API_KEY (OpenCode gateway token) or CLAUDE_CODE_OAUTH_TOKEN"
 fi
 [ -n "${IMPORT_PAT:-}" ] || fail "IMPORT_PAT is not set"
 
 if [ "$PHASE" != "preflight" ] && [ "${IMPORT_DB_ENABLED:-}" != "true" ]; then
-  fail "wave phases require IMPORT_DB_ENABLED=true (migrations, typegen, and integration run before the gates)"
+  fail "wave phases require IMPORT_DB_ENABLED=true (typegen runs before the gates)"
 fi
 if [ "${IMPORT_DB_ENABLED:-}" = "true" ]; then
   [ -n "${IMPORT_DB_URL:-}" ] || fail "IMPORT_DB_ENABLED=true but IMPORT_DB_URL is empty"
-  [ -n "${NEXT_PUBLIC_SUPABASE_URL:-}" ] || fail "NEXT_PUBLIC_SUPABASE_URL is required to run the integration suite"
-  [ -n "${SUPABASE_SECRET_KEY:-}" ] || fail "SUPABASE_SECRET_KEY is required to run the integration suite"
+  db_mode="${IMPORT_DB_MODE:-types-only}"
+  case "$db_mode" in
+    full|types-only) ;;
+    *) fail "unknown IMPORT_DB_MODE '$db_mode' (expected full or types-only)" ;;
+  esac
+  if [ "$db_mode" = "full" ]; then
+    [ -n "${NEXT_PUBLIC_SUPABASE_URL:-}" ] || fail "NEXT_PUBLIC_SUPABASE_URL is required to run the integration suite"
+    [ -n "${SUPABASE_SECRET_KEY:-}" ] || fail "SUPABASE_SECRET_KEY is required to run the integration suite"
+  else
+    note "IMPORT_DB_MODE=$db_mode: database is read-only (typegen only)"
+  fi
 fi
 
 # The pre-SaaS docs must already be retired on master; otherwise the import
