@@ -31,16 +31,11 @@ References in this document to `AGENTS.md`, `GOAL.md`, `todo.md`, and `docs/plan
 - Source-import runbooks were deleted on 2026-12-04; do not recreate them (git history retains).
 - Petpooja POS is blocked until P1-P4; see `.scratch/petpooja-pos/spec.md` and `.scratch/petpooja-pos/plan.md`.
 
-### Source import & future re-import procedure
+### Source import (retired)
 
 - **Kept source remote:** `source` → `E:\desktop\go4bite\go4bite-code` (common work imported through `main` at `85e9e30`).
-- **History linkage:** `git replace --graft 5342114 8cf7d80` was used only to stage Wave 1 and has been removed (`git for-each-ref refs/replace` is empty). Merge commits `b0fbd99` (parent2 `1f8bf31`) and `b5b7dce` (parent2 `85e9e30`) link the histories permanently, so future imports merge directly without any graft.
-- **Re-import steps for future source A commits:**
-  1. `git fetch source main` and branch from `master`: `git checkout -B import/source-common-next`.
-  2. `git merge --no-commit --no-ff <target-sha>` (verify `git merge-base master <target-sha>` equals the previous imported source SHA).
-  3. Run `bash .github/import/scripts/apply-exclusions.sh` to restore `TENANT_CORE`, clone/license files, and retired docs/agent trees per `.github/import/exclusions.list`.
-  4. Resolve remaining conflicts using the retired import runbook as reference from git history (`git log --all -- .scratch/multi-tenant-saas/import/`); do not recreate those files. Adapt any new migrations/actions per-tenant, register new migrations in `scripts/apply_migrations.mjs`, and add phase-labeled `DEBT_ALLOWLIST` entries in `scripts/check-tenant-scoping.mjs` only where P2+ work is intentionally deferred.
-  5. Regenerate types (`npm run db:types`), verify `npm run lint`, `npm run typecheck`, `npm run verify:static`, `npm run verify:scheduler`, `npm test`, `npm run build`, throwaway-DB migrations + `npm run test:integration` + E2E smoke, and run `PHASE=wave2 bash .github/import/scripts/guard.sh` (note: source A's uncommitted batch-dissolution feature from 2026-11-30 was excluded and can be imported once committed in A).
+- **History linkage:** `git replace --graft 5342114 8cf7d80` was used only to stage Wave 1 and has been removed (`git for-each-ref refs/replace` is empty). Merge commits `b0fbd99` (parent2 `1f8bf31`) and `b5b7dce` (parent2 `85e9e30`) link the histories permanently.
+- **Status:** the source-import automation, runbooks, and exclusions manifest were retired on 2026-12-04; do not recreate them (git history retains). Any future re-import from source A needs a fresh plan.
 
 ## 0. Situation
 
