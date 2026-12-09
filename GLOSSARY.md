@@ -62,11 +62,11 @@ _Avoid_: quota, counter
 A customer's purchase from one tenant; it moves through created, confirmed, preparing, ready, out_for_delivery, delivered, or cancelled.
 
 **Bell**:
-The moment a confirmed order is released to the owner after the customer's free-cancel window; the owner's only accept-or-reject decision point.
+The moment a confirmed order is released to the owner after the release window; the owner's only accept-or-reject decision point.
 _Avoid_: notification, alert
 
 **Release window**:
-The 30-second period after payment capture for online orders, or order creation for COD, when the customer can cancel without a cancellation fee and the owner cannot accept.
+The 30-second period after payment capture for online orders, or order creation for COD, when the owner cannot accept. The customer can still cancel with a full refund until Accept.
 _Avoid_: grace period, free-cancel timer
 
 **Accept**:
@@ -104,14 +104,14 @@ _Avoid_: owner cancel, abort
 ### Cancellation and refunds
 
 **Cancellation stage**:
-The four-stage classification of a cancellation: 0 inside the free window, 1 after the window with no rider, 2 with a rider assigned but not dispatched, 3 after dispatch.
+The four-stage classification of a cancellation: 0 before Accept, 1 after Accept with no rider, 2 with a rider assigned but not dispatched, 3 after dispatch.
 
 **Cancellation fee**:
-The owner-set flat or percentage amount retained by the owner when a customer cancels after the free window; it covers the owner's acceptance and food risk.
+The owner-set flat or percentage amount retained by the owner when a customer cancels after Accept; it covers the owner's food risk. It is the only amount deducted from the customer's refund, and is treated as GST-inclusive in v1.
 _Avoid_: penalty, charge
 
 **Gateway fee**:
-The payment processor's original transaction fee, including GST; it is not reversed on refund and is borne by whichever party caused the cancellation.
+The payment processor's original transaction fee, including GST; it is not reversed on refund and is absorbed by the merchant, never passed to the customer (ADR-0012).
 _Avoid_: MDR, processing fee
 
 **Refund**:

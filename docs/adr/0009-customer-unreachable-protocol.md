@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: amended
 ---
 
 # Customer-unreachable protocol
+
+**Amended by ADR-0012:** the merchant absorbs the gateway fee; it is not deducted from the customer's refund.
 
 The delivery contract is the pin the customer dropped at checkout. The rider's only obligation is to reach that pin; if the customer asks the rider to come to a different location, the rider declines and the customer must come to the pin or the order is customer-caused. At the pin, the rider calls the customer directly and talks; there is no automated IVR. The unreachable workflow starts when the rider taps “call customer” at the pin: the app checks fresh GPS at both the call tap and the report against a tight pin tolerance, logs the call tap, and starts the wait (five minutes for a single delivery; for a batch, the second call after the other stop per ADR-0011). The “can't reach” tap is a report, not a cancellation. It creates the unreachable record; after the wait, the system cancels the order as customer-caused unless the customer is marked reached or, for a prepaid order, the owner overrides. The owner is notified, not asked. For COD there is no owner choice. The prepaid refund is total minus cancellation fee, delivery fee, and gateway fee; the rider is paid the delivery fee once and the return obligation applies. COD has no refund; the owner bears the food and rider cost; the phone becomes prepaid-only at that tenant; there is no per-phone strike count. Leave-at-door is off per tenant by default; when enabled, the rider marks it with timestamp, GPS, and an optional photo, with no delivery code and no refund, and only while the rider is still at the pin. Both parties see each other's phone numbers; there is no masking.
 

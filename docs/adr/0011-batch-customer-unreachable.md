@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: amended
 ---
 
 # Batch customer-unreachable
+
+**Amended by ADR-0012:** the merchant absorbs the gateway fee; it is not deducted from the customer's refund.
 
 When a batched stop is unreachable, the other stop's promise wins over waiting at the first pin. The rider calls the stop-1 customer; if there is no answer, the rider taps “can't reach” and continues to stop 2 without waiting for the owner. The owner is notified remotely: leave-at-door (prepaid only) is available only while the rider is still at the pin, and an owner cancel makes the rider return the food after stop 2. If the owner is silent, the rider calls stop 1 again after delivering stop 2; an answer means deliver, and no answer means return the food and cancel as customer-caused. The rider is paid the failed stop's delivery fee once, plus the survivor's fee on delivery; there is no return-leg pay. The return timer starts after stop 2 is delivered.
 

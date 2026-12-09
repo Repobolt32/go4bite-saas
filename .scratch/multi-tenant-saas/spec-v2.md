@@ -3,7 +3,7 @@
 **Date:** 2026-12-08  
 **Status:** Current design. Supersedes `spec.md` for product/business rules and build order.  
 **Architecture baseline:** `spec.md` §A–§E remains valid — one codebase, one deployment, one shared database, `/<slug>` routing, `tenantDb`, A-vs-B isolation, auth model. This document changes the product/money rules and the build order, not the tenancy architecture.  
-**Decision records:** `docs/adr/0001`–`0011`; `GLOSSARY.md`.
+**Decision records:** `docs/adr/0001`–`0012`; `GLOSSARY.md`.
 
 ## 0. What changed since the 2026-10-30 spec
 
@@ -14,10 +14,10 @@
 | Subscription | §F3 Q3 manual; repo central license, UPI + WhatsApp renewal | Prepaid monthly; manual UPI + WhatsApp; operator extends expiry; 3-day grace; locked; 80% notify / 100% block; one-month plan period; no proration; no auto-debit | 0010 |
 | Plans | Repo: Starter ₹999/250, Growth ₹2,999/1,000, Pro ₹6,999/unlimited | Free ₹0 (0–250), Starter ₹599 (250–500), Growth ₹999 (500–1,500), Pro ₹1,999 (1,500–3,000), Talk (3,000+, custom) | — |
 | Owner cancel | Code allows cancel through `out_for_delivery` | Only at the bell: a `confirmed` order before Accept. After Accept there is no owner cancel; exits are customer cancel, auto-cancel, Unable-to-Fulfil, platform-admin force-cancel | 0004 |
-| Customer cancel | Code stages 0–3 with repo math | Stage 0: free window, customer bears gateway fee. Stage 1: fee + gateway. Stage 2: delivery refunded, rider ₹0. Stage 3: delivery deducted, rider paid once, no return-leg pay | 0002, 0003 |
+| Customer cancel | Code stages 0–3 with repo math | Stage 0: before Accept — full refund, no fee. Stage 1: accepted, no rider — cancellation fee; refund = paid − fee. Stage 2: rider assigned, dormant in S1. Stage 3: dispatched, dormant in S1. The gateway fee is absorbed by the merchant, never deducted from the customer | 0002, 0003, 0012 |
 | Owner/admin/auto cancel | Admin cancel charges the customer the fee; stale auto-cancel charges the fee | Full refund; no customer fee; owner bears gateway and any rider cost | 0002, 0004 |
-| Cancellation fee | Flat env value, default 0 | Owner setting: flat or percentage on food subtotal ex-GST; default 40% | 0002 |
-| Auto-reject | Port default 30 min, floor 10; anchors on `created_at` | 30-second release window, then a 5-minute bell; full refund; owner bears gateway; online anchor `paid_at`, COD anchor `created_at` | 0002 |
+| Cancellation fee | Flat env value, default 0; gateway fee passed to the customer | Owner setting: flat or percentage on food subtotal ex-GST; default 40%; the customer sees only this fee, GST-inclusive in v1; the merchant absorbs the gateway fee | 0002, 0012 |
+| Auto-reject | Port default 30 min, floor 10; anchors on `created_at` | 30-second release window, then a 5-minute bell; auto-cancel is a full refund in stage 0; online anchor `paid_at`, COD anchor `created_at` | 0002, 0012 |
 | Delivery fee / rider pay | Payout bands; free-delivery offers | Owner sets per-started-km rate; customer delivery fee = rider pay; minimum ₹20 under 2 km; no free delivery; platform takes no cut | 0005 |
 | Batching | Max 2, owner-combined, delay gate | Keep. Post-dispatch cancellation is a no-op; rider finishes the survivor, then returns the cancelled food | 0006 |
 | Rider offers | `preparing` / `ready` | Keep. Dispatch requires `ready` + pickup code. Pay starts at dispatch. Customer cancel before dispatch pays the rider ₹0 | 0007 |
@@ -51,33 +51,37 @@
 ### 2.1 Owner bell and cancel boundary
 
 - Online order: confirmed at payment capture; the 30-second release window anchors on `paid_at`. COD: confirmed at creation; anchor on `created_at`.
+- Online capture is verified and the webhook signature checked with the **order tenant's** Razorpay credentials; a missing path tenant fails closed (S1, approval-gated).
+- The free-cancel boundary is **Accept**, not the release window: before Accept, a customer cancel is a full refund (ADR-0012).
 - The owner cannot accept inside the release window. After the window, the bell rings for 5 minutes.
 - The owner's only cancel is **Reject** at the bell (`confirmed` → `cancelled`). Remove `cancelled` from `preparing`, `ready`, and `out_for_delivery` in the owner transition map.
 - After Accept, the exits are customer cancel, auto-cancel of a stale unassigned order, Unable-to-Fulfil, and platform-admin force-cancel. UTF is audited, full refund, owner bears gateway + rider, and is available only after Accept and before Dispatch (ADR-0004).
 
 ### 2.2 Customer cancellation stages
 
-- Stage 0: within 30 seconds of the release anchor. The customer bears the original gateway fee; no cancellation fee; delivery refunded (no rider yet).
-- Stage 1: after the window, no rider assigned. Cancellation fee + gateway fee; delivery refunded.
-- Stage 2: rider assigned, not dispatched. Delivery refunded; rider paid ₹0; cancellation fee + gateway fee.
-- Stage 3: dispatched. Delivery fee deducted from the refund and paid to the rider once; no return-leg pay; cancellation fee + gateway fee. Return obligation applies; no penalty if the return is unconfirmed after 2 hours; the owner can file a penalty within 7 days.
-- COD: no gateway fee; the cancellation fee cannot be collected in v1; the owner bears it.
+- Stage 0: before the owner accepts (release window and bell). No cancellation fee; full refund; delivery refunded (no rider yet).
+- Stage 1: accepted, no rider assigned. Cancellation fee; refund = amount paid − fee; delivery refunded.
+- Stage 2: rider assigned, not dispatched (dormant in S1). Fee; delivery refunded; rider paid ₹0.
+- Stage 3: dispatched (dormant in S1). Fee; delivery fee deducted from the refund and paid to the rider once; no return-leg pay; return obligation applies; no penalty if the return is unconfirmed after 2 hours; the owner can file a penalty within 7 days.
+- The gateway fee is never passed to the customer: the merchant absorbs it on every stage.
+- COD: no money collected; no refund; the cancellation fee cannot be collected in v1; the owner bears it.
 
 ### 2.3 Owner/admin/auto cancellation
 
 - Full refund, no customer cancellation fee. The owner bears the gateway fee and any rider cost.
-- Auto-cancel covers: auto-reject after the 5-minute bell, abandoned unpaid online orders, and stale unassigned `preparing`/`ready` orders. All are full refunds; the owner bears the gateway fee.
+- Auto-cancel covers: auto-reject after the 5-minute bell (stage 0), abandoned unpaid online orders, and stale unassigned `preparing`/`ready` orders (an accepted order, but the owner's failure). All are full refunds; the owner bears the gateway fee.
 - Admin cancel (owner dashboard) is not a customer cancellation; it must not charge the customer. The platform-admin force-cancel is a separate audited action.
 
 ### 2.4 Cancellation fee
 
 - Owner setting: `flat` or `percentage`; percentage is applied to the food subtotal excluding GST; default 40%.
-- The fee is capped so it cannot exceed the food subtotal. The existing flat `cancellation_fee` column is replaced by type + value (or mapped on migration).
-- The customer-facing preview shows the fee and the gateway deduction.
+- The fee is capped so it cannot exceed the food subtotal; a flat fee is clamped by the order total. The existing flat `cancellation_fee` column is replaced by type + value (or mapped on migration).
+- The customer-facing preview shows exactly what will be deducted and what will be refunded, before the customer confirms; the order page shows the same amounts afterwards.
+- The fee is the only deduction the customer sees. It is a single rupee amount, treated as GST-inclusive in v1; no GST line is shown or split. The merchant's accountant handles remittance; revisit post-MVP (ADR-0012).
 
 ### 2.5 Auto-reject
 
-- Timeline: confirm → 30-second release window → 5-minute bell → auto-cancel with full refund; owner bears the gateway.
+- Timeline: confirm → 30-second release window → 5-minute bell → auto-cancel with a full refund (stage 0).
 - Online anchor `paid_at`; COD anchor `created_at`.
 - The bell stops on Accept or Reject.
 - The port's 30-minute default/10-minute floor is superseded; the 5-minute window is fixed in v1.
@@ -108,7 +112,7 @@
 - The delivery contract is the pin the customer dropped at checkout. No redirects; the rider stays at the pin.
 - The rider taps "call customer" at the pin; the app checks fresh GPS, logs the call, and starts the wait (5 minutes single; batch: second call after the other stop).
 - The "can't reach" tap is a report, not a cancellation. The system cancels after the wait unless the customer is marked reached or the owner overrides (prepaid only). The owner is notified, not asked.
-- Prepaid refund: total − cancellation fee − delivery fee − gateway fee. COD: no refund; the owner bears food + rider; the phone becomes prepaid-only at that tenant.
+- Prepaid refund: total − cancellation fee − delivery fee (the merchant absorbs the gateway fee). COD: no refund; the owner bears food + rider; the phone becomes prepaid-only at that tenant.
 - Dispute check: the customer's phone log; a confirmed fake means no rider pay, penalty, removal from the tenant, platform suspension for repeats; the customer's flag/refund is corrected.
 - Batch: ADR-0011.
 
@@ -146,7 +150,7 @@
 
 | Slice | Content | Old phase |
 |---|---|---|
-| **S1 Order path + cancellation before rider** | M4 order-graph tenancy; tenant-scoped checkout; owner bell/accept/reject; stage 0/1 customer cancel; owner/admin/auto full refund; cancellation fee settings; A-vs-B order/cancel tests | P2 |
+| **S1 Order path + cancellation before rider** | M4 order-graph tenancy; tenant-scoped checkout; per-tenant online payment capture/webhook (approval-gated); owner bell/accept/reject; stage 0/1 customer cancel (before/after Accept); owner/admin/auto full refund; cancellation fee settings; customer-visible deduction; A-vs-B order/cancel tests | P2 |
 | **S2 Rider dispatch + stages 2/3** | M5 rider memberships; offers; accept; pickup code; dispatch; delivery; stage 2/3; rider pay once; settlement; returns | P3 |
 | **S3 Unreachable + COD** | `lib/unreachable` module; pin/GPS/call/wait; system cancel; COD prepaid-only; batch unreachable | new |
 | **S4 Accounts/auth + self-serve onboarding** | M6/M7 accounts, memberships, platform admins; tenant-asserted owner/rider/customer sessions; signup; `provision_tenant`; webhook/payment per tenant | P4 + 0008 |
@@ -159,17 +163,18 @@ Order rationale: S1 proves the order graph and the money policy before riders, u
 
 ## 4. First slice
 
-`slice-01-order-cancellation.md`. Scope: two tenants, one order each, owner bell, stage 0/1 customer cancel, owner/admin/auto full refund. No rider, no dispatch, no unreachable, no batching, no billing, no onboarding, no Petpooja.
+`slice-01-order-cancellation.md`. Scope: two tenants, one order each, owner bell, customer cancel before/after Accept, per-tenant online payment capture, owner/admin/auto full refund, customer-visible deduction. No rider, no dispatch, no unreachable, no batching, no billing, no onboarding, no Petpooja.
 
 ## 5. Open items and notes
 
 - **Rider membership approval:** the old spec §D5 join-code flow (owner generates a short-lived code; rider redeems; one active restaurant) is the baseline. Confirm the approval UX during S2.
 - **Platform admin surface:** reserved path in v1 (old §F3 Q2); minimal tenant/plan/force-cancel surface.
 - **Petpooja:** deferred; no `pos_*` tables in v1.
-- **GST/tax on the cancellation fee:** the fee is on food ex-GST; confirm the tax treatment with the accountant before S1 closes.
+- **GST on the cancellation fee:** resolved for v1 — the fee is a single GST-inclusive amount shown to the customer; no split, no GST line (ADR-0012). Revisit with a CA post-MVP.
+- **Ticket numbering:** one issues directory per feature, continuous numbering across slices (`.scratch/multi-tenant-saas/issues/`).
 - **Unreachable cron cadence:** minute-level; reuse the `recover-refunds` route pattern; deployment needs pg_cron or a minute-capable scheduler.
 - **Data:** fresh fork, no data migration; the old §0.2 DB reset decision stands.
-- **Approval-required files:** `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`, `src/app/actions/authActions.ts`, tenant/auth logic in `src/proxy.ts`, `src/lib/supabaseAdmin.ts`, Razorpay/webhook/payment settings. S1's admin-session tenant claim touches auth; get approval before editing.
+- **Approval-required files:** `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`, `src/app/actions/authActions.ts`, tenant/auth logic in `src/proxy.ts`, `src/lib/supabaseAdmin.ts`, and the Razorpay/webhook/payment-settings surface. S1 does not touch the auth files: the owner tenant is asserted at the action boundary only. S1 **does** touch `src/lib/razorpay.ts`, `src/lib/razorpayCredentials.ts`, and `src/app/api/webhook/razorpay/**` for per-tenant online capture — explicit approval is required before that ticket starts. If either boundary proves impossible, stop and ask.
 - **No code until explicitly requested.**
 
 ## 6. Verification
