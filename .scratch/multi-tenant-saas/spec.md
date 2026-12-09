@@ -9,6 +9,8 @@
 
 **How to use:** §0.1–§0.2 = pre-flight corrections and locked decisions (read first). §1–§3 = decisions and verified facts. §A–§F = the plan (file map, schema/migrations, tenant resolution, auth, tests, risks). §G = Petpooja POS integration addendum. Implementation starts at §9 build order. Do not reopen decisions in §1 without a strong reason.
 
+> **Amended 2026-12-09.** `spec-v2.md` supersedes this document for product/business rules and build order (§2 policy deltas, §3 slices S1–S6). §A–§E here remains the tenancy architecture baseline. Petpooja (§0.2 item 2, §G, P4.5) is deferred in v1. The first vertical slice is `slice-01-order-cancellation.md`.
+
 ---
 
 ## Current phase (updated 2026-12-01)
