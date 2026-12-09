@@ -87,6 +87,8 @@ async function buildCancelPreview(
       orderStatus: order.order_status,
       riderId: order.rider_id ?? null,
       createdAt: order.created_at ?? null,
+      paidAt: order.paid_at ?? null,
+      paymentMethod: order.payment_method ?? null,
     },
     Number.isFinite(nowMs) ? nowMs : Date.now()
   );
@@ -163,7 +165,7 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
   try {
     const { data: orderRow, error } = await supabaseAdmin
       .from('orders')
-      .select('id, items, total_amount, payment_method, payment_status, order_status, rider_id, created_at, delivery_fee, discount_amount, restaurant_id, tax_amount, tax_rate')
+      .select('id, items, total_amount, payment_method, payment_status, order_status, rider_id, created_at, paid_at, delivery_fee, discount_amount, restaurant_id, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
     if (error || !orderRow) return { success: false, error: 'Order not found' };
@@ -468,7 +470,7 @@ export async function getOrderTrackingData(
 
   const { data: orderRow, error: orderErr } = await supabaseAdmin
     .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate, delivery_code_required, delivery_code_encrypted, delivery_code_verified_at')
+    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, paid_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate, delivery_code_required, delivery_code_encrypted, delivery_code_verified_at')
     .eq('id', orderId)
     .single();
 

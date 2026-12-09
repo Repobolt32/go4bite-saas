@@ -1,9 +1,18 @@
 import { computeBillMath, round2 } from '@/lib/billMath';
 import { envFloat, envInt } from '@/lib/envNumber';
+import {
+  isReleasedToOwner,
+  resolveReleaseAnchorMs,
+  type ReleaseWindowOrder,
+} from '@/lib/releaseWindow';
 
 export const CANCEL_FREE_WINDOW_SECONDS = envInt('CANCEL_FREE_WINDOW_SECONDS', 30);
 export const CANCELLATION_FEE = envFloat('CANCELLATION_FEE', 0);
 export const RETURN_FORCE_CLOSE_MINUTES = envInt('RETURN_FORCE_CLOSE_MINUTES', 20);
+
+/** Stable server refusal when an owner accepts inside the release window. */
+export const ORDER_NOT_RELEASED_ERROR =
+  'Order is still inside the customer free-cancel window — accept it after the window ends.';
 
 export type CancelStage = 0 | 1 | 2 | 3;
 
@@ -11,16 +20,40 @@ export interface CancelStageInput {
   orderStatus: string | null;
   riderId: string | null;
   createdAt: string | null;
+  /** Payment capture time — anchors the window for online orders. */
+  paidAt?: string | null;
+  /** COD orders are anchored on creation, never on a later payment stamp. */
+  paymentMethod?: string | null;
 }
 
 export function resolveCancelStage(o: CancelStageInput, nowMs: number = Date.now()): CancelStage {
   if (o.orderStatus === 'out_for_delivery') return 3;
-  if (o.createdAt) {
-    const t = new Date(o.createdAt).getTime();
-    if (!Number.isNaN(t) && nowMs - t <= CANCEL_FREE_WINDOW_SECONDS * 1000) return 0;
-  }
+  const anchorMs = resolveReleaseAnchorMs({
+    payment_method: o.paymentMethod ?? null,
+    paid_at: o.paidAt ?? null,
+    created_at: o.createdAt,
+  });
+  // Boundary is shared with the release predicate: at exactly 30.0 s the
+  // window is over, so the order is released and no longer stage 0.
+  if (anchorMs !== null && nowMs - anchorMs < CANCEL_FREE_WINDOW_SECONDS * 1000) return 0;
   if (o.riderId) return 2;
   return 1;
+}
+
+/** Server-side convenience wrapper around the shared release predicate. */
+export function isReleasedForOwner(
+  order: ReleaseWindowOrder,
+  nowMs: number = Date.now(),
+): boolean {
+  return isReleasedToOwner(order, CANCEL_FREE_WINDOW_SECONDS, nowMs);
+}
+
+/** Hide confirmed orders still inside the customer free-cancel window. */
+export function filterReleasedForOwner<T extends ReleaseWindowOrder>(
+  orders: T[],
+  nowMs: number = Date.now(),
+): T[] {
+  return orders.filter((order) => isReleasedForOwner(order, nowMs));
 }
 
 export interface CancellationRefundInput {
@@ -94,6 +127,8 @@ export interface OrderCancellationInput {
   orderStatus: string | null;
   riderId: string | null;
   createdAt: string | null;
+  paidAt?: string | null;
+  paymentMethod?: string | null;
   items: Array<{ price?: number | null; quantity?: number | null }> | null | undefined;
   discountAmount?: number | null;
   deliveryFee?: number | null;
@@ -116,6 +151,8 @@ export function computeOrderCancellation(input: OrderCancellationInput): OrderCa
     orderStatus: input.orderStatus,
     riderId: input.riderId,
     createdAt: input.createdAt,
+    paidAt: input.paidAt ?? null,
+    paymentMethod: input.paymentMethod ?? null,
   });
 
   const itemsSubtotal = round2(

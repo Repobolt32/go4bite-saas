@@ -97,7 +97,7 @@ describe('VC-2.4a pickup code storage', () => {
     };
     const plaintext = decryptPickupOtp(row.code_enc);
 
-    expect(plaintext).toMatch(/^\d{6}$/);
+    expect(plaintext).toMatch(/^\d{4}$/);
     expect(row.code_hash).toMatch(/^[0-9a-f]{64}$/i);
     expect(row.code_hash).not.toBe(plaintext);
     expect(row.code).toBeUndefined();

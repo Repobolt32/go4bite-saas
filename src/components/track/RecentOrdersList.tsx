@@ -6,6 +6,7 @@ import { ChevronRight, Clock, Package, Utensils } from 'lucide-react';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { formatDateOnly } from '@/lib/weekRange';
 import type { OrderSummary } from '@/types/orders';
+import { TRACKER_MUTED_TEXT } from '@/lib/trackerTextStyles';
 
 export default function RecentOrdersList({
   orders,
@@ -71,7 +72,7 @@ export default function RecentOrdersList({
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-4 text-sm font-medium text-gray-400">
+                        <div className={`flex items-center gap-4 text-sm font-medium ${TRACKER_MUTED_TEXT}`}>
                           <span className="flex items-center gap-1.5">
                             <Clock size={14} />
                             {formatDateOnly(order.created_at)}
@@ -85,7 +86,7 @@ export default function RecentOrdersList({
 
                       <div className="flex items-center gap-6">
                         <div className="text-right">
-                          <span className="block text-xs font-bold text-gray-300 uppercase tracking-widest mb-1">Payable</span>
+                          <span className={`block text-xs font-bold ${TRACKER_MUTED_TEXT} uppercase tracking-widest mb-1`}>Payable</span>
                           <span className="text-2xl font-black text-primary">Rs {order.total_amount}</span>
                         </div>
                         <ChevronRight
@@ -104,7 +105,7 @@ export default function RecentOrdersList({
         <div className="text-center py-20 bg-white rounded-bento shadow-sm border border-gray-100">
           <Package size={48} className="mx-auto text-gray-100 mb-4" />
           <h3 className="text-xl font-bold text-gray-900 mb-2">No Orders Found</h3>
-          <p className="text-gray-400 font-medium">We couldn&apos;t find any orders for this number.</p>
+          <p className={`${TRACKER_MUTED_TEXT} font-medium`}>We couldn&apos;t find any orders for this number.</p>
           <Link
             href="/"
             className="inline-block mt-8 text-primary font-bold border-b-2 border-primary/20 pb-0.5 hover:border-primary transition-all"

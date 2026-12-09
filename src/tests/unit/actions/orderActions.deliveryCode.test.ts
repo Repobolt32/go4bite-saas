@@ -179,7 +179,7 @@ describe('VC-4.1 (unit): createOrder binds a delivery handover code', () => {
     expect(pOrder.delivery_code_encrypted).toMatch(/^v1\./);
 
     const extractedCode = decryptDeliveryCode(pOrder.delivery_code_encrypted);
-    expect(extractedCode).toMatch(/^\d{6}$/);
+    expect(extractedCode).toMatch(/^\d{4}$/);
     expect(pOrder.delivery_code_hash).toBe(hashDeliveryCode(extractedCode!, pOrder.id!));
 
     expect(result.data?.id).toBe(pOrder.id);

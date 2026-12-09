@@ -5,7 +5,14 @@ import { useRouter } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { verifyRiderPickupCode } from '@/app/actions/riderActions';
 
-const CODE_LENGTH = 6;
+const CODE_LENGTH = 4;
+// Codes minted before the 4-digit rollout stay enterable so in-flight orders
+// are never locked out at deploy.
+const LEGACY_CODE_LENGTH = 6;
+
+function hasVerifiableCodeLength(value: string): boolean {
+  return value.length === CODE_LENGTH || value.length === LEGACY_CODE_LENGTH;
+}
 
 interface PickupCodeEntryProps {
   orderId: string;
@@ -31,7 +38,7 @@ export default function PickupCodeEntry({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canEnter || pending || code.length !== CODE_LENGTH) return;
+    if (!canEnter || pending || !hasVerifiableCodeLength(code)) return;
 
     setPending(true);
     setError(null);
@@ -64,11 +71,11 @@ export default function PickupCodeEntry({
           id={`pickup-code-${orderId}`}
           value={code}
           onChange={(event) =>
-            setCode(event.target.value.replace(/\D/g, '').slice(0, CODE_LENGTH))
+            setCode(event.target.value.replace(/\D/g, '').slice(0, LEGACY_CODE_LENGTH))
           }
           inputMode="numeric"
           autoComplete="one-time-code"
-          maxLength={CODE_LENGTH}
+          maxLength={LEGACY_CODE_LENGTH}
           placeholder={'0'.repeat(CODE_LENGTH)}
           disabled={!canEnter || pending}
           aria-invalid={error ? true : undefined}
@@ -78,7 +85,7 @@ export default function PickupCodeEntry({
       </div>
       <p className="text-[11px] text-[#696969]">
         {canEnter
-          ? 'Ask the restaurant staff for the 6-digit code shown on their screen.'
+          ? 'Ask the restaurant staff for the 4-digit code shown on their screen.'
           : 'Waiting for the restaurant to mark the order ready.'}
       </p>
       {error && (
@@ -92,7 +99,7 @@ export default function PickupCodeEntry({
       )}
       <button
         type="submit"
-        disabled={!canEnter || pending || code.length !== CODE_LENGTH}
+        disabled={!canEnter || pending || !hasVerifiableCodeLength(code)}
         className="w-full py-3 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
       >
         {pending ? <Loader2 size={16} className="animate-spin" /> : null}

@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { toOrderRecord } from '@/types/orders';
-import { Database } from '@/types/database.types';
+import { OWNER_ORDER_COLUMNS, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { requireAdminSession } from '@/lib/adminGuard';
 import { Suspense } from 'react';
@@ -20,28 +20,28 @@ export default async function AdminOrdersPage({
   // the unfiltered list instead of a match-all ilike.%% clause.
   const cleanQuery = sanitizeOrderSearchQuery(params.q);
 
-  let initialOrders: Database['public']['Tables']['orders']['Row'][] = [];
+  let initialOrders: OwnerOrderRow[] = [];
 
   if (cleanQuery) {
     // Same clause the poll applies via getOrdersForOwner(): sanitized so
     // commas/parens in the input can't corrupt the PostgREST .or() filter.
     const { data: searchResults, error } = await supabaseAdmin
       .from('orders')
-      .select('*')
+      .select(OWNER_ORDER_COLUMNS)
       .or(buildOrderSearchOrClause(cleanQuery))
       .order('created_at', { ascending: false })
       .limit(50);
 
-  initialOrders = searchResults || [];
+    initialOrders = (searchResults ?? []) as unknown as OwnerOrderRow[];
     if (error) console.error('Search error:', error);
   } else {
     const { data: recentOrders } = await supabaseAdmin
       .from('orders')
-      .select('*')
+      .select(OWNER_ORDER_COLUMNS)
       .order('created_at', { ascending: false })
       .limit(50);
 
-    initialOrders = recentOrders || [];
+    initialOrders = (recentOrders ?? []) as unknown as OwnerOrderRow[];
   }
 
   // Spec D1: canonical delivery toggle lives in app_settings.

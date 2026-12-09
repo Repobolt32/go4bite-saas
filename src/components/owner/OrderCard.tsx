@@ -466,7 +466,11 @@ function OrderCardInner({
                     ? 'Rider completes delivery'
                     : undefined
                 }
-                className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide btn-press disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-green-500"
+                className={`flex items-center justify-center gap-2 rounded-xl text-[10px] font-semibold uppercase tracking-wide btn-press ${
+                  order.rider_id
+                    ? 'px-5 py-2.5 bg-white text-slate-400 border border-slate-200 cursor-not-allowed'
+                    : 'flex-1 px-6 py-2.5 bg-green-500 hover:bg-green-600 text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-green-500'
+                }`}
               >
                 <CheckCircle2 size={14} /> Delivered
               </button>

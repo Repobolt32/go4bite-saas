@@ -7,6 +7,7 @@ import { getRecentOrdersForSession } from '@/app/actions/trackActions';
 import RecentOrdersList from '@/components/track/RecentOrdersList';
 import TrackRecoveryForm from '@/components/track/TrackRecoveryForm';
 import { logger } from '@/lib/logger';
+import { TRACKER_MUTED_TEXT } from '@/lib/trackerTextStyles';
 
 export default async function TrackPage() {
   const result = await verifyCustomerSession();
@@ -54,7 +55,7 @@ export default async function TrackPage() {
 
           <TrackRecoveryForm />
 
-          <p className="mt-8 text-center text-xs font-bold text-gray-300 uppercase tracking-widest leading-relaxed">
+          <p className={`mt-8 text-center text-xs font-bold ${TRACKER_MUTED_TEXT} uppercase tracking-widest leading-relaxed`}>
             Real-time Updates • Live Delivery Status
           </p>
         </div>

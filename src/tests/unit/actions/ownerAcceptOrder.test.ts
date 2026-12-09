@@ -16,6 +16,19 @@ vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: () => ({ lat: 24.79, lng: 79.35 }),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenant: vi.fn(async () => ({
+    id: 'tenant-1',
+    slug: 'tenant-a',
+    name: 'Tenant A',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  })),
+  getTenantSlugFromHeaders: vi.fn(async () => 'tenant-a'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));
@@ -44,6 +57,7 @@ function makeQuery(outcome: Outcome, onUpdate?: (payload: Record<string, unknown
     not: vi.fn(() => q),
     order: vi.fn(() => q),
     limit: vi.fn(() => q),
+    maybeSingle: vi.fn(async () => outcome),
     update: vi.fn((payload: Record<string, unknown>) => {
       onUpdate?.(payload);
       return q;
@@ -59,6 +73,7 @@ function program(orderQueries: Queued[]) {
   const settings = makeQuery({ data: { prep_time_minutes: 20 }, error: null });
   const queue = [...orderQueries];
   fromMock.mockImplementation((table: string) => {
+    if (table === 'restaurant_settings_v2') return settings as never;
     if (table === 'restaurant_settings') return settings as never;
     const next = queue.shift();
     if (!next) throw new Error(`Unexpected extra query to ${table}`);
@@ -84,6 +99,9 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
         total_amount: 350,
         distance_km: 2.9,
         duration_seconds: 480,
+        payment_method: 'online',
+        paid_at: new Date(Date.now() - 60_000).toISOString(),
+        created_at: new Date(Date.now() - 60_000).toISOString(),
       },
       error: null,
     };
@@ -100,7 +118,7 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
     expect(result.success).toBe(true);
     expect(getGoogleMapsRouteData).not.toHaveBeenCalled();
     expect(fromMock).toHaveBeenCalledWith('orders');
-    expect(fromMock).toHaveBeenCalledWith('restaurant_settings');
+    expect(fromMock).toHaveBeenCalledWith('restaurant_settings_v2');
     expect(updatePayload).not.toBeNull();
     expect(updatePayload!.distance_km).toBe(2.9);
     expect(updatePayload!.duration_seconds).toBe(480);
@@ -119,6 +137,9 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
         total_amount: 350,
         distance_km: null,
         duration_seconds: null,
+        payment_method: 'online',
+        paid_at: new Date(Date.now() - 60_000).toISOString(),
+        created_at: new Date(Date.now() - 60_000).toISOString(),
       },
       error: null,
     };

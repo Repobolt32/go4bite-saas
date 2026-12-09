@@ -1,4 +1,5 @@
 import type { Json, Tables } from '@/types/database.types';
+import type { OwnerOrderRow } from '@/lib/ownerOrderColumns';
 
 export type OrderRow = Tables<'orders'>;
 export type OrderSummaryRow = Pick<
@@ -58,9 +59,9 @@ export function normalizeOrderItems(items: Json | null | undefined): OrderItem[]
   return (items as Json[]).filter(isOrderItem);
 }
 
-export function toOrderRecord(order: OrderRow): OrderRecord {
+export function toOrderRecord(order: OrderRow | OwnerOrderRow): OrderRecord {
   return {
-    ...order,
+    ...(order as OrderRow),
     items: normalizeOrderItems(order.items),
   };
 }

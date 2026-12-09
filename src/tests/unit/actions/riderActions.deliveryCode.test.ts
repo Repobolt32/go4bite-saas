@@ -131,7 +131,7 @@ describe('VC-4.2: rider path cannot bypass delivery handover code', () => {
     process.env = { ...prevEnv };
   });
 
-  it('refuses a code-required order when no valid 6-digit code is given without calling any RPC', async () => {
+  it('refuses a code-required order when no valid 4-digit code is given without calling any RPC', async () => {
     for (const badCode of [undefined, '', '123', '12345a', '1234567']) {
       vi.clearAllMocks();
       installPermissiveDb();
@@ -139,7 +139,7 @@ describe('VC-4.2: rider path cannot bypass delivery handover code', () => {
       const res = await markOrderAsDeliveredRider('valid_token', ORDER_ID, RIDER_ID, badCode);
 
       expect(res.success).toBe(false);
-      expect(res.error).toBe('Enter the 6-digit delivery code from the customer.');
+      expect(res.error).toBe('Enter the 4-digit delivery code from the customer.');
       expect(mocks.mockRpc).not.toHaveBeenCalled();
     }
   });

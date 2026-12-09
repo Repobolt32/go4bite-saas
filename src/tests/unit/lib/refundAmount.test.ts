@@ -91,33 +91,64 @@ describe('resolveRefundAmountPaise', () => {
   });
 });
 
-describe('resolveStageRefundAmountPaise (stage-3 gateway-fee netting)', () => {
-  it('nets the provider fee from a stored stage-3 refund', () => {
-    expect(resolveStageRefundAmountPaise({
-      storedRefundRupees: 635,
-      paymentAmountPaise: 63500,
-      providerFeePaise: 1498,
-      cancellationStage: 3,
-    })).toBe(62002);
-  });
-
-  it('does not net at stages 0-2', () => {
-    for (const cancellationStage of [0, 1, 2]) {
+describe('resolveStageRefundAmountPaise (customer gateway-fee netting)', () => {
+  it('nets the provider fee from a customer-caused cancellation at every stage', () => {
+    for (const cancellationStage of [0, 1, 2, 3]) {
       expect(resolveStageRefundAmountPaise({
         storedRefundRupees: 635,
         paymentAmountPaise: 63500,
         providerFeePaise: 1498,
         cancellationStage,
+        cancelledBy: 'customer',
+        paymentMethod: 'online',
+      })).toBe(62002);
+    }
+  });
+
+  it('does not net for owner, admin, auto, UTF, or unattributed cancels', () => {
+    for (const cancelledBy of ['owner', 'admin', 'auto', 'utf', null, undefined]) {
+      expect(resolveStageRefundAmountPaise({
+        storedRefundRupees: 635,
+        paymentAmountPaise: 63500,
+        providerFeePaise: 1498,
+        cancellationStage: 1,
+        cancelledBy,
+        paymentMethod: 'online',
       })).toBe(63500);
     }
   });
 
-  it('keeps the legacy full-residual path for null stored amounts (stages 0-2)', () => {
+  it('does not net for COD even when the customer cancelled', () => {
+    expect(resolveStageRefundAmountPaise({
+      storedRefundRupees: 635,
+      paymentAmountPaise: 63500,
+      providerFeePaise: 1498,
+      cancellationStage: 1,
+      cancelledBy: 'customer',
+      paymentMethod: 'cod',
+    })).toBe(63500);
+  });
+
+  it('does not net when the stage is unknown', () => {
+    expect(resolveStageRefundAmountPaise({
+      storedRefundRupees: 635,
+      paymentAmountPaise: 63500,
+      providerFeePaise: 1498,
+      cancellationStage: null,
+      cancelledBy: 'customer',
+      paymentMethod: 'online',
+    })).toBe(63500);
+  });
+
+  it('keeps the legacy full-residual path for null stored amounts and still nets the fee', () => {
     expect(resolveStageRefundAmountPaise({
       storedRefundRupees: null,
       paymentAmountPaise: 63500,
+      providerFeePaise: 1498,
       cancellationStage: 2,
-    })).toBe(63500);
+      cancelledBy: 'customer',
+      paymentMethod: 'online',
+    })).toBe(62002);
   });
 
   it('clamps to zero when the fee exceeds the residual', () => {
@@ -125,7 +156,9 @@ describe('resolveStageRefundAmountPaise (stage-3 gateway-fee netting)', () => {
       storedRefundRupees: 20,
       paymentAmountPaise: 2000,
       providerFeePaise: 10000,
-      cancellationStage: 3,
+      cancellationStage: 0,
+      cancelledBy: 'customer',
+      paymentMethod: 'online',
     })).toBe(0);
   });
 
@@ -135,13 +168,17 @@ describe('resolveStageRefundAmountPaise (stage-3 gateway-fee netting)', () => {
       paymentAmountPaise: 63500,
       alreadyRefundedPaise: 62002,
       providerFeePaise: 1498,
-      cancellationStage: 3,
+      cancellationStage: 0,
+      cancelledBy: 'customer',
+      paymentMethod: 'online',
     })).toBe(0);
     expect(resolveStageRefundAmountPaise({
       storedRefundRupees: 635,
       paymentAmountPaise: 63500,
       providerFeePaise: Number.NaN,
-      cancellationStage: 3,
+      cancellationStage: 0,
+      cancelledBy: 'customer',
+      paymentMethod: 'online',
     })).toBe(63500);
   });
 });

@@ -80,6 +80,19 @@ vi.mock('@/lib/validation', () => ({
     typeof lat === 'number' && Number.isFinite(lat) && typeof lng === 'number' && Number.isFinite(lng),
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  requireTenant: vi.fn(async () => ({
+    id: 'tenant-1',
+    slug: 'tenant-a',
+    name: 'Tenant A',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  })),
+  getTenantSlugFromHeaders: vi.fn(async () => 'tenant-a'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
 import { cancelOrder } from '@/app/actions/orderActions';
 import { acceptOrder as ownerAcceptOrder, markFoodReady, dispatchOrder } from '@/app/actions/ownerActions';
 import { acceptOrder as riderAcceptOrder, startRiding, markOrderAsDeliveredRider } from '@/app/actions/riderActions';
@@ -724,9 +737,9 @@ describe('Order Lifecycle State Machine Tests', () => {
   // ─── 2. ownerAcceptOrder transitions ──────────────────────────────
   describe('ownerAcceptOrder', () => {
     it('should transition confirmed → preparing', async () => {
+      const releasedAt = new Date(Date.now() - 60_000).toISOString();
       mocks.mockSingle
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'confirmed', lat: 24.79, lng: 85.01, total_amount: 400 }, error: null }) // SELECT lookup
-        .mockResolvedValueOnce({ data: { prep_time_minutes: 20 }, error: null }) // settings lookup
+        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'confirmed', lat: 24.79, lng: 85.01, total_amount: 400, payment_method: 'online', paid_at: releasedAt, created_at: releasedAt }, error: null }) // SELECT lookup
         .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'preparing' }, error: null }); // UPDATE result
 
       distanceMocks.getGoogleMapsRouteData.mockResolvedValueOnce({ distanceKm: 5.0, durationSeconds: 900 });
@@ -774,10 +787,12 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 400,
             distance_km: null,
             duration_seconds: null,
+            payment_method: 'online',
+            paid_at: new Date(Date.now() - 60_000).toISOString(),
+            created_at: new Date(Date.now() - 60_000).toISOString(),
           },
           error: null,
         }) // SELECT lookup
-        .mockResolvedValueOnce({ data: { prep_time_minutes: 20 }, error: null }) // settings lookup
         .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'preparing' }, error: null }); // UPDATE result
 
       // Drain any leaked once-values queued by earlier tests, then arm a poison

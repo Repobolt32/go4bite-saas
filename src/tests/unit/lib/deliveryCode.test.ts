@@ -5,6 +5,7 @@ import {
   buildDeliveryCode,
   decryptDeliveryCode,
   isDeliveryCodeFormat,
+  isStoredDeliveryCodeFormat,
 } from '@/lib/deliveryCode';
 import { sealSecret } from '@/lib/sealedSecret';
 
@@ -24,16 +25,16 @@ describe('deliveryCode', () => {
     process.env = { ...prevEnv };
   });
 
-  it('generates 6 ASCII digits across 1,000 draws with high uniqueness and preserves leading zeros', () => {
+  it('generates 4 ASCII digits across 1,000 draws with high uniqueness and preserves leading zeros', () => {
     const seen = new Set<string>();
     for (let i = 0; i < 1000; i += 1) {
       const code = generateDeliveryCode();
-      expect(code).toMatch(/^\d{6}$/);
+      expect(code).toMatch(/^\d{4}$/);
       seen.add(code);
     }
-    expect(seen.size).toBeGreaterThan(950);
-    expect(generateDeliveryCode(() => 42)).toBe('000042');
-    expect(generateDeliveryCode(() => 0)).toBe('000000');
+    expect(seen.size).toBeGreaterThan(900);
+    expect(generateDeliveryCode(() => 42)).toBe('0042');
+    expect(generateDeliveryCode(() => 0)).toBe('0000');
   });
 
   it('hashes deterministically in lowercase hex and binds to orderId and trimmed code', () => {
@@ -66,7 +67,7 @@ describe('deliveryCode', () => {
 
   it('buildDeliveryCode and decryptDeliveryCode round-trip and return null on wrong purpose, tamper, or garbage', () => {
     const built = buildDeliveryCode(ORDER_A);
-    expect(built.code).toMatch(/^\d{6}$/);
+    expect(built.code).toMatch(/^\d{4}$/);
     expect(built.hash).toBe(hashDeliveryCode(built.code, ORDER_A));
     expect(decryptDeliveryCode(built.encrypted)).toBe(built.code);
 
@@ -83,14 +84,22 @@ describe('deliveryCode', () => {
     expect(decryptDeliveryCode(built.encrypted)).toBeNull();
   });
 
-  it('isDeliveryCodeFormat accepts only trimmed 6-digit strings', () => {
-    expect(isDeliveryCodeFormat('000123')).toBe(true);
-    expect(isDeliveryCodeFormat(' 000123 ')).toBe(false);
+  it('isDeliveryCodeFormat accepts only trimmed 4-digit strings', () => {
+    expect(isDeliveryCodeFormat('0123')).toBe(true);
+    expect(isDeliveryCodeFormat(' 0123 ')).toBe(false);
+    expect(isDeliveryCodeFormat('123')).toBe(false);
     expect(isDeliveryCodeFormat('12345')).toBe(false);
-    expect(isDeliveryCodeFormat('1234567')).toBe(false);
-    expect(isDeliveryCodeFormat('12345a')).toBe(false);
+    expect(isDeliveryCodeFormat('1234a')).toBe(false);
     expect(isDeliveryCodeFormat(null)).toBe(false);
-    expect(isDeliveryCodeFormat(123456)).toBe(false);
+    expect(isDeliveryCodeFormat(1234)).toBe(false);
+  });
+
+  it('isStoredDeliveryCodeFormat accepts current 4-digit and legacy 6-digit codes', () => {
+    expect(isStoredDeliveryCodeFormat('0123')).toBe(true);
+    expect(isStoredDeliveryCodeFormat('000123')).toBe(true);
+    expect(isStoredDeliveryCodeFormat('123')).toBe(false);
+    expect(isStoredDeliveryCodeFormat('1234567')).toBe(false);
+    expect(isStoredDeliveryCodeFormat(null)).toBe(false);
   });
 });
 

@@ -537,7 +537,7 @@ export default function OfferManager({ initialOffers }: { initialOffers: Offer[]
                       <input
                         id="startTime"
                         type="datetime-local"
-                        className="w-full bg-slate-50 border-0 rounded-2xl p-4 text-slate-900 focus:ring-2 focus:ring-primary transition-all outline-none text-sm"
+                        className="scheme-light w-full bg-slate-50 border-0 rounded-2xl p-4 text-slate-900 focus:ring-2 focus:ring-primary transition-all outline-none text-sm"
                         value={formData.start_time}
                         onChange={(e) => setFormData({ ...formData, start_time: e.target.value })}
                       />
@@ -549,7 +549,7 @@ export default function OfferManager({ initialOffers }: { initialOffers: Offer[]
                       <input
                         id="endTime"
                         type="datetime-local"
-                        className="w-full bg-slate-50 border-0 rounded-2xl p-4 text-slate-900 focus:ring-2 focus:ring-primary transition-all outline-none text-sm"
+                        className="scheme-light w-full bg-slate-50 border-0 rounded-2xl p-4 text-slate-900 focus:ring-2 focus:ring-primary transition-all outline-none text-sm"
                         value={formData.end_time}
                         onChange={(e) => setFormData({ ...formData, end_time: e.target.value })}
                       />

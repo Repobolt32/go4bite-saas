@@ -159,7 +159,7 @@ describe('DeliveryConfirmationModal', () => {
   describe('delivery handover code input', () => {
     const codeRequiredOrder = { ...mockOrder, delivery_code_required: true };
 
-    it('renders an accessible numeric 6-digit input when delivery_code_required is true and passes the code to onConfirm', async () => {
+    it('renders an accessible numeric delivery-code input when delivery_code_required is true and passes the code to onConfirm', async () => {
       const onConfirm = vi.fn().mockResolvedValue({ success: true });
       const onClose = vi.fn();
 
@@ -217,7 +217,7 @@ describe('DeliveryConfirmationModal', () => {
       setSessionSpy.mockRestore();
     });
 
-    it('refuses submission with fewer than 6 digits before calling onConfirm', () => {
+    it('refuses submission with fewer than 4 digits before calling onConfirm', () => {
       const onConfirm = vi.fn().mockResolvedValue({ success: true });
       render(
         <DeliveryConfirmationModal
@@ -232,7 +232,7 @@ describe('DeliveryConfirmationModal', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Yes, Delivered' }));
 
       expect(onConfirm).not.toHaveBeenCalled();
-      expect(screen.getByText(/6-digit delivery code/i)).toBeInTheDocument();
+      expect(screen.getByText(/4-digit delivery code/i)).toBeInTheDocument();
     });
 
     it('does not render the code input when delivery_code_required is false', () => {

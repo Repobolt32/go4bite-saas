@@ -18,7 +18,7 @@ function isVerifiedWrite(res: { error: { message?: string } | null; count?: numb
 export async function runRefundRecovery(): Promise<{ success: boolean; error?: string; recovered?: number; reverted?: number; autoRefunded?: number; held?: number; failed?: number }> {
   const { data: stuckOrders, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount, cancellation_stage, rider_id')
+    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount, cancellation_stage, cancelled_by, payment_method, rider_id')
     .eq('payment_status', 'refund_processing');
 
   if (fetchError) return { success: false, error: fetchError.message };
@@ -87,6 +87,8 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
         paymentAmountPaise: Number.isFinite(paymentAmountPaise) ? paymentAmountPaise : 0,
         alreadyRefundedPaise: 0,
         cancellationStage: (order as { cancellation_stage?: number | null }).cancellation_stage ?? null,
+        cancelledBy: (order as { cancelled_by?: string | null }).cancelled_by ?? null,
+        paymentMethod: (order as { payment_method?: string | null }).payment_method ?? null,
         providerFeePaise,
       });
       if (amountRefundedPaise > 0 && amountRefundedPaise >= entitlementPaise) {
@@ -137,7 +139,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
 
   const { data: staleFlagged, error: staleError } = await supabaseAdmin
     .from('orders')
-    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount, cancellation_stage, rider_id')
+    .select('id, razorpay_payment_id, total_amount, restaurant_id, order_status, delivered_at, cancellation_refund_amount, cancellation_stage, cancelled_by, payment_method, rider_id')
     .eq('payment_status', 'requires_refund')
     .lt('updated_at', graceCutoff);
 
@@ -213,6 +215,8 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           paymentAmountPaise,
           alreadyRefundedPaise,
           cancellationStage: (order as { cancellation_stage?: number | null }).cancellation_stage ?? null,
+          cancelledBy: (order as { cancelled_by?: string | null }).cancelled_by ?? null,
+          paymentMethod: (order as { payment_method?: string | null }).payment_method ?? null,
           providerFeePaise,
         });
 

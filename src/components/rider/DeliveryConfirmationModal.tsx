@@ -22,6 +22,15 @@ interface DeliveryConfirmationModalProps {
   onConfirm: (deliveryCode?: string) => Promise<{ success: boolean; error?: string }>;
 }
 
+const DELIVERY_CODE_LENGTH = 4;
+// Codes minted before the 4-digit rollout stay enterable so in-flight orders
+// are never locked out at deploy.
+const LEGACY_DELIVERY_CODE_LENGTH = 6;
+
+function hasVerifiableCodeLength(value: string): boolean {
+  return value.length === DELIVERY_CODE_LENGTH || value.length === LEGACY_DELIVERY_CODE_LENGTH;
+}
+
 export default function DeliveryConfirmationModal({
   order,
   isOpen,
@@ -107,8 +116,8 @@ export default function DeliveryConfirmationModal({
 
   const handleConfirm = async () => {
     if (loading) return; // Only first tap counts
-    if (requiresDeliveryCode && deliveryCode.length !== 6) {
-      setError('Enter the 6-digit delivery code from the customer.');
+    if (requiresDeliveryCode && !hasVerifiableCodeLength(deliveryCode)) {
+      setError(`Enter the ${DELIVERY_CODE_LENGTH}-digit delivery code from the customer.`);
       return;
     }
     setLoading(true);
@@ -207,19 +216,19 @@ export default function DeliveryConfirmationModal({
                 type="text"
                 value={deliveryCode}
                 onChange={(e) => {
-                  setDeliveryCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  setDeliveryCode(e.target.value.replace(/\D/g, '').slice(0, LEGACY_DELIVERY_CODE_LENGTH));
                   if (error) setError(null);
                 }}
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                maxLength={6}
-                placeholder="000000"
+                maxLength={LEGACY_DELIVERY_CODE_LENGTH}
+                placeholder={'0'.repeat(DELIVERY_CODE_LENGTH)}
                 disabled={loading}
                 aria-invalid={error ? true : undefined}
                 className="w-full px-4 py-3 bg-[#1C1C1C] border border-[#363636] rounded-xl text-white text-center text-2xl tracking-[0.4em] focus:outline-none focus:border-[#3AB757] disabled:opacity-50"
               />
               <p className="text-[11px] text-[#9C9C9C] mt-1.5">
-                Ask the customer for the 6-digit code shown on their tracking page.
+                Ask the customer for the {DELIVERY_CODE_LENGTH}-digit code shown on their tracking page.
               </p>
             </div>
           )}

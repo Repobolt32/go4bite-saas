@@ -125,7 +125,7 @@ describe('VC-4.3 (tracker half): customer delivery code reveal and isolation', (
     process.env = { ...prevEnv };
   });
 
-  it('reveals 6-digit deliveryCode only when out_for_delivery, required, and unverified, and never leaks hash/ciphertext in order', async () => {
+  it('reveals 4-digit deliveryCode only when out_for_delivery, required, and unverified, and never leaks hash/ciphertext in order', async () => {
     const { code, row } = makePermissiveOrderRow();
     installDb(row);
 
@@ -134,7 +134,7 @@ describe('VC-4.3 (tracker half): customer delivery code reveal and isolation', (
     expect(res.success).toBe(true);
     if (!res.success) return;
     expect(res.deliveryCode).toBe(code);
-    expect(res.deliveryCode).toMatch(/^\d{6}$/);
+    expect(res.deliveryCode).toMatch(/^\d{4}$/);
     expect(mocks.cookieSet).not.toHaveBeenCalled();
 
     const orderJson = JSON.stringify(res.order);

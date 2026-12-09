@@ -57,9 +57,9 @@ describe('pickupCode library', () => {
     expect(payload.order_id).toBe('order-uuid-1');
     expect(payload.restaurant_id).toBe('restaurant-uuid-1');
 
-    // Sealed encryption decrypts to a 6-digit string
+    // Sealed encryption decrypts to a 4-digit string
     const decrypted = decryptPickupOtp(payload.code_enc);
-    expect(decrypted).toMatch(/^\d{6}$/);
+    expect(decrypted).toMatch(/^\d{4}$/);
 
     // Hash is 64 hex characters and does not match plaintext code
     expect(payload.code_hash).toMatch(/^[0-9a-f]{64}$/i);

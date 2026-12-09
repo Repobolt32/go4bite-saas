@@ -189,6 +189,8 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
     razorpay_payment_id: 'pay_cap',
     restaurant_id: null,
     cancellation_refund_amount: 635,
+    cancelled_by: 'customer',
+    payment_method: 'online',
   };
 
   it('CASE A — gross refund rejected with nothing refunded: stays requires_refund, NO fee-cap close-out', async () => {

@@ -2809,6 +2809,8 @@ describe('ownerActions', () => {
         delivered_at: null,
         cancellation_refund_amount: 200,
         cancellation_stage: 3,
+        cancelled_by: 'customer',
+        payment_method: 'online',
         rider_id: '11111111-2222-3333-4444-555555555555',
         updated_at: new Date(Date.now() - 40 * 60 * 1000).toISOString(),
       };
@@ -2877,6 +2879,8 @@ describe('ownerActions', () => {
         delivered_at: null,
         cancellation_refund_amount: 200,
         cancellation_stage: 3,
+        cancelled_by: 'customer',
+        payment_method: 'online',
         rider_id: '11111111-2222-3333-4444-555555555555',
         updated_at: new Date(Date.now() - 40 * 60 * 1000).toISOString(),
       };

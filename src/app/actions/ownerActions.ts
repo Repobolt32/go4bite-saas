@@ -21,7 +21,8 @@ import { priceTrip } from '@/lib/batchPricing';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
-import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
+import { CANCEL_FREE_WINDOW_SECONDS, RETURN_FORCE_CLOSE_MINUTES, isReleasedForOwner, ORDER_NOT_RELEASED_ERROR } from '@/lib/cancellation';
+import { OWNER_ORDER_COLUMNS, type OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { envInt } from '@/lib/envNumber';
 import { executeRefund } from '@/lib/refundExecution';
 import { runRefundRecovery } from '@/lib/refundRecovery';
@@ -138,11 +139,16 @@ export async function acceptOrder(orderId: string) {
     return { success: false, error: 'Invalid order ID' };
   }
 
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+
   // Fetch order
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status, lat, lng, total_amount, distance_km, duration_seconds, restaurant_id')
+    .select('id, order_status, lat, lng, total_amount, distance_km, duration_seconds, restaurant_id, payment_method, paid_at, created_at')
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .single();
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
@@ -150,14 +156,20 @@ export async function acceptOrder(orderId: string) {
     return { success: false, error: 'Can only accept confirmed orders' };
   }
 
-  // Fetch prep time setting
-  const { data: settings } = await supabaseAdmin
-    .from('restaurant_settings')
-    .select('prep_time_minutes')
-    .eq('id', 1)
-    .single();
+  if (!isReleasedForOwner({
+    payment_method: order.payment_method,
+    paid_at: order.paid_at,
+    created_at: order.created_at,
+  })) {
+    return { success: false, error: ORDER_NOT_RELEASED_ERROR };
+  }
 
-  const prepTimeMinutes = settings?.prep_time_minutes || 20;
+  // Fetch prep time setting for this tenant.
+  const { data: settings } = await tenantDb(tenantId)
+    .select('restaurant_settings_v2', 'prep_time_minutes')
+    .maybeSingle();
+
+  const prepTimeMinutes = (settings as { prep_time_minutes?: number | null } | null)?.prep_time_minutes || 20;
   const now = new Date();
   const prepDeadline = new Date(now.getTime() + prepTimeMinutes * 60 * 1000);
 
@@ -191,6 +203,7 @@ export async function acceptOrder(orderId: string) {
       eta_minutes: durationSeconds ? calculateETA(durationSeconds, prepTimeMinutes) : null,
     })
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .eq('order_status', 'confirmed')
     .select()
     .single();
@@ -1550,19 +1563,36 @@ export async function updatePrepTime(minutes: number) {
   return { success: true };
 }
 
-export async function getOrdersForOwner(statusFilter?: string, query?: string) {
+export async function getOrdersForOwner(
+  statusFilter?: string,
+  query?: string,
+  updatedSince?: string,
+): Promise<{ success: boolean; data?: OwnerOrderRow[]; error?: string }> {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const tenantRes = await resolveOptionalBatchTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
   let queryBuilder = supabaseAdmin
     .from('orders')
-    .select('*')
+    .select(OWNER_ORDER_COLUMNS)
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .limit(50);
 
+  // Path tenant is authoritative. Apex/dev has no tenant header and keeps the
+  // legacy bridge behaviour until the slug cutover.
+  if (tenantRes.tenant) {
+    queryBuilder = queryBuilder.eq('restaurant_id', tenantRes.tenant.id);
+  }
+
   if (statusFilter) {
     queryBuilder = queryBuilder.eq('order_status', statusFilter);
+  }
+
+  if (updatedSince && Number.isFinite(Date.parse(updatedSince))) {
+    queryBuilder = queryBuilder.gte('updated_at', updatedSince);
   }
 
   // Owner-dashboard search (?q=): same filter the page applies to
@@ -1572,32 +1602,47 @@ export async function getOrdersForOwner(statusFilter?: string, query?: string) {
     queryBuilder = queryBuilder.or(buildOrderSearchOrClause(cleanQuery));
   }
 
-  // Demo: 30-second grace period filter for confirmed orders (can be changed to 15s/30s later)
-  if (statusFilter === 'confirmed') {
-    const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString();
-    queryBuilder = queryBuilder.lte('created_at', thirtySecondsAgo);
-  }
-
   const { data, error } = await queryBuilder;
   if (error) return { success: false, error: error.message };
-  return { success: true, data: data || [] };
+  const typedData = (data ?? []) as unknown as OwnerOrderRow[];
+  // Confirmed orders stay hidden until the shared release predicate says the
+  // customer's free-cancel window is over (issue #40).
+  const rows = typedData.filter(
+    (order) => order.order_status !== 'confirmed' || isReleasedForOwner(order),
+  );
+  return { success: true, data: rows };
 }
 
-export async function getConfirmedOrders() {
+export async function getConfirmedOrders(): Promise<{
+  success: boolean;
+  data?: OwnerOrderRow[];
+  error?: string;
+  freeWindowSeconds?: number;
+}> {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  // Demo: 30-second grace period filter for confirmed orders (can be changed to 15s/30s later)
-  const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString();
-  const { data } = await supabaseAdmin
+  const tenantRes = await resolveOptionalBatchTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  let queryBuilder = supabaseAdmin
     .from('orders')
-    .select('*')
+    .select(OWNER_ORDER_COLUMNS)
     .is('deleted_at', null)
     .eq('order_status', 'confirmed')
-    .lte('created_at', thirtySecondsAgo)
     .order('created_at', { ascending: true });
 
-  return { success: true, data: data || [] };
+  if (tenantRes.tenant) {
+    queryBuilder = queryBuilder.eq('restaurant_id', tenantRes.tenant.id);
+  }
+
+  const { data } = await queryBuilder;
+  const typedData = (data ?? []) as unknown as OwnerOrderRow[];
+  // Same release rule as the owner list — the bell/ring and the Accept
+  // button become available at the same moment (issue #40).
+  const nowMs = Date.now();
+  const rows = typedData.filter((order) => isReleasedForOwner(order, nowMs));
+  return { success: true, data: rows, freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS };
 }
 
 export async function getWeeklyRiderPayouts() {

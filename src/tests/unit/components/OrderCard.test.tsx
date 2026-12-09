@@ -196,6 +196,56 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
    expect(screen.getByTitle('Rider completes delivery')).toBeInTheDocument();
   });
 
+  it('rider order keeps Override primary and demotes the disabled Delivered control', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({ order_status: 'out_for_delivery', rider_id: 'rider-uuid-1234' })
+    );
+    render(
+      <OrderCard
+        order={order}
+        updating={false}
+        {...baseHandlers}
+        onMarkDelivered={vi.fn()}
+        onConfirmDeliveryOverride={vi.fn()}
+      />
+    );
+
+    const override = screen.getByRole('button', { name: 'Override', exact: true });
+    expect(override).toBeEnabled();
+    expect(override).toHaveAccessibleName('Override');
+    expect(override.className).toContain('flex-1');
+    expect(override.className).toContain('bg-amber-500');
+    expect(override.className).toContain('py-2.5');
+
+    const delivered = screen.getByRole('button', { name: 'Delivered', exact: true });
+    expect(delivered).toBeDisabled();
+    expect(delivered).toHaveAccessibleName('Delivered');
+    expect(delivered.className).not.toContain('bg-green-500');
+    expect(delivered.className).toContain('bg-white');
+    expect(delivered.className).toContain('text-slate-400');
+    expect(delivered.className).not.toContain('flex-1');
+  });
+
+  it('riderless order keeps Delivered as the enabled primary action', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({ order_status: 'out_for_delivery', rider_id: null })
+    );
+    render(
+      <OrderCard
+        order={order}
+        updating={false}
+        {...baseHandlers}
+        onMarkDelivered={vi.fn()}
+      />
+    );
+
+    const delivered = screen.getByRole('button', { name: 'Delivered', exact: true });
+    expect(delivered).toBeEnabled();
+    expect(delivered.className).toContain('bg-green-500');
+    expect(delivered.className).toContain('flex-1');
+    expect(screen.queryByRole('button', { name: 'Override', exact: true })).not.toBeInTheDocument();
+  });
+
   it('out_for_delivery Delivered is disabled when updating', () => {
     const order = toOrderRecord(
       createMockOrderRow({ order_status: 'out_for_delivery', rider_id: null })

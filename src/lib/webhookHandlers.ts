@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { logger } from "@/lib/logger";
 import { toPaise } from "@/lib/billMath";
-import { resolveRefundAmountPaise } from "@/lib/refundAmount";
+import { resolveStageRefundAmountPaise } from "@/lib/refundAmount";
 
 export interface RazorpayWebhookEvent {
   entity?: string;
@@ -213,6 +213,7 @@ async function handlePaymentCaptured(
     // Auto-cancel race: cron cancelled the order before the payment landed.
     // Revive it as confirmed so the customer keeps their food; if revival is
     // refused (e.g. owner already processed a refund), flag for manual refund.
+    const paidAt = new Date().toISOString();
     if (order.cancelled_by === "auto") {
       const { data: revived, error: reviveError } = await supabaseAdmin
         .from("orders")
@@ -220,6 +221,7 @@ async function handlePaymentCaptured(
           payment_status: "paid",
           order_status: "confirmed",
           razorpay_payment_id,
+          paid_at: paidAt,
           cancelled_by: null,
           cancel_reason: null,
         })
@@ -268,6 +270,7 @@ async function handlePaymentCaptured(
         payment_status: "paid",
         order_status: "confirmed",
         razorpay_payment_id,
+        paid_at: new Date().toISOString(),
       },
       { count: "exact" }
     )
@@ -422,7 +425,7 @@ async function handlePaymentFailed(
  * BUG-B: a refund.processed event proves ONE refund landed, not that the
  * customer's entitlement is paid. The provider payment is re-fetched for the
  * authoritative lifetime `amount_refunded`, which is compared against the
- * order's entitlement (resolveRefundAmountPaise) before anything is closed.
+ * order's entitlement (resolveStageRefundAmountPaise) before anything is closed.
  */
 async function handleRefundEvent(
   event: string,
@@ -432,7 +435,7 @@ async function handleRefundEvent(
 ): Promise<number | RazorpayEventOutcome> {
   const { data: order, error } = await supabaseAdmin
     .from("orders")
-    .select("id, payment_status, cancellation_refund_amount, restaurant_id")
+    .select("id, payment_status, cancellation_refund_amount, cancellation_stage, cancelled_by, payment_method, restaurant_id")
     .eq("razorpay_payment_id", razorpay_payment_id)
     .single();
 
@@ -462,12 +465,15 @@ async function handleRefundEvent(
     // amount_refunded (same pattern as handlePaymentCaptured).
     let amountRefundedPaise = 0;
     let paymentAmountPaise = 0;
+    let providerFeePaise = 0;
     try {
       const { getRazorpayClient } = await import("@/lib/razorpay");
       const rzpClient = await getRazorpayClient(order.restaurant_id ?? null);
       const providerPayment = await rzpClient.payments.fetch(razorpay_payment_id);
       amountRefundedPaise = Number(providerPayment.amount_refunded ?? 0);
       paymentAmountPaise = Number(providerPayment.amount);
+      const rawFee = Number((providerPayment as { fee?: number | null }).fee ?? 0);
+      providerFeePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
     } catch (err) {
       // Fail closed: returning 500 makes Razorpay retry and the event ledger
       // records the failure, instead of closing a partially-refunded order.
@@ -479,10 +485,14 @@ async function handleRefundEvent(
       return 500;
     }
 
-    const entitlementPaise = resolveRefundAmountPaise({
+    const entitlementPaise = resolveStageRefundAmountPaise({
       storedRefundRupees: order.cancellation_refund_amount,
       paymentAmountPaise: Math.max(0, Math.round(paymentAmountPaise)),
       alreadyRefundedPaise: 0,
+      cancellationStage: (order as { cancellation_stage?: number | null }).cancellation_stage ?? null,
+      cancelledBy: (order as { cancelled_by?: string | null }).cancelled_by ?? null,
+      paymentMethod: (order as { payment_method?: string | null }).payment_method ?? null,
+      providerFeePaise,
     });
 
     if (amountRefundedPaise > 0 && amountRefundedPaise >= entitlementPaise) {

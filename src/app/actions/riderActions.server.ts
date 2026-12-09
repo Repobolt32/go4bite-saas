@@ -27,8 +27,13 @@ import { estimateRoadRoute, estimateTripRoute, isDelayBatchable, prepRemainingMi
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
-import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
-import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
+import { DELIVERY_CODE_LENGTH, hashDeliveryCode, isStoredDeliveryCodeFormat } from '@/lib/deliveryCode';
+import {
+  PICKUP_CODE_LENGTH,
+  PICKUP_CODE_MAX_ATTEMPTS,
+  PICKUP_CODE_LOCKOUT_SECONDS,
+  isPickupCodeFormat,
+} from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
 import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
@@ -612,8 +617,7 @@ export async function verifyRiderPickupCode(
   }
 
   const normalized = code.trim();
-  const codePattern = new RegExp(`^\\d{${PICKUP_CODE_LENGTH}}$`);
-  if (!codePattern.test(normalized)) {
+  if (!isPickupCodeFormat(normalized)) {
     return { success: false, error: `Enter the ${PICKUP_CODE_LENGTH}-digit pickup code` };
   }
 
@@ -844,8 +848,8 @@ export async function markOrderAsDeliveredRider(
 
   if (order.delivery_code_required && !order.delivery_code_verified_at) {
     const trimmedCode = typeof deliveryCode === 'string' ? deliveryCode.trim() : '';
-    if (!isDeliveryCodeFormat(trimmedCode)) {
-      return { success: false, error: 'Enter the 6-digit delivery code from the customer.' };
+    if (!isStoredDeliveryCodeFormat(trimmedCode)) {
+      return { success: false, error: `Enter the ${DELIVERY_CODE_LENGTH}-digit delivery code from the customer.` };
     }
 
     let codeHash: string;

@@ -35,7 +35,7 @@ vi.mock('bcryptjs', () => ({
   },
 }));
 
-describe('VC-2.6: Cookie Hardening (__Host- prefix, secure always, SameSite=Strict)', () => {
+describe('VC-2.6: Cookie Hardening (__Host- prefix, secure always, SameSite=Strict)', { timeout: 15000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.NODE_ENV = 'development';

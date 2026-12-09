@@ -9,6 +9,7 @@ import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ow
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
+import { mergeOwnerOrders, resolveOrdersCursor } from '@/lib/ownerOrderColumns';
 import { ChefHat, Truck, Bell, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
@@ -51,9 +52,17 @@ export default function OwnerDashboardClient({
   const searchParams = useSearchParams();
   const searchQuery = searchParams?.get('q') || '';
   const queryRef = useRef(searchQuery);
+  const ordersRef = useRef<OrderRecord[]>(initialOrders);
+  const cursorRef = useRef<string | undefined>(resolveOrdersCursor(initialOrders));
   useEffect(() => {
     queryRef.current = searchQuery;
-  }, [searchQuery]);
+    cursorRef.current = resolveOrdersCursor(initialOrders);
+  }, [searchQuery, initialOrders]);
+
+  useEffect(() => {
+    ordersRef.current = orders;
+    cursorRef.current = resolveOrdersCursor(orders);
+  }, [orders]);
 
   const refreshRecommendations = useCallback(async () => {
     try {
@@ -100,28 +109,37 @@ export default function OwnerDashboardClient({
 
   const refreshOrders = useCallback(async () => {
     try {
-      const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
+      const since = cursorRef.current;
+      const res = since
+        ? await getOrdersForOwner(undefined, queryRef.current || undefined, since)
+        : await getOrdersForOwner(undefined, queryRef.current || undefined);
       if (!res.success || !res.data) return;
       const freshOrders = res.data.map(toOrderRecord);
 
-      if (pendingOrderIdsRef.current.size === 0) {
-        setOrders((prev) => (listsEqualById(prev, freshOrders) ? prev : freshOrders));
+      let merged: OrderRecord[];
+      if (since) {
+        merged = mergeOwnerOrders(ordersRef.current, freshOrders, pendingOrderIdsRef.current);
+      } else if (pendingOrderIdsRef.current.size === 0) {
+        merged = freshOrders;
       } else {
-        setOrders((prev) => {
-          const pending = pendingOrderIdsRef.current;
-          const freshFiltered = freshOrders.filter((o) => !pending.has(o.id));
-          const keep = prev.filter((o) => pending.has(o.id));
-          const keepIds = new Set(keep.map((o) => o.id));
-          const merged = [...freshFiltered.filter((o) => !keepIds.has(o.id)), ...keep];
-          return listsEqualById(prev, merged) ? prev : merged;
-        });
+        const pending = pendingOrderIdsRef.current;
+        const freshFiltered = freshOrders.filter((o) => !pending.has(o.id));
+        const keep = ordersRef.current.filter((o) => pending.has(o.id));
+        const keepIds = new Set(keep.map((o) => o.id));
+        merged = [...freshFiltered.filter((o) => !keepIds.has(o.id)), ...keep];
       }
+
+      ordersRef.current = merged;
+      const mergedCursor = resolveOrdersCursor(merged);
+      if (mergedCursor) cursorRef.current = mergedCursor;
+
+      setOrders((prev) => (merged === prev || listsEqualById(prev, merged) ? prev : merged));
 
       // A dispatch error is stale once its order leaves ready.
       setDispatchErrors((prev) => {
         if (prev.size === 0) return prev;
         const readyIds = new Set(
-          freshOrders.filter((o) => o.order_status === 'ready').map((o) => o.id),
+          merged.filter((o) => o.order_status === 'ready').map((o) => o.id),
         );
         let changed = false;
         const next = new Map(prev);
@@ -334,10 +352,8 @@ export default function OwnerDashboardClient({
         }
         const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
         if (res.success && res.data) {
-          setOrders((prev) => {
-            const next = res.data.map(toOrderRecord);
-            return listsEqualById(prev, next) ? prev : next;
-          });
+          const next = res.data.map(toOrderRecord);
+          setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
         }
         await refreshRecommendations();
       } else {
@@ -362,10 +378,8 @@ export default function OwnerDashboardClient({
         }
         const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
         if (res.success && res.data) {
-          setOrders((prev) => {
-            const next = res.data.map(toOrderRecord);
-            return listsEqualById(prev, next) ? prev : next;
-          });
+          const next = res.data.map(toOrderRecord);
+          setOrders((prev) => (listsEqualById(prev, next) ? prev : next));
         }
         await refreshRecommendations();
         await refreshLostBatchAlerts();

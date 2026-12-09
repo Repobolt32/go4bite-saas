@@ -115,6 +115,7 @@ async function main() {
   'supabase/migrations/20261127000002_auth_hardening.sql',
   'supabase/migrations/20261127000003_whatsapp_outbox.sql',
   'supabase/migrations/20261128000001_tenant_batch_and_item_guards.sql',
+  'supabase/migrations/20261209000001_orders_paid_at.sql',
 ];
 
   // Drop old settle_rider_week if return type differed

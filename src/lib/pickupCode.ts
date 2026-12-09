@@ -3,9 +3,23 @@ import { generateOtpCode, hashPickupOtp, encryptPickupOtp } from '@/lib/pickupOt
 import { logger } from '@/lib/logger';
 import { envInt } from '@/lib/envNumber';
 
-export const PICKUP_CODE_LENGTH = 6;
+export const PICKUP_CODE_LENGTH = 4;
+/**
+ * Orders minted before the 4-digit rollout keep their 6-digit code until they
+ * settle, so a deploy never locks a customer or rider out of an in-flight order.
+ */
+export const LEGACY_PICKUP_CODE_LENGTH = 6;
 export const PICKUP_CODE_MAX_ATTEMPTS = envInt('PICKUP_CODE_MAX_ATTEMPTS', 5);
 export const PICKUP_CODE_LOCKOUT_SECONDS = envInt('PICKUP_CODE_LOCKOUT_SECONDS', 120);
+
+const PICKUP_CODE_RE = new RegExp(
+  `^(?:\\d{${PICKUP_CODE_LENGTH}}|\\d{${LEGACY_PICKUP_CODE_LENGTH}})$`,
+);
+
+/** Current 4-digit codes plus 6-digit legacy codes for orders in flight at deploy. */
+export function isPickupCodeFormat(value: unknown): value is string {
+  return typeof value === 'string' && PICKUP_CODE_RE.test(value);
+}
 
 export async function mintPickupCode(
   orderId: string,

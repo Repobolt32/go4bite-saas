@@ -11,6 +11,7 @@ const LiveRiderMap = dynamic(() => import('@/components/LiveRiderMap'), { ssr: f
 import { restaurant } from '../../config/restaurant';
 import type { CancelRefundPreview } from '@/lib/cancellation';
 import { formatINR } from '@/lib/money';
+import { TRACKER_MUTED_TEXT, TRACKER_MUTED_TEXT_ON_TINT, TRACKER_STEP_STYLES } from '@/lib/trackerTextStyles';
 
 
 const steps = [
@@ -55,6 +56,9 @@ const CANCELLABLE_STATUSES = [
 ];
 const FREE_CANCEL_STATUSES = ['created', 'confirmed'];
 
+// ADR-0001 D3: fix age above which the tracker shows its recalibrating state.
+const RECALIBRATING_FIX_AGE_MS = 90_000;
+
 export default function OrderTracker({
   orderId,
   initialStatus,
@@ -76,6 +80,8 @@ export default function OrderTracker({
   freeWindowSeconds = 30,
   initialDeliveryCode = null,
   createdAt = null,
+  paidAt = null,
+  paymentMethod = null,
   serverNow = null,
   riderLocationProp = undefined,
   locationTsProp = undefined,
@@ -113,6 +119,10 @@ export default function OrderTracker({
   freeWindowSeconds?: number;
   initialDeliveryCode?: string | null;
   createdAt?: string | null;
+  /** Payment capture time — anchors the free-cancel window for online orders. */
+  paidAt?: string | null;
+  /** COD anchors on creation, never on a later payment stamp. */
+  paymentMethod?: string | null;
   serverNow?: string | null;
   riderLocationProp?: { lat: number; lng: number } | null;
   locationTsProp?: string | null;
@@ -232,7 +242,8 @@ export default function OrderTracker({
       return;
     }
 
-    const createdTime = createdAt ? new Date(createdAt).getTime() : getServerTime();
+    const anchorIso = paymentMethod === 'cod' ? createdAt : (paidAt ?? createdAt);
+    const createdTime = anchorIso ? new Date(anchorIso).getTime() : getServerTime();
     const calculateTimeLeft = () => {
       const elapsed = getServerTime() - createdTime;
       const remaining = Math.max(0, Math.ceil((freeWindowMs - elapsed) / 1000));
@@ -253,7 +264,7 @@ export default function OrderTracker({
     }, 250);
 
     return () => clearInterval(timer);
-  }, [createdAt, status, getServerTime, freeWindowMs]);
+  }, [createdAt, paidAt, paymentMethod, status, getServerTime, freeWindowMs]);
 
   const getStepStatus = (stepId: string, index: number) => {
     const currentIdx = steps.findIndex((s) => s.id === status);
@@ -362,6 +373,18 @@ export default function OrderTracker({
   const showUnavailableChip =
     status === 'out_for_delivery' && !isRapidoDelivery && locationTimedOut;
 
+  // ADR-0001 D2/D3: the customer-facing state while the velocity guard holds
+  // the last trusted fix. Trigger uses only the existing poll payload.
+  const fixAgeMs =
+    fixTs !== null && Number.isFinite(fixTs) ? getServerTime() - fixTs : null;
+  const showRecalibrating =
+    now !== null &&
+    status === 'out_for_delivery' &&
+    !rapidoBookedAt &&
+    riderLocation !== null &&
+    fixAgeMs !== null &&
+    fixAgeMs > RECALIBRATING_FIX_AGE_MS;
+
   const mapLayerContent = (
     <div className="absolute inset-0 pointer-events-none">
       {canRenderMap && onCancel && CANCELLABLE_STATUSES.includes(status) && !showCancelConfirm && (
@@ -422,8 +445,23 @@ export default function OrderTracker({
           Location updated {Math.max(1, Math.floor((getServerTime() - fixTs) / 60000))} min ago
         </span>
       )}
+      {showRecalibrating && (
+        <div
+          data-testid="tracker-recalibrating"
+          role="status"
+          aria-live="polite"
+          className="absolute left-1/2 top-1/2 z-30 w-80 max-w-[90%] -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-amber-200 bg-white/95 px-6 py-5 text-center shadow-xl"
+        >
+          <p className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-600">
+            Recalibrating position
+          </p>
+          <p className="mt-2 text-xs font-medium leading-relaxed text-slate-600">
+            {"We're re-establishing the rider's live location — the map will catch up shortly."}
+          </p>
+        </div>
+      )}
       {showWaitingChip && (
-        <span className="absolute left-1/2 top-24 z-20 -translate-x-1/2 whitespace-nowrap px-4 py-2 rounded-full bg-white/95 text-slate-400 text-[9px] font-black uppercase tracking-widest shadow-lg">
+        <span className={`absolute left-1/2 top-24 z-20 -translate-x-1/2 whitespace-nowrap px-4 py-2 rounded-full bg-white/95 ${TRACKER_MUTED_TEXT_ON_TINT} text-[9px] font-black uppercase tracking-widest shadow-lg`}>
           Waiting for rider location...
         </span>
       )}
@@ -449,22 +487,22 @@ export default function OrderTracker({
             <div>
               <h3 className="text-2xl font-black font-mono tracking-tighter">ORDER CANCELLED</h3>
               {cancelledBy === 'auto' && (
-                <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mt-2">
+                <p className={`${TRACKER_MUTED_TEXT} font-bold uppercase tracking-widest text-xs mt-2`}>
                   Auto-cancelled: Restaurant did not accept in time
                 </p>
               )}
               {cancelledBy === 'owner' && (
-                <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mt-2">
+                <p className={`${TRACKER_MUTED_TEXT} font-bold uppercase tracking-widest text-xs mt-2`}>
                   Rejected: The restaurant declined this order
                 </p>
               )}
               {cancelledBy === 'customer' && (
-                <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mt-2">
+                <p className={`${TRACKER_MUTED_TEXT} font-bold uppercase tracking-widest text-xs mt-2`}>
                   Cancelled by you
                 </p>
               )}
               {!cancelledBy && (
-                <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mt-2">
+                <p className={`${TRACKER_MUTED_TEXT} font-bold uppercase tracking-widest text-xs mt-2`}>
                   Cancelled by support
                 </p>
               )}
@@ -499,7 +537,7 @@ export default function OrderTracker({
 
           {/* Help Form */}
           <div className="bg-slate-50 border border-slate-100 p-6 rounded-3xl mt-4 flex flex-col gap-4 text-slate-800">
-            <h4 className="text-xs font-black uppercase tracking-widest text-slate-400 flex items-center gap-2">
+            <h4 className={`text-xs font-black uppercase tracking-widest ${TRACKER_MUTED_TEXT_ON_TINT} flex items-center gap-2`}>
               💬 Need Help? Tell us what happened:
             </h4>
             
@@ -509,7 +547,7 @@ export default function OrderTracker({
                 <p className="text-xs font-medium leading-relaxed font-mono">
                   &ldquo;{customerHelpMessage}&rdquo;
                 </p>
-                <span className="text-[8px] font-bold text-slate-400 uppercase tracking-wider mt-1">
+                <span className={`text-[8px] font-bold ${TRACKER_MUTED_TEXT_ON_TINT} uppercase tracking-wider mt-1`}>
                   We will contact you shortly on your registered phone number.
                 </span>
               </div>
@@ -517,7 +555,7 @@ export default function OrderTracker({
               <div className="flex flex-col gap-3">
                 <textarea
                   placeholder="Type your issue here (e.g. wrong address, need cancellation update, incorrect items)..."
-                  className="w-full min-h-[100px] p-4 bg-white border border-slate-200 rounded-2xl text-xs font-mono placeholder-slate-400 focus:outline-none focus:border-slate-400 focus:ring-1 focus:ring-slate-400 transition-all resize-none text-slate-800"
+                  className="w-full min-h-[100px] p-4 bg-white border border-slate-200 rounded-2xl text-xs font-mono placeholder-slate-500 focus:outline-none focus:border-slate-400 focus:ring-1 focus:ring-slate-400 transition-all resize-none text-slate-800"
                   value={helpInput}
                   onChange={(e) => setHelpInput(e.target.value)}
                   disabled={isSendingHelp || helpSuccess}
@@ -565,7 +603,7 @@ export default function OrderTracker({
           <div className="border-t border-slate-100 pt-6 flex flex-col items-center gap-3">
             {restaurant.phone ? (
               <>
-                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-[0.2em] text-center">
+                <p className={`text-[9px] font-bold ${TRACKER_MUTED_TEXT} uppercase tracking-[0.2em] text-center`}>
                   📞 Need immediate support? Call Restaurant
                 </p>
                 <a
@@ -577,7 +615,7 @@ export default function OrderTracker({
                 </a>
               </>
             ) : null}
-            <p className="text-[8px] font-medium text-slate-400 text-center max-w-sm leading-relaxed mt-2 uppercase tracking-wide">
+            <p className={`text-[8px] font-medium ${TRACKER_MUTED_TEXT} text-center max-w-sm leading-relaxed mt-2 uppercase tracking-wide`}>
               ℹ️ If you paid online, your manual refund will be processed by the restaurant within 24 hours.
             </p>
           </div>
@@ -597,7 +635,7 @@ export default function OrderTracker({
                   <Clock size={24} />
                 </div>
                 <div>
-                  <h4 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-1">Estimated Arrival</h4>
+                  <h4 className={`text-xs font-black ${TRACKER_MUTED_TEXT} uppercase tracking-widest mb-1`}>Estimated Arrival</h4>
                   <div className="flex items-baseline gap-2">
                     <span className="text-2xl font-black text-slate-800 tracking-tighter">
                       {etaMinutesProp > 0 ? etaMinutesProp : 'Soon'}
@@ -621,9 +659,9 @@ export default function OrderTracker({
                 <Bike size={28} />
               </div>
               <div>
-                <h4 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-1">Delivery Partner</h4>
+                <h4 className={`text-xs font-black ${TRACKER_MUTED_TEXT} uppercase tracking-widest mb-1`}>Delivery Partner</h4>
                 <p className="text-sm font-black text-slate-800">Arriving via Rapido</p>
-                <p className="text-xs font-bold text-slate-400 mt-1">Check WhatsApp for your live tracking link</p>
+                <p className={`text-xs font-bold ${TRACKER_MUTED_TEXT} mt-1`}>Check WhatsApp for your live tracking link</p>
               </div>
             </motion.div>
           )}
@@ -646,7 +684,7 @@ export default function OrderTracker({
                 {initialDeliveryCode}
               </p>
               <p className="text-xs font-medium text-slate-500">
-                Give this 6-digit delivery code to your rider only when they hand over your order.
+                Give this 4-digit delivery code to your rider only when they hand over your order.
               </p>
             </motion.div>
           )}
@@ -676,6 +714,7 @@ export default function OrderTracker({
                 const stepStatus = getStepStatus(step.id, index);
                 const isCompleted = stepStatus === 'completed';
                 const isActive = stepStatus === 'current';
+                const stepStyle = TRACKER_STEP_STYLES[stepStatus];
 
                 return (
                   <div
@@ -691,7 +730,7 @@ export default function OrderTracker({
                         borderColor: isActive ? 'rgba(225, 29, 72, 0.2)' : 'transparent',
                       }}
                       transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-                      className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-lg border-2 ${isCompleted || isActive ? 'text-white' : 'text-slate-300'}`}
+                      className={`w-12 h-12 rounded-2xl flex items-center justify-center shadow-lg border-2 ${stepStyle.icon}`}
                     >
                       {step.icon}
 
@@ -707,18 +746,14 @@ export default function OrderTracker({
                     <div className="flex-1 pb-2">
                       <div className="flex items-center gap-4 mb-2">
                         <h3
-                          className={`font-black uppercase tracking-[0.15em] text-sm font-mono transition-colors duration-500 ${
-                            isActive ? 'text-primary' : isCompleted ? 'text-slate-800' : 'text-slate-300'
-                          }`}
+                          className={`uppercase tracking-[0.15em] text-sm font-mono transition-colors duration-500 ${stepStyle.label}`}
                         >
                           {step.label}
                         </h3>
                         {isActive && <div className="status-glow bg-primary top-1" />}
                       </div>
                       <p
-                        className={`text-xs font-bold leading-relaxed transition-colors duration-500 ${
-                          isActive ? 'text-slate-600' : isCompleted ? 'text-slate-400' : 'text-slate-200'
-                        }`}
+                        className={`text-xs leading-relaxed transition-colors duration-500 ${stepStyle.description}`}
                       >
                         {step.id === 'delivered' && status === 'out_for_delivery'
                           ? 'Rider is arriving shortly...'
@@ -744,7 +779,7 @@ export default function OrderTracker({
                 </div>
                 <div>
                   <h4 className="text-sm font-black uppercase tracking-widest text-slate-800">Rider On the Way</h4>
-                  <p className="text-[9px] font-bold text-slate-400 uppercase tracking-tight">Your food is coming!</p>
+                  <p className={`text-[9px] font-bold ${TRACKER_MUTED_TEXT_ON_TINT} uppercase tracking-tight`}>Your food is coming!</p>
                 </div>
               </div>
 
@@ -793,7 +828,7 @@ export default function OrderTracker({
                     )}
                     <textarea
                       placeholder="E.g. ordered wrong items, changed my mind..."
-                      className="w-full p-3 bg-white border border-red-100 rounded-xl text-xs font-mono placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-red-400 focus:border-red-400 transition-all resize-none text-slate-800"
+                      className="w-full p-3 bg-white border border-red-100 rounded-xl text-xs font-mono placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-red-400 focus:border-red-400 transition-all resize-none text-slate-800"
                       value={cancelInputReason}
                       onChange={(e) => setCancelInputReason(e.target.value)}
                       disabled={isCancelling}
@@ -861,7 +896,7 @@ export default function OrderTracker({
                           ? `Need to cancel? (${timeLeft}s remaining)`
                           : 'Need to cancel?'}
                       </h4>
-                      <p className="text-[8px] font-bold text-slate-400 uppercase tracking-wider leading-relaxed">
+                      <p className={`text-[8px] font-bold ${TRACKER_MUTED_TEXT_ON_TINT} uppercase tracking-wider leading-relaxed`}>
                         {FREE_CANCEL_STATUSES.includes(status) && timeLeft > 0
                           ? 'You can self-cancel within this window for a full refund.'
                           : status === 'out_for_delivery'
@@ -910,7 +945,7 @@ export default function OrderTracker({
                     <h4 className="text-xs font-black uppercase tracking-widest text-slate-800">
                       Need to cancel or change details?
                     </h4>
-                    <p className="text-[8px] font-bold text-slate-400 uppercase tracking-wider leading-relaxed">
+                    <p className={`text-[8px] font-bold ${TRACKER_MUTED_TEXT_ON_TINT} uppercase tracking-wider leading-relaxed`}>
                       Please call the restaurant directly to request changes.
                     </p>
                   </div>
@@ -948,7 +983,7 @@ export default function OrderTracker({
             {realtimeConnected ? 'Live Sync: Active' : 'Reconnecting...'}
           </span>
         </div>
-        <p className="text-[8px] font-bold text-slate-300 uppercase tracking-[0.2em] text-center">
+        <p className={`text-[8px] font-bold ${TRACKER_MUTED_TEXT} uppercase tracking-[0.2em] text-center`}>
           {`${restaurant.name} Delivery Network`}
         </p>
       </div>

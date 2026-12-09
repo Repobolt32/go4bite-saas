@@ -52,18 +52,32 @@ export function resolveRefundAmountPaise(input: RefundAmountInput): number {
 }
 
 export interface StageRefundAmountInput extends RefundAmountInput {
+  /** Provider's real fee (MDR plus tax) in paise, as reported by Razorpay. */
   providerFeePaise?: number;
   cancellationStage?: number | null;
+  /** Who caused the cancellation. Only `customer` bears the gateway fee. */
+  cancelledBy?: string | null;
+  /** COD orders have no captured payment, so they never carry a gateway fee. */
+  paymentMethod?: string | null;
 }
+
+const CUSTOMER_CANCEL_STAGES = new Set([0, 1, 2, 3]);
 
 /**
  * Stage-aware refund amount: identical to resolveRefundAmountPaise except
- * that a stage-3 (dispatched) refund nets the payment gateway fee the
- * restaurant absorbs (verified retained by Razorpay on full refunds).
+ * that a customer-caused cancellation nets the payment gateway fee the
+ * customer bears. Owner/admin/auto/UTF cancels refund in full; the owner
+ * absorbs the fee. Stage 0 is included — the free-cancel window is free of
+ * a cancellation fee, not free of the gateway fee.
  */
 export function resolveStageRefundAmountPaise(input: StageRefundAmountInput): number {
   const baseAmount = resolveRefundAmountPaise(input);
-  if (input.cancellationStage !== 3 || baseAmount <= 0) return baseAmount;
+  if (baseAmount <= 0) return baseAmount;
+  if (input.cancelledBy !== 'customer') return baseAmount;
+  if (input.paymentMethod === 'cod') return baseAmount;
+  if (input.cancellationStage === null || input.cancellationStage === undefined) return baseAmount;
+  const stage = Number(input.cancellationStage);
+  if (!Number.isInteger(stage) || !CUSTOMER_CANCEL_STAGES.has(stage)) return baseAmount;
   const rawFee = Number(input.providerFeePaise ?? 0);
   const feePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
   return Math.max(0, baseAmount - feePaise);

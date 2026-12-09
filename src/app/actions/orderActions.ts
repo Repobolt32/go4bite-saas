@@ -985,6 +985,7 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback):
     // Auto-cancel race: cron cancelled the order while the customer was still
     // paying. Revive it so the paid order reaches the owner; if revival is
     // refused (owner already refunded/processed), flag for manual refund.
+    const paidAt = new Date().toISOString();
     if (order.order_status === 'cancelled' && order.cancelled_by === 'auto') {
       logger.warn(`[verifyPaymentSignature] Order ${order.id} was auto-cancelled before payment landed — reviving.`);
 
@@ -994,6 +995,7 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback):
           payment_status: 'paid',
           order_status: 'confirmed',
           razorpay_payment_id,
+          paid_at: paidAt,
           cancelled_by: null,
           cancel_reason: null,
         })
@@ -1069,6 +1071,7 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback):
         payment_status: 'paid',
         order_status: 'confirmed',
         razorpay_payment_id,
+        paid_at: paidAt,
       })
       .eq('id', order.id)
       .in('payment_status', ['pending', 'failed'])
@@ -1173,7 +1176,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     const { data: order, error: fetchError } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
+      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, paid_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
 
@@ -1228,6 +1231,8 @@ export async function cancelOrder(orderId: string, reason?: string) {
       orderStatus: order.order_status,
       riderId: order.rider_id ?? null,
       createdAt: order.created_at ?? null,
+      paidAt: order.paid_at ?? null,
+      paymentMethod: order.payment_method ?? null,
     });
 
     const cancellationFee = stage >= 1 ? await loadCancellationFee(order.restaurant_id) : 0;
@@ -1260,6 +1265,8 @@ export async function cancelOrder(orderId: string, reason?: string) {
       orderStatus: order.order_status,
       riderId: order.rider_id ?? null,
       createdAt: order.created_at ?? null,
+      paidAt: order.paid_at ?? null,
+      paymentMethod: order.payment_method ?? null,
       items: (order.items as Array<{ price?: number; quantity?: number }> | null) ?? [],
       discountAmount: Number(order.discount_amount ?? 0),
       deliveryFee: Number(order.delivery_fee ?? 0),

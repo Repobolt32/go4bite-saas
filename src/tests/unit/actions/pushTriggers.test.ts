@@ -8,6 +8,18 @@ vi.mock('@/lib/riderPush', () => ({ notifyRidersOfOrder: (...a: unknown[]) => no
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(async () => ({ success: true })),
 }));
+vi.mock('@/lib/tenant', () => ({
+  requireTenant: vi.fn(async () => ({
+    id: 'tenant-1',
+    slug: 'tenant-a',
+    name: 'Tenant A',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  })),
+  getTenantSlugFromHeaders: vi.fn(async () => 'tenant-a'),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: vi.fn() } }));
 vi.mock('@/lib/validation', () => ({
   isValidUUID: (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s),
@@ -56,7 +68,7 @@ beforeEach(() => {
 describe('acceptOrder triggers rider push', () => {
   it('notifies after a successful transition to preparing', async () => {
     const settingsQ = makeQuery({ data: { prep_time_minutes: 20 } });
-    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600 } });
+    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600, payment_method: 'online', paid_at: new Date(Date.now() - 60_000).toISOString(), created_at: new Date(Date.now() - 60_000).toISOString() } });
     const updateQ = makeQuery({ data: { id: ORDER_ID, order_status: 'preparing' } });
     let call = 0;
     fromMock.mockImplementation(() => (call++ === 0 ? orderQ : call === 1 ? settingsQ : updateQ) as never);
@@ -69,7 +81,7 @@ describe('acceptOrder triggers rider push', () => {
 
   it('does not notify when the accept write fails', async () => {
     const settingsQ = makeQuery({ data: { prep_time_minutes: 20 } });
-    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600 } });
+    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600, payment_method: 'online', paid_at: new Date(Date.now() - 60_000).toISOString(), created_at: new Date(Date.now() - 60_000).toISOString() } });
     const updateQ = makeQuery({ data: null });
     let call = 0;
     fromMock.mockImplementation(() => (call++ === 0 ? orderQ : call === 1 ? settingsQ : updateQ) as never);

@@ -37,7 +37,7 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
   }
 
   const orderSelectCols =
-    'id, payment_status, razorpay_payment_id, restaurant_id, cancellation_refund_amount, cancellation_stage, refunded_amount' as string;
+    'id, payment_status, razorpay_payment_id, restaurant_id, cancellation_refund_amount, cancellation_stage, cancelled_by, payment_method, refunded_amount' as string;
   const { data: orderRaw, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select(orderSelectCols)
@@ -95,6 +95,8 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
     alreadyRefundedPaise,
     providerFeePaise,
     cancellationStage: order.cancellation_stage,
+    cancelledBy: order.cancelled_by,
+    paymentMethod: order.payment_method,
   });
 
   if (refundAmount <= 0) {
