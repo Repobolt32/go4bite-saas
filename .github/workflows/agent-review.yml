@@ -27,7 +27,7 @@ jobs:
        github.event.pull_request.user.login == 'github-actions[bot]' ||
        contains(github.event.pull_request.labels.*.name, 'agent:review'))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
       ANTHROPIC_CUSTOM_HEADERS: "x-opencode-plugin: opencode-console/0.1.16"
@@ -48,7 +48,7 @@ jobs:
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash
             --effort high
-            --max-turns 60
+            --max-turns 120
             --allowedTools "Read,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh pr comment:*)"
           prompt: |
             You are a read-only reviewer with cold context. You did not write this code and you have no memory of the implementation session.
@@ -70,5 +70,7 @@ jobs:
                - Then findings, most severe first, each tagged `[blocking]` or `[nit]` with `file:line` and a concrete failure scenario.
                - List real nits even when approving; do not invent findings to look thorough.
                - If the diff or linked issue cannot be read, say so and use `VERDICT: REQUEST CHANGES`.
+
+            Post the verdict as soon as you have enough evidence; do not keep re-reading files or exploring after the findings are clear.
 
             Do not edit files, do not push, do not merge, and do not submit a formal approve/request-changes review. The comment is your only output.
