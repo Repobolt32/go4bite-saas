@@ -21,7 +21,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'master')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -55,7 +55,7 @@ jobs:
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash
             --effort high
-            --max-turns 80
+            --max-turns 120
             --allowedTools "Read,Glob,Grep,Bash(git checkout:*),Bash(git switch:*),Bash(git branch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh run list:*),Bash(gh run view:*),Bash(gh api *)"
           prompt: |
             Conduct a retrospective on the software factory itself.
@@ -75,3 +75,5 @@ jobs:
             The PR body must cite the evidence (PR or run link) for each change and explain why it would have prevented the observed problem.
 
             If no candidate is worth changing, do not open an empty PR: comment on the merged PR that triggered this run with the reason, or stop on a manual run. Never merge anything.
+
+            After opening the pull request, stop immediately: do not run further checks, do not poll CI, and do not merge. Output the PR URL and finish.
