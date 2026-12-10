@@ -428,14 +428,16 @@ async function computeOrderPricing(
     .map(o => ({ id: o.id, type: o.type as 'discount_percent' | 'free_delivery', config: o.config as { percent?: number; max_amount?: number; threshold?: number } }));
 
   // Check restaurant settings before creating order (operating hours, min order amount).
-  // restaurant_settings_v2 is the per-tenant source; the legacy singleton is a
-  // deployment-default fallback only when the tenant has no v2 row yet.
+  // restaurant_settings_v2 is the per-tenant source for values it owns; fields
+  // it has never been written for (open/close are still saved on the legacy
+  // singleton by updateOperatingHours) fall back to the deployment defaults.
   const legacySettings = settingsRes.data;
   const settings = settingsV2
     ? {
-        open_time: settingsV2.open_time,
-        close_time: settingsV2.close_time,
-        min_order_amount: settingsV2.min_order_amount,
+        open_time: settingsV2.open_time ?? legacySettings?.open_time ?? null,
+        close_time: settingsV2.close_time ?? legacySettings?.close_time ?? null,
+        min_order_amount:
+          settingsV2.min_order_amount ?? legacySettings?.min_order_amount ?? 0,
       }
     : legacySettings;
 
@@ -450,22 +452,18 @@ async function computeOrderPricing(
     }
   }
 
-  // Check serviceability settings (delivery toggle + radius). The tenant's v2
-  // row wins; app_settings remains the deployment-wide fallback.
+  // Check serviceability settings (delivery toggle + radius). Spec D1 keeps the
+  // delivery on/off switch and the editable radius deployment-level
+  // (app_settings) until the per-tenant delivery settings land.
   const { data: appSettings } = appSettingsRes;
   const feeConfig = appSettings ? deliveryFeeConfigFromRow(appSettings) : undefined;
 
-  const deliveryEnabled = settingsV2
-    ? settingsV2.delivery_enabled !== false
-    : !(appSettings && appSettings.delivery_enabled === false);
-  if (!deliveryEnabled) {
-    logger.warn('[createOrder] FAILURE: Delivery is disabled');
+  if (appSettings && appSettings.delivery_enabled === false) {
+    logger.warn('[createOrder] FAILURE: Delivery is disabled in app_settings');
     return { ok: false, error: 'Delivery is currently disabled. Please check back later.' };
   }
 
-  const maxDeliveryRadius = settingsV2
-    ? Number(settingsV2.max_delivery_radius ?? 0)
-    : Number(appSettings?.max_delivery_radius ?? 0);
+  const maxDeliveryRadius = Number(appSettings?.max_delivery_radius ?? 0);
 
   // Compute route and delivery fee server-side
   if (!isValidLatLng(input.lat, input.lng)) {
