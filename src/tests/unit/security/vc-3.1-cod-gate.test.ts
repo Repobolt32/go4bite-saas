@@ -25,6 +25,22 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/tenant')>('@/lib/tenant');
+  return {
+    ...actual,
+    getTenantSlugFromHeaders: vi.fn().mockResolvedValue('test-slug'),
+    requireTenant: vi.fn().mockResolvedValue({
+      id: '11111111-1111-4111-8111-111111111111',
+      slug: 'test-slug',
+      name: 'Test Restaurant',
+      status: 'active',
+      timezone: 'Asia/Kolkata',
+      currency: 'INR',
+    }),
+  };
+});
+
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: vi.fn().mockResolvedValue({ success: true, session: { phone: '9876543210', orderIds: [] } }),
   signCustomerSession: vi.fn().mockResolvedValue('token'),

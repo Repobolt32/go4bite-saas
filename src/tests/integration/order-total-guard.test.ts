@@ -14,9 +14,20 @@ const TAG = `ZZ-VERIFY-H004-${Date.now()}`;
 const createdIds: string[] = [];
 let admin: SupabaseClient;
 
+async function loadTenantId(client: SupabaseClient): Promise<string> {
+  const { data: tenant, error } = await client
+    .from('restaurants')
+    .select('id')
+    .limit(1)
+    .single();
+  if (error || !tenant) throw new Error(`seed tenant: ${error?.message}`);
+  return tenant.id as string;
+}
+
 describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
   it('corrects a tampered client total to the recomputed value', async () => {
     admin = createClient(supabaseUrl, serviceKey);
+    const tenantId = await loadTenantId(admin);
     const p_order = {
       customer_name: TAG,
       customer_phone: '9000000001',
@@ -35,6 +46,7 @@ describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
     const { data: orderId, error } = await admin.rpc('create_order_with_items', {
       p_order,
       p_items,
+      p_restaurant_id: tenantId,
     });
     expect(error).toBeNull();
     expect(orderId).toBeTruthy();
@@ -51,6 +63,7 @@ describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
 
   it('DBI-004: rejects a display-items snapshot that disagrees with the line payload', async () => {
     admin = createClient(supabaseUrl, serviceKey);
+    const tenantId = await loadTenantId(admin);
     const p_order = {
       customer_name: TAG,
       customer_phone: '9000000002',
@@ -70,6 +83,7 @@ describe.skipIf(!isDBConfigured)('HUNT-004 order total guard (live)', () => {
     const { data: orderId, error } = await admin.rpc('create_order_with_items', {
       p_order,
       p_items,
+      p_restaurant_id: tenantId,
     });
     if (orderId) createdIds.push(orderId as string);
 

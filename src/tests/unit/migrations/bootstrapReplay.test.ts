@@ -110,7 +110,8 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
         await client.query<{ id: string }>(
           `SELECT public.create_order_with_items(
              $1::jsonb,
-             $2::jsonb
+             $2::jsonb,
+             $3::uuid
            ) AS id`,
           [
             JSON.stringify({
@@ -126,9 +127,9 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
               lng: 85.01,
               delivery_fee: 0,
               discount_amount: 0,
-              restaurant_id: tA,
             }),
             JSON.stringify([{ menu_item_id: null, price_at_order: 100, quantity: 1 }]),
+            tA,
           ],
         )
       ).rows[0].id;
@@ -204,6 +205,161 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
         [sameBatchId],
       );
       expect(batchRow.rows[0]?.restaurant_id).toBe(tA);
+
+      // -------------------------------------------------------------------
+      // S1-01: tenant-owned order graph.
+      // -------------------------------------------------------------------
+      const orderPayload = (overrides: Record<string, unknown>) => ({
+        customer_name: 'S1 Guard',
+        customer_phone: '9000001001',
+        delivery_address: '1 Tenant Lane',
+        items: [{ name: 'Item', price: 100, quantity: 1 }],
+        total_amount: 100,
+        payment_method: 'cod',
+        payment_status: 'pending',
+        order_status: 'confirmed',
+        lat: 24.79,
+        lng: 85.01,
+        delivery_fee: 0,
+        discount_amount: 0,
+        ...overrides,
+      });
+      const orderLines = JSON.stringify([{ menu_item_id: null, price_at_order: 100, quantity: 1 }]);
+      const createOrderForTenant = (tenantId: string, overrides: Record<string, unknown> = {}) =>
+        client.query<{ id: string }>(
+          'SELECT public.create_order_with_items($1::jsonb, $2::jsonb, $3::uuid) AS id',
+          [JSON.stringify(orderPayload(overrides)), orderLines, tenantId],
+        );
+
+      // Without a server tenant the RPC refuses, including the legacy 2-arg call.
+      await expect(
+        client.query('SELECT public.create_order_with_items($1::jsonb, $2::jsonb)', [
+          JSON.stringify(orderPayload({})),
+          orderLines,
+        ]),
+      ).rejects.toThrow(/p_restaurant_id is required/i);
+      await expect(
+        client.query('SELECT public.create_order_with_items($1::jsonb, $2::jsonb, NULL::uuid)', [
+          JSON.stringify(orderPayload({})),
+          orderLines,
+        ]),
+      ).rejects.toThrow(/p_restaurant_id is required/i);
+
+      // A payload tenant that disagrees with the request tenant is refused.
+      await expect(
+        createOrderForTenant(tA, { restaurant_id: tB }),
+      ).rejects.toThrow(/does not match request tenant/i);
+
+      // Same idempotency key + same phone at two tenants -> one order each.
+      const sharedKey = 's1-shared-idempotency-key';
+      const sharedPhone = '9000001001';
+      const orderA = (await createOrderForTenant(tA, { idempotency_key: sharedKey })).rows[0].id;
+      const orderB = (await createOrderForTenant(tB, { idempotency_key: sharedKey })).rows[0].id;
+      expect(orderA).not.toBe(orderB);
+
+      const stamped = await client.query<{ id: string; restaurant_id: string }>(
+        'SELECT id, restaurant_id FROM public.orders WHERE id = ANY($1::uuid[]) ORDER BY restaurant_id',
+        [[orderA, orderB]],
+      );
+      expect(stamped.rows).toHaveLength(2);
+      expect(stamped.rows.map((r) => r.restaurant_id).sort()).toEqual([tA, tB].sort());
+
+      const itemsStamped = await client.query<{ order_id: string; restaurant_id: string }>(
+        'SELECT order_id, restaurant_id FROM public.order_items WHERE order_id = ANY($1::uuid[]) ORDER BY restaurant_id',
+        [[orderA, orderB]],
+      );
+      expect(itemsStamped.rows).toHaveLength(2);
+      expect(itemsStamped.rows.map((r) => r.restaurant_id).sort()).toEqual([tA, tB].sort());
+
+      // Replay inside A returns A's order; replay inside B returns B's order.
+      const replayA = await createOrderForTenant(tA, { idempotency_key: sharedKey });
+      expect(replayA.rows[0].id).toBe(orderA);
+      const replayB = await createOrderForTenant(tB, { idempotency_key: sharedKey });
+      expect(replayB.rows[0].id).toBe(orderB);
+
+      // Same phone at two tenants -> two customer rows, one per tenant.
+      const customers = await client.query<{
+        restaurant_id: string;
+        total_orders: number;
+      }>(
+        'SELECT restaurant_id, total_orders FROM public.customers WHERE phone = $1 ORDER BY restaurant_id',
+        [sharedPhone],
+      );
+      expect(customers.rows).toHaveLength(2);
+      expect(customers.rows.map((r) => r.restaurant_id).sort()).toEqual([tA, tB].sort());
+
+      // A second order at A for the same phone updates A's customer row only.
+      await createOrderForTenant(tA, {
+        customer_phone: sharedPhone,
+        idempotency_key: 's1-second-key-at-a',
+      });
+      const afterSecond = await client.query<{
+        restaurant_id: string;
+        total_orders: number;
+      }>(
+        'SELECT restaurant_id, total_orders FROM public.customers WHERE phone = $1 ORDER BY restaurant_id',
+        [sharedPhone],
+      );
+      expect(afterSecond.rows).toHaveLength(2);
+      const ordersByTenant = new Map(
+        afterSecond.rows.map((r) => [r.restaurant_id, Number(r.total_orders)]),
+      );
+      expect(ordersByTenant.get(tA)).toBe(2);
+      expect(ordersByTenant.get(tB)).toBe(1);
+
+      // Child rows cannot be stamped with a tenant that differs from the parent.
+      await expect(
+        client.query(
+          `INSERT INTO public.order_items (order_id, restaurant_id, price_at_order, quantity)
+           VALUES ($1, $2, 10, 1)`,
+          [orderA, tB],
+        ),
+      ).rejects.toThrow(/order_items_order_restaurant_fkey|foreign key/i);
+
+      // The global idempotency unique is gone; the per-tenant one still bites.
+      await client.query(
+        `INSERT INTO public.orders
+           (customer_name, customer_phone, delivery_address, items, total_amount,
+            payment_method, order_status, restaurant_id, idempotency_key)
+         VALUES ('S1 direct', '9000001999', 'Addr', '[]'::jsonb, 10, 'cod', 'confirmed', $1, 's1-direct-key')`,
+        [tA],
+      );
+      await expect(
+        client.query(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount,
+              payment_method, order_status, restaurant_id, idempotency_key)
+           VALUES ('S1 direct dup', '9000001998', 'Addr', '[]'::jsonb, 10, 'cod', 'confirmed', $1, 's1-direct-key')`,
+          [tA],
+        ),
+      ).rejects.toThrow(/duplicate key|unique/i);
+
+      // S1-01 deliberately leaves NOT NULL to S6.
+      const nullable = await client.query<{ is_nullable: string }>(
+        `SELECT is_nullable FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'restaurant_id'`,
+      );
+      expect(nullable.rows[0]?.is_nullable).toBe('YES');
+
+      // payments inherit the order tenant and cannot be stamped with another.
+      await client.query(
+        `INSERT INTO public.payments (order_id, restaurant_id, amount, method)
+         VALUES ($1, $2, 10, 'cod')`,
+        [orderB, tB],
+      );
+      await expect(
+        client.query(
+          `INSERT INTO public.payments (order_id, restaurant_id, amount, method)
+           VALUES ($1, $2, 10, 'cod')`,
+          [orderB, tA],
+        ),
+      ).rejects.toThrow(/payments_order_restaurant_fkey|foreign key/i);
+      await client.query('DELETE FROM public.orders WHERE id = $1', [orderB]);
+      const paymentsAfterDelete = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.payments WHERE order_id = $1',
+        [orderB],
+      );
+      expect(paymentsAfterDelete.rows[0]?.count).toBe('0');
     } finally {
       await client.end().catch(() => {});
       await pg.stop().catch(() => {});

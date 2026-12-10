@@ -58,7 +58,7 @@ vi.mock('next/headers', () => ({
 }));
 
 const credMocks = vi.hoisted(() => ({
-  getDeploymentTenantId: vi.fn(async (): Promise<string | null> => null),
+  getDeploymentTenantId: vi.fn(async (): Promise<string | null> => '11111111-1111-4111-8111-111111111111'),
   resolveRazorpayCredentials: vi.fn(async () => ({
     keyId: 'rzp_test_unit',
     keySecret: 'test_secret',
@@ -113,6 +113,7 @@ type Chain = {
   update: ReturnType<typeof vi.fn>;
   insert: ReturnType<typeof vi.fn>;
   single: ReturnType<typeof vi.fn>;
+  maybeSingle: ReturnType<typeof vi.fn>;
   then: (resolve: (v: unknown) => void) => void;
 };
 
@@ -136,6 +137,7 @@ function tableChain(table: string): Chain {
   q.lt = vi.fn().mockReturnValue(q);
   q.update = vi.fn().mockReturnValue(q);
   q.insert = vi.fn().mockReturnValue(q);
+  q.maybeSingle = vi.fn().mockResolvedValue({ data: null, error: null });
   if (table === 'menu_items') {
     q.in = vi.fn().mockResolvedValue({ data: currentMenuItems, error: null });
   } else {

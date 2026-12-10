@@ -93,22 +93,71 @@ describe('tenantDb', () => {
     expect(() => db.update('categories', { restaurant_id: 'other' })).toThrow('refusing to move');
   });
 
-  it('rejects tables outside the tenant set', () => {
-    const db = tenantDb(TENANT);
-    expect(() => db.select('orders' as unknown as TenantTable)).toThrow('not tenant-scoped');
+  it('scopes order-graph reads and writes to the tenant', () => {
+    for (const table of ['orders', 'order_items', 'payments', 'customers'] as const) {
+      vi.clearAllMocks();
+      tenantDb(TENANT).select(table);
+      expect(mocks.mockFrom).toHaveBeenCalledWith(table);
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT);
+    }
+
+    vi.clearAllMocks();
+    tenantDb(TENANT).update('orders', { order_status: 'preparing' });
+    expect(mocks.mockUpdate).toHaveBeenCalledWith({ order_status: 'preparing' });
+    expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT);
+
+    vi.clearAllMocks();
+    tenantDb(TENANT).delete('order_items');
+    expect(mocks.mockFrom).toHaveBeenCalledWith('order_items');
+    expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT);
   });
 
-  it('rejects rpc calls until an RPC is allowlisted', () => {
-    expect(() => tenantDb(TENANT).rpc('create_order_with_items')).toThrow('not tenant-scoped');
+  it('rejects inserting an order-graph row owned by another tenant', () => {
+    expect(() =>
+      tenantDb(TENANT).insert('order_items', {
+        order_id: '22222222-2222-4222-8222-222222222222',
+        price_at_order: 10,
+        quantity: 1,
+        restaurant_id: 'other',
+      })
+    ).toThrow('refusing to insert');
+  });
+
+  it('rejects tables outside the tenant set', () => {
+    const db = tenantDb(TENANT);
+    expect(() => db.select('riders' as unknown as TenantTable)).toThrow('not tenant-scoped');
+    expect(() => db.select('restaurant_payment_settings' as unknown as TenantTable)).toThrow(
+      'not tenant-scoped'
+    );
+  });
+
+  it('injects p_restaurant_id into allowlisted tenant RPCs', () => {
+    tenantDb(TENANT).rpc('create_order_with_items', {
+      p_order: { customer_phone: '9876543210' },
+      p_items: [],
+    });
+    expect(mocks.mockRpc).toHaveBeenCalledWith('create_order_with_items', {
+      p_order: { customer_phone: '9876543210' },
+      p_items: [],
+      p_restaurant_id: TENANT,
+    });
+  });
+
+  it('still rejects RPCs outside the tenant allow-list', () => {
+    expect(() => tenantDb(TENANT).rpc('deliver_order')).toThrow('not tenant-scoped');
   });
 
   it('rejects an empty tenant id', () => {
     expect(() => tenantDb('')).toThrow('tenantId is required');
   });
 
-  it('exposes the P1 tenant table set', () => {
+  it('exposes the tenant table set, including the S1-01 order graph', () => {
     expect(TENANT_TABLES.has('menu_items')).toBe(true);
     expect(TENANT_TABLES.has('restaurant_settings_v2')).toBe(true);
-    expect(TENANT_TABLES.has('orders' as unknown as TenantTable)).toBe(false);
+    expect(TENANT_TABLES.has('orders')).toBe(true);
+    expect(TENANT_TABLES.has('order_items')).toBe(true);
+    expect(TENANT_TABLES.has('payments')).toBe(true);
+    expect(TENANT_TABLES.has('customers')).toBe(true);
+    expect(TENANT_TABLES.has('riders' as unknown as TenantTable)).toBe(false);
   });
 });

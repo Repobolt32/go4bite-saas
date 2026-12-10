@@ -181,17 +181,23 @@ isOneToOne: false
                   ]
                 },"customers": {
                   Row: {
-                    "address": string | null,"created_at": string | null,"id": string,"name": string | null,"phone": string,"total_orders": number | null,"updated_at": string | null
+                    "address": string | null,"created_at": string | null,"id": string,"name": string | null,"phone": string,"restaurant_id": string | null,"total_orders": number | null,"updated_at": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "address"?: string | null,"created_at"?: string | null,"id"?: string,"name"?: string | null,"phone": string,"total_orders"?: number | null,"updated_at"?: string | null
+                    "address"?: string | null,"created_at"?: string | null,"id"?: string,"name"?: string | null,"phone": string,"restaurant_id"?: string | null,"total_orders"?: number | null,"updated_at"?: string | null
                   }
                   Update: {
-                    "address"?: string | null,"created_at"?: string | null,"id"?: string,"name"?: string | null,"phone"?: string,"total_orders"?: number | null,"updated_at"?: string | null
+                    "address"?: string | null,"created_at"?: string | null,"id"?: string,"name"?: string | null,"phone"?: string,"restaurant_id"?: string | null,"total_orders"?: number | null,"updated_at"?: string | null
                   }
                   Relationships: [
-                    
+                    {
+      foreignKeyName: "customers_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    }
                   ]
                 },"delivery_assignments": {
                   Row: {
@@ -313,14 +319,14 @@ isOneToOne: false
                   ]
                 },"order_items": {
                   Row: {
-                    "created_at": string | null,"id": string,"menu_item_id": string | null,"order_id": string | null,"price_at_order": number,"quantity": number
+                    "created_at": string | null,"id": string,"menu_item_id": string | null,"order_id": string | null,"price_at_order": number,"quantity": number,"restaurant_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string | null,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string | null,"price_at_order": number,"quantity": number
+                    "created_at"?: string | null,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string | null,"price_at_order": number,"quantity": number,"restaurant_id"?: string | null
                   }
                   Update: {
-                    "created_at"?: string | null,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string | null,"price_at_order"?: number,"quantity"?: number
+                    "created_at"?: string | null,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string | null,"price_at_order"?: number,"quantity"?: number,"restaurant_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -346,6 +352,18 @@ isOneToOne: false
       columns: ["order_id"]
 isOneToOne: false
       referencedRelation: "orders_tracking"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "order_items_order_restaurant_fkey"
+      columns: ["order_id","restaurant_id"]
+isOneToOne: false
+      referencedRelation: "orders"
+      referencedColumns: ["id","restaurant_id"]
+    },{
+      foreignKeyName: "order_items_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
       referencedColumns: ["id"]
     }
                   ]
@@ -589,14 +607,14 @@ isOneToOne: true
                   ]
                 },"payments": {
                   Row: {
-                    "amount": number,"created_at": string | null,"id": string,"method": string,"order_id": string | null,"razorpay_order_id": string | null,"razorpay_payment_id": string | null,"razorpay_signature": string | null,"status": string,"updated_at": string | null
+                    "amount": number,"created_at": string | null,"id": string,"method": string,"order_id": string | null,"razorpay_order_id": string | null,"razorpay_payment_id": string | null,"razorpay_signature": string | null,"restaurant_id": string | null,"status": string,"updated_at": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount": number,"created_at"?: string | null,"id"?: string,"method": string,"order_id"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"razorpay_signature"?: string | null,"status"?: string,"updated_at"?: string | null
+                    "amount": number,"created_at"?: string | null,"id"?: string,"method": string,"order_id"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"razorpay_signature"?: string | null,"restaurant_id"?: string | null,"status"?: string,"updated_at"?: string | null
                   }
                   Update: {
-                    "amount"?: number,"created_at"?: string | null,"id"?: string,"method"?: string,"order_id"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"razorpay_signature"?: string | null,"status"?: string,"updated_at"?: string | null
+                    "amount"?: number,"created_at"?: string | null,"id"?: string,"method"?: string,"order_id"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"razorpay_signature"?: string | null,"restaurant_id"?: string | null,"status"?: string,"updated_at"?: string | null
                   }
                   Relationships: [
                     {
@@ -616,6 +634,18 @@ isOneToOne: false
       columns: ["order_id"]
 isOneToOne: false
       referencedRelation: "orders_tracking"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "payments_order_restaurant_fkey"
+      columns: ["order_id","restaurant_id"]
+isOneToOne: false
+      referencedRelation: "orders"
+      referencedColumns: ["id","restaurant_id"]
+    },{
+      foreignKeyName: "payments_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
       referencedColumns: ["id"]
     }
                   ]
@@ -1046,9 +1076,14 @@ isOneToOne: false
                            },
 "create_order_with_items":
 { Args: { "p_items": Json,"p_order": Json }; Returns: string
+                           } |
+{ Args: { "p_items": Json,"p_order": Json,"p_restaurant_id": string }; Returns: string
                            },
 "db_now":
 { Args: Record<PropertyKey, never>; Returns: string
+                           },
+"dearmor":
+{ Args: { "": string }; Returns: string
                            },
 "deliver_order":
 { Args: { "p_order_id": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
@@ -1069,8 +1104,17 @@ isOneToOne: false
 "finish_whatsapp_outbox":
 { Args: { "p_error"?: string,"p_id": string,"p_next_attempt_at"?: string,"p_provider_message_id"?: string,"p_status": string }; Returns: undefined
                            },
+"fips_mode":
+{ Args: Record<PropertyKey, never>; Returns: boolean
+                           },
 "force_close_stale_returns":
 { Args: { "p_timeout_minutes"?: number }; Returns: number
+                           },
+"gen_random_uuid":
+{ Args: Record<PropertyKey, never>; Returns: string
+                           },
+"gen_salt":
+{ Args: { "": string }; Returns: string
                            },
 "increment_rider_settlement":
 { Args: { "p_amount": number,"p_rider_id": string }; Returns: undefined
@@ -1080,6 +1124,9 @@ isOneToOne: false
                            },
 "join_batch_held_pair":
 { Args: { "p_batch_id": string,"p_batched_eta_min_stop2": number,"p_created_by": string,"p_earning_a": number,"p_earning_b": number,"p_order_a_id": string,"p_order_b_id": string,"p_promise_min_stop2": number,"p_rider_id": string,"p_rider_phone": string,"p_solo_eta_min_stop2": number,"p_stop_order": Json,"p_trip_dead_miles": number,"p_trip_km": number }; Returns: undefined
+                           },
+"pgp_armor_headers":
+{ Args: { "": string }; Returns: Record<string, unknown>[]
                            },
 "provision_tenant":
 { Args: { "p_latitude"?: number,"p_longitude"?: number,"p_name": string,"p_slug": string }; Returns: string
