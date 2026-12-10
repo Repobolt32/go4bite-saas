@@ -45,6 +45,7 @@ import {
   requireTenant,
   TenantResolutionError,
 } from '@/lib/tenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
@@ -119,6 +120,27 @@ function sanitizeString(str: string): string {
     .replace(/</g, '＜')
     .replace(/>/g, '＞')
     .replace(/&/g, '＆');
+}
+
+const NO_TENANT_ERROR = 'Ordering is unavailable: restaurant could not be resolved.';
+const PAYLOAD_TENANT_ERROR = 'Order tenant does not match the request tenant.';
+
+type PayloadTenant =
+  | { kind: 'absent' }
+  | { kind: 'invalid' }
+  | { kind: 'present'; value: string };
+
+/**
+ * Tenant identity comes only from the URL path (proxy header) or the
+ * deployment bridge. A restaurant_id smuggled into the action payload is never
+ * used; it is only checked for disagreement so a caller cannot silently write
+ * into another tenant.
+ */
+function readPayloadTenant(input: OrderInput): PayloadTenant {
+  const raw = (input as unknown as Record<string, unknown>).restaurant_id;
+  if (raw === undefined || raw === null) return { kind: 'absent' };
+  if (typeof raw !== 'string' || raw.trim() === '') return { kind: 'invalid' };
+  return { kind: 'present', value: raw.trim() };
 }
 
 
@@ -507,6 +529,22 @@ export async function createOrder(input: OrderInput) {
     };
   }
 
+  // S1-01: an order must never be created without a server-resolved tenant.
+  if (!restaurantId) {
+    logger.error('[createOrder] refusal: no tenant resolved for this request');
+    return { success: false, error: NO_TENANT_ERROR };
+  }
+
+  const payloadTenant = readPayloadTenant(input);
+  if (payloadTenant.kind === 'invalid') {
+    logger.warn('[createOrder] refusal: malformed restaurant_id in order payload');
+    return { success: false, error: 'Invalid restaurant in order payload' };
+  }
+  if (payloadTenant.kind === 'present' && payloadTenant.value !== restaurantId) {
+    logger.warn('[createOrder] refusal: payload tenant does not match request tenant');
+    return { success: false, error: PAYLOAD_TENANT_ERROR };
+  }
+
   logger.log(`[createOrder] ENTRY: Starting order, total: ${input.total_amount}`);
   try {
     const validation = validateOrderInput(input);
@@ -523,11 +561,13 @@ export async function createOrder(input: OrderInput) {
       return { success: false, error: 'Server configuration error' };
     }
 
-    // T-006: Server-side idempotency replay check
+    // T-006: Server-side idempotency replay check, scoped to this tenant. The
+    // same key at another restaurant belongs to that restaurant, not this one.
     if (input.idempotency_key && typeof input.idempotency_key === 'string' && input.idempotency_key.trim() !== '') {
       const { data: existingOrder } = await supabaseAdmin
         .from('orders')
         .select('id, customer_name, total_amount')
+        .eq('restaurant_id', restaurantId)
         .eq('idempotency_key', input.idempotency_key.trim())
         .maybeSingle();
 
@@ -633,7 +673,6 @@ export async function createOrder(input: OrderInput) {
       delivery_fee: pricing.deliveryFee,
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
-      restaurant_id: restaurantId,
       delivery_code_required: true,
       delivery_code_hash: deliveryCodeBundle.hash,
       delivery_code_encrypted: deliveryCodeBundle.encrypted,
@@ -647,11 +686,15 @@ export async function createOrder(input: OrderInput) {
     }));
 
     logger.log('[createOrder] DB: Attempting atomic transaction insert via RPC...');
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: orderId, error: rpcError } = await supabaseAdmin.rpc('create_order_with_items' as any, {
-      p_order: orderData,
-      p_items: orderItemsData
-    });
+    // tenantDb injects p_restaurant_id from the resolved tenant; the order
+    // payload never carries a tenant anymore.
+    const { data: orderId, error: rpcError } = await tenantDb(restaurantId).rpc(
+      'create_order_with_items',
+      {
+        p_order: orderData,
+        p_items: orderItemsData,
+      }
+    );
 
     if (rpcError || !orderId) {
       logger.error('[createOrder] Supabase RPC transaction error:', rpcError);
@@ -669,7 +712,8 @@ export async function createOrder(input: OrderInput) {
       const { error: routeError } = await supabaseAdmin
         .from('orders')
         .update({ route_polyline: pricing.routePolyline })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('restaurant_id', restaurantId);
       if (routeError) {
         logger.warn('[createOrder] route_polyline store failed (non-fatal):', routeError.message);
       }
