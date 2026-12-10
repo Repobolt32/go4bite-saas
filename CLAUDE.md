@@ -31,6 +31,10 @@ Single-context: `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 Do not load or invoke the following external skills in this repository:
 `agent-reach`, `brandkit`, `btw`, `find-skills`, `video-edit`, `video-shotcraft`, `video-talkcraft`, `video-understand`.
 
+### Factory operations
+
+Retro, review, and APK-build invariants, including the retro's `workflows: write` boundary. See `docs/agents/factory.md`.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 # This is NOT the Next.js you know
