@@ -9,6 +9,15 @@ on:
     types: [closed]
   workflow_dispatch:
 
+# Retro runs read master and propose changes over many minutes. A merge
+# cluster (three Dependabot bumps in one minute) fires this workflow once per
+# merge; without serialization each run reads a different factory state and
+# each opens its own proposal PR (2026-12-10: three duplicate retro PRs, two
+# of which proposed changes against a stale pre-#24 factory).
+concurrency:
+  group: factory-retro
+  cancel-in-progress: false
+
 permissions:
   contents: write
   pull-requests: write
@@ -35,7 +44,10 @@ jobs:
         run: |
           MERGED=$(gh pr list --state merged --base master --limit 1000 --json number --jq 'length')
           echo "Merged PRs into master: $MERGED"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ $((MERGED % 10)) -eq 0 ]; then
+          # Never two retro proposals at once: skip while a retro branch PR is open.
+          OPEN_RETRO=$(gh pr list --state open --json headRefName --jq '[.[] | select(.headRefName | startswith("retro/"))] | length')
+          echo "Open retro PRs: $OPEN_RETRO"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || { [ $((MERGED % 10)) -eq 0 ] && [ "$OPEN_RETRO" -eq 0 ]; }; then
             echo "due=true" >> "$GITHUB_OUTPUT"
           else
             echo "due=false" >> "$GITHUB_OUTPUT"
