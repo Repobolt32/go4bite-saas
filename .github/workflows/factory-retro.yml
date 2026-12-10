@@ -57,7 +57,7 @@ jobs:
             --model opencode-go/deepseek-v4.1-flash
             --effort high
             --max-turns 120
-            --allowedTools "Read,Glob,Grep,Bash(git checkout:*),Bash(git switch:*),Bash(git branch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh run list:*),Bash(gh run view:*),Bash(gh api *)"
+            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git checkout:*),Bash(git switch:*),Bash(git branch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh run list:*),Bash(gh run view:*),Bash(gh api *)"
           prompt: |
             Conduct a retrospective on the software factory itself.
 
