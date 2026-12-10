@@ -34,7 +34,7 @@ import { applyOffers } from '@/lib/offers';
 import { toPaise, fromPaise, computeBillMath } from '@/lib/billMath';
 import { getLicenseState } from '@/lib/license';
 import { computeOrderCancellation, resolveCancelStage } from '@/lib/cancellation';
-import { loadCancellationFee } from '@/lib/orderSettings';
+import { loadCancellationPolicy } from '@/lib/orderSettings';
 import {
   getDeploymentTenantId,
   resolveRazorpayCredentials,
@@ -1274,7 +1274,8 @@ export async function cancelOrder(orderId: string, reason?: string) {
       createdAt: order.created_at ?? null,
     });
 
-    const cancellationFee = stage >= 1 ? await loadCancellationFee(order.restaurant_id) : 0;
+    const cancellationPolicy =
+      stage >= 1 ? await loadCancellationPolicy(order.restaurant_id) : undefined;
 
     const storedTaxAmount = Number(order.tax_amount ?? 0);
     const storedTaxRate = Number(order.tax_rate ?? 0);
@@ -1310,11 +1311,14 @@ export async function cancelOrder(orderId: string, reason?: string) {
       totalAmount: Number(order.total_amount ?? 0),
       taxEnabled,
       gstRate,
-      fee: cancellationFee,
+      policy: cancellationPolicy,
+      cancelledBy: 'customer',
       stage,
       taxMode,
     });
     const refundAmount = cancellation.refundAmount;
+    // COD captures no money, so no fee is collectible (ADR-0012 / S1-07).
+    const cancellationFeeAmount = order.payment_method === 'cod' ? 0 : cancellation.cancellationFee;
 
     logger.log(`[cancelOrder] Updating DB: Marking order ${orderId} as cancelled by customer (stage ${stage}, refund ₹${refundAmount}).`);
     const updatePayload: Record<string, unknown> = {
@@ -1324,6 +1328,9 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // HUNT-001: a cancelled order must never retain a delivery timestamp.
       delivered_at: null,
       cancellation_stage: stage,
+      // The applied fee is stored for audit/owner reconciliation and is the
+      // exact amount the preview showed. Stage 0 and non-customer actors are 0.
+      cancellation_fee_amount: cancellationFeeAmount,
       // Store the stage-computed amount even when payment has not landed yet:
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
@@ -1483,6 +1490,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
         order_status: updatedOrder.order_status,
         cancelled_by: updatedOrder.cancelled_by,
         cancellation_stage: stage,
+        cancellation_fee_amount: cancellationFeeAmount,
         cancellation_refund_amount: refundAmount,
       },
     };

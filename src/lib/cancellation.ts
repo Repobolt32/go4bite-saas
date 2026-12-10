@@ -7,6 +7,84 @@ export const RETURN_FORCE_CLOSE_MINUTES = envInt('RETURN_FORCE_CLOSE_MINUTES', 2
 
 export type CancelStage = 0 | 1 | 2 | 3;
 
+/**
+ * S1-05: the owner-configured cancellation fee is either a flat rupee amount
+ * or a percentage of the discounted food subtotal (excluding GST). A fresh
+ * tenant / missing / malformed setting resolves to percentage 40.
+ */
+export type CancellationFeeType = 'flat' | 'percentage';
+
+export interface CancellationPolicy {
+  type: CancellationFeeType;
+  value: number;
+}
+
+export const DEFAULT_CANCELLATION_POLICY: Readonly<CancellationPolicy> = Object.freeze({
+  type: 'percentage',
+  value: 40,
+});
+
+/** Who caused the cancellation. Only a customer cancel may charge the fee. */
+export type CancellationActor = 'customer' | 'owner' | 'admin' | 'auto';
+
+export function isCancellationFeeType(value: unknown): value is CancellationFeeType {
+  return value === 'flat' || value === 'percentage';
+}
+
+/**
+ * Validate an owner setting / DB row. Fail-open to percentage 40: cancellation
+ * must never hard-fail (or silently charge an unknown policy) on a bad read.
+ */
+export function normalizeCancellationPolicy(input: unknown): CancellationPolicy {
+  if (!input || typeof input !== 'object') {
+    return { ...DEFAULT_CANCELLATION_POLICY };
+  }
+  const { type, value } = input as { type?: unknown; value?: unknown };
+  if (!isCancellationFeeType(type)) {
+    return { ...DEFAULT_CANCELLATION_POLICY };
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { ...DEFAULT_CANCELLATION_POLICY };
+  }
+  return { type, value: round2(parsed) };
+}
+
+export interface CancellationFeeInput {
+  policy: CancellationPolicy;
+  stage: CancelStage;
+  itemsSubtotal: number;
+  discountAmount?: number;
+  totalAmount: number;
+}
+
+/**
+ * The fee actually charged for a cancellation.
+ *
+ * - Stage 0 (not accepted) is always free.
+ * - Percentage: `discounted food subtotal × value / 100`, capped at the food
+ *   subtotal so delivery and tax money are never consumed.
+ * - Flat: capped at the order total so the refund never goes negative.
+ */
+export function computeCancellationFee(input: CancellationFeeInput): number {
+  if (input.stage === 0) return 0;
+
+  const policy = normalizeCancellationPolicy(input.policy);
+  const total = Math.max(0, round2(input.totalAmount));
+
+  if (policy.type === 'flat') {
+    const flat = Math.max(0, round2(policy.value));
+    return round2(Math.min(flat, total));
+  }
+
+  const foodSubtotal = Math.max(
+    0,
+    round2(round2(input.itemsSubtotal) - round2(input.discountAmount ?? 0)),
+  );
+  const percentageFee = round2((foodSubtotal * policy.value) / 100);
+  return round2(Math.max(0, Math.min(percentageFee, foodSubtotal)));
+}
+
 export interface CancelStageInput {
   orderStatus: string | null;
   riderId: string | null;
@@ -31,6 +109,14 @@ export interface CancellationRefundInput {
   totalAmount: number;
   taxEnabled: boolean;
   gstRate?: number;
+  /** Owner policy for a customer-caused cancel after Accept. */
+  policy?: CancellationPolicy | null;
+  /** Actor attribution. Defaults to `customer` for backwards compatibility. */
+  cancelledBy?: CancellationActor;
+  /**
+   * Legacy direct fee override (rupees, flat). Kept for callers that already
+   * resolved a fee; policy takes precedence when supplied.
+   */
   fee?: number | null;
   taxMode?: 'exclusive' | 'inclusive';
 }
@@ -39,7 +125,7 @@ export interface CancellationRefund {
   refundAmount: number;
   keptDeliveryFee: number;
   foodGst: number;
-  /** Flat fee retained by the restaurant for this cancellation (0 at stage 0). */
+  /** Fee retained by the restaurant for this cancellation (0 at stage 0). */
   cancellationFee: number;
 }
 
@@ -49,11 +135,32 @@ export interface CancelRefundPreview extends CancellationRefund {
   totalAmount: number;
 }
 
-export function computeCancellationRefund(input: CancellationRefundInput): CancellationRefund {
+function resolveAppliedFee(input: CancellationRefundInput): number {
   const total = Math.max(0, round2(input.totalAmount));
+  const actor = input.cancelledBy ?? 'customer';
+
+  // Only a customer-caused cancel can charge the policy fee. Owner reject,
+  // Unable-to-Fulfil, dashboard/admin cancel, and auto-cancel are full refunds.
+  if (actor !== 'customer') return 0;
+
+  if (input.policy) {
+    return computeCancellationFee({
+      policy: input.policy,
+      stage: input.stage,
+      itemsSubtotal: input.itemsSubtotal,
+      discountAmount: input.discountAmount,
+      totalAmount: input.totalAmount,
+    });
+  }
+
   const rawFee = input.fee ?? CANCELLATION_FEE;
   const configuredFee = Number.isFinite(rawFee) ? Math.max(0, round2(rawFee)) : 0;
-  const appliedFee = round2(Math.min(configuredFee, total));
+  return round2(Math.min(configuredFee, total));
+}
+
+export function computeCancellationRefund(input: CancellationRefundInput): CancellationRefund {
+  const total = Math.max(0, round2(input.totalAmount));
+  const appliedFee = resolveAppliedFee(input);
   const afterFee = Math.max(0, round2(total - appliedFee));
   const delivery = Math.max(0, round2(input.deliveryFee ?? 0));
   const taxMode = input.taxMode ?? 'inclusive';
@@ -100,6 +207,8 @@ export interface OrderCancellationInput {
   totalAmount?: number | null;
   taxEnabled: boolean;
   gstRate?: number | null;
+  policy?: CancellationPolicy | null;
+  cancelledBy?: CancellationActor;
   fee?: number | null;
   /** Optional pre-resolved stage, so a caller can fetch tax config only for stages 2-3. */
   stage?: CancelStage;
@@ -108,6 +217,8 @@ export interface OrderCancellationInput {
 
 export interface OrderCancellation {
   stage: CancelStage;
+  /** Fee retained by the restaurant (0 at stage 0 or for non-customer actors). */
+  cancellationFee: number;
   refundAmount: number;
 }
 
@@ -133,9 +244,15 @@ export function computeOrderCancellation(input: OrderCancellationInput): OrderCa
     totalAmount: Number(input.totalAmount ?? 0),
     taxEnabled: input.taxEnabled,
     gstRate: Number(input.gstRate ?? 0),
+    policy: input.policy ?? null,
+    cancelledBy: input.cancelledBy ?? 'customer',
     fee: input.fee ?? undefined,
     taxMode: input.taxMode ?? 'inclusive',
   });
 
-  return { stage, refundAmount: refund.refundAmount };
+  return {
+    stage,
+    cancellationFee: refund.cancellationFee,
+    refundAmount: refund.refundAmount,
+  };
 }

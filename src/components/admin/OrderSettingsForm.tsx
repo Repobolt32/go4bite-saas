@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import {
   getRestaurantSettings,
   updateAutoRejectMinutes,
-  updateCancellationFee,
+  updateCancellationPolicy,
   updateMinOrderAmount,
 } from '@/app/actions/ownerActions';
+import { normalizeCancellationPolicy, type CancellationFeeType } from '@/lib/cancellation';
 import { useToast } from '@/components/ui/ToastProvider';
 
 function parseNonNegativeNumber(raw: string): number | null {
@@ -18,7 +19,8 @@ function parseNonNegativeNumber(raw: string): number | null {
 export default function OrderSettingsForm() {
   const { push } = useToast();
   const [minutes, setMinutes] = useState(30);
-  const [cancellationFee, setCancellationFee] = useState('0');
+  const [cancellationType, setCancellationType] = useState<CancellationFeeType>('percentage');
+  const [cancellationFee, setCancellationFee] = useState('40');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -32,13 +34,19 @@ export default function OrderSettingsForm() {
         if (res.success && res.data) {
           const row = res.data as {
             auto_reject_minutes?: number | null;
+            cancellation_fee_type?: string | null;
             cancellation_fee?: number | null;
             min_order_amount?: number | null;
           };
           if (typeof row.auto_reject_minutes === 'number') setMinutes(row.auto_reject_minutes);
-          if (typeof row.cancellation_fee === 'number') {
-            setCancellationFee(String(row.cancellation_fee));
-          }
+          // A missing or malformed pair resolves to the same fail-open policy
+          // the cancellation loader uses: percentage 40.
+          const policy = normalizeCancellationPolicy({
+            type: row.cancellation_fee_type,
+            value: row.cancellation_fee,
+          });
+          setCancellationType(policy.type);
+          setCancellationFee(String(policy.value));
           if (typeof row.min_order_amount === 'number') {
             setMinOrderAmount(String(row.min_order_amount));
           }
@@ -63,6 +71,10 @@ export default function OrderSettingsForm() {
       setError('Cancellation fee must be 0 or greater.');
       return;
     }
+    if (cancellationType === 'percentage' && parsedFee > 100) {
+      setError('Cancellation percentage must be between 0 and 100.');
+      return;
+    }
     const parsedMin = parseNonNegativeNumber(minOrderAmount);
     if (parsedMin === null) {
       setError('Minimum order value must be 0 or greater.');
@@ -73,14 +85,14 @@ export default function OrderSettingsForm() {
     try {
       const results = await Promise.all([
         updateAutoRejectMinutes(minutes),
-        updateCancellationFee(parsedFee),
+        updateCancellationPolicy(cancellationType, parsedFee),
         updateMinOrderAmount(parsedMin),
       ]);
       const failed = results.find((r) => !r.success);
       if (!failed) {
         push('Order settings saved.', 'success');
       } else {
-        setError(failed.error ?? 'Failed to save order settings');
+        setError(('error' in failed && failed.error) || 'Failed to save order settings');
       }
     } catch {
       setError('Failed to save order settings');
@@ -89,22 +101,10 @@ export default function OrderSettingsForm() {
     }
   };
 
-  const feeFields = [
-    {
-      id: 'cancellation-fee',
-      label: 'Cancellation fee if order cancelled during prep',
-      value: cancellationFee,
-      onChange: setCancellationFee,
-      helper: 'Flat fee kept from the refund when a customer cancels after cooking starts.',
-    },
-    {
-      id: 'min-order',
-      label: 'Minimum order value',
-      value: minOrderAmount,
-      onChange: setMinOrderAmount,
-      helper: 'Orders below this food subtotal are rejected at checkout (delivery fee and tax do not count).',
-    },
-  ];
+  const feeHelper =
+    cancellationType === 'percentage'
+      ? 'Percentage of the discounted food subtotal, excluding GST (0–100). Applied only when the customer cancels after you accept.'
+      : 'Flat amount retained from the refund, capped at the order total. Applied only when the customer cancels after you accept.';
 
   return (
     <form
@@ -144,25 +144,61 @@ export default function OrderSettingsForm() {
         />
       </label>
 
-      {feeFields.map((field) => (
-        <div key={field.id}>
-          <label htmlFor={field.id} className="block text-xs font-bold uppercase text-slate-500">
-            {field.label}
-          </label>
-          <input
-            id={field.id}
-            aria-label={field.label}
-            type="number"
-            min={0}
-            step={1}
-            value={field.value}
-            onChange={(e) => field.onChange(e.target.value)}
-            disabled={loading || submitting}
-            className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
-          />
-          <p className="mt-1 text-xs text-slate-500">{field.helper}</p>
-        </div>
-      ))}
+      <div>
+        <label htmlFor="cancellation-fee-type" className="block text-xs font-bold uppercase text-slate-500">
+          Cancellation fee type
+        </label>
+        <select
+          id="cancellation-fee-type"
+          aria-label="Cancellation fee type"
+          value={cancellationType}
+          onChange={(e) => setCancellationType(e.target.value as CancellationFeeType)}
+          disabled={loading || submitting}
+          className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+        >
+          <option value="percentage">Percentage of food subtotal</option>
+          <option value="flat">Flat amount (₹)</option>
+        </select>
+      </div>
+
+      <div>
+        <label htmlFor="cancellation-fee" className="block text-xs font-bold uppercase text-slate-500">
+          Cancellation fee
+        </label>
+        <input
+          id="cancellation-fee"
+          aria-label="Cancellation fee"
+          type="number"
+          min={0}
+          max={cancellationType === 'percentage' ? 100 : undefined}
+          step={0.01}
+          value={cancellationFee}
+          onChange={(e) => setCancellationFee(e.target.value)}
+          disabled={loading || submitting}
+          className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+        />
+        <p className="mt-1 text-xs text-slate-500">{feeHelper}</p>
+      </div>
+
+      <div>
+        <label htmlFor="min-order" className="block text-xs font-bold uppercase text-slate-500">
+          Minimum order value
+        </label>
+        <input
+          id="min-order"
+          aria-label="Minimum order value"
+          type="number"
+          min={0}
+          step={1}
+          value={minOrderAmount}
+          onChange={(e) => setMinOrderAmount(e.target.value)}
+          disabled={loading || submitting}
+          className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
+        />
+        <p className="mt-1 text-xs text-slate-500">
+          Orders below this food subtotal are rejected at checkout (delivery fee and tax do not count).
+        </p>
+      </div>
 
       <button
         type="submit"

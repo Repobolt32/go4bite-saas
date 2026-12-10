@@ -19,9 +19,10 @@ const FORBIDDEN_BRAND_LITERALS = [
 ];
 
 describe('S1-01 — tenant-owned order graph migration', () => {
-  it('is the newest migration and restaurant-neutral', () => {
+  it('exists and is restaurant-neutral', () => {
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
-    expect(files[files.length - 1]).toBe(FILE);
+    // Later tickets add their own migrations; nothing may remove this one.
+    expect(files).toContain(FILE);
     expect(executableSql).not.toMatch(
       /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
     );

@@ -125,7 +125,12 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
       error: null,
     });
     mocks.mockTenantMaybeSingle.mockResolvedValueOnce({
-      data: { auto_reject_minutes: 12, cancellation_fee: 35, min_order_amount: 150 },
+      data: {
+        auto_reject_minutes: 12,
+        cancellation_fee_type: 'flat',
+        cancellation_fee: 35,
+        min_order_amount: 150,
+      },
       error: null,
     });
 
@@ -137,6 +142,7 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
       id: 1,
       prep_time_minutes: 20,
       auto_reject_minutes: 12,
+      cancellation_fee_type: 'flat',
       cancellation_fee: 35,
       min_order_amount: 150,
     });

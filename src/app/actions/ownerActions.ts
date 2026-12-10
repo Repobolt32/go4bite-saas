@@ -21,7 +21,7 @@ import { priceTrip } from '@/lib/batchPricing';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
-import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
+import { RETURN_FORCE_CLOSE_MINUTES, isCancellationFeeType, type CancellationFeeType } from '@/lib/cancellation';
 import { envInt } from '@/lib/envNumber';
 import { executeRefund } from '@/lib/refundExecution';
 import { runRefundRecovery } from '@/lib/refundRecovery';
@@ -81,7 +81,10 @@ export async function getRestaurantSettings() {
       .eq('id', 1)
       .single(),
     tenantDb(tenantRes.tenant.id)
-      .select('restaurant_settings_v2', 'auto_reject_minutes, cancellation_fee, min_order_amount')
+      .select(
+        'restaurant_settings_v2',
+        'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount',
+      )
       .maybeSingle(),
   ]);
 
@@ -92,6 +95,7 @@ export async function getRestaurantSettings() {
 
   const v2 = v2Res.data as {
     auto_reject_minutes?: number | null;
+    cancellation_fee_type?: string | null;
     cancellation_fee?: number | null;
     min_order_amount?: number | null;
   } | null;
@@ -100,6 +104,7 @@ export async function getRestaurantSettings() {
     ? {
         ...singletonRes.data,
         auto_reject_minutes: v2.auto_reject_minutes,
+        cancellation_fee_type: v2.cancellation_fee_type,
         cancellation_fee: v2.cancellation_fee,
         min_order_amount: v2.min_order_amount,
       }
@@ -1438,7 +1443,7 @@ export async function updateAutoRejectMinutes(minutes: number) {
   return { success: true };
 }
 
-type NonNegativeRestaurantSettingColumn = 'cancellation_fee' | 'min_order_amount';
+type NonNegativeRestaurantSettingColumn = 'min_order_amount';
 
 async function updateNumericRestaurantSetting(
   column: NonNegativeRestaurantSettingColumn,
@@ -1459,7 +1464,7 @@ async function updateNumericRestaurantSetting(
 
   const payload = {
     restaurant_id: tenantRes.tenant.id,
-    ...(column === 'cancellation_fee' ? { cancellation_fee: parsed } : { min_order_amount: parsed }),
+    min_order_amount: parsed,
     updated_at: new Date().toISOString(),
   } as unknown as TenantInsert<'restaurant_settings_v2'>;
 
@@ -1478,13 +1483,54 @@ async function updateNumericRestaurantSetting(
   return { success: true };
 }
 
-export async function updateCancellationFee(fee: number) {
-  return updateNumericRestaurantSetting(
-    'cancellation_fee',
-    fee,
-    'Invalid cancellation fee',
-    'Failed to save cancellation fee',
+/**
+ * S1-05: persist the owner's cancellation fee policy for the path tenant.
+ * `flat` is a rupee amount capped at the order total at cancel time;
+ * `percentage` is applied to the discounted food subtotal (excluding GST) and
+ * capped at that subtotal.
+ */
+export async function updateCancellationPolicy(
+  type: CancellationFeeType,
+  value: number,
+): Promise<
+  | { success: true; data: { type: CancellationFeeType; value: number } }
+  | { success: false; error: string }
+> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  if (!isCancellationFeeType(type)) {
+    return { success: false, error: 'Invalid cancellation fee type' };
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 9_999_999) {
+    return { success: false, error: 'Invalid cancellation fee' };
+  }
+  if (type === 'percentage' && parsed > 100) {
+    return { success: false, error: 'Cancellation percentage must be between 0 and 100.' };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      cancellation_fee_type: type,
+      cancellation_fee: parsed,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
   );
+  if (error) {
+    logger.error('Failed to save cancellation policy:', error);
+    return { success: false, error: 'Failed to save cancellation policy' };
+  }
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/checkout');
+  return { success: true, data: { type, value: parsed } };
 }
 
 export async function updateMinOrderAmount(minAmount: number) {

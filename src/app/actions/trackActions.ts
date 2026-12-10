@@ -9,7 +9,7 @@ import { customerSessionAllowsOrder } from '@/lib/customerSession';
 import { logger } from '@/lib/logger';
 import { rateLimit } from '@/lib/rateLimit';
 import { CANCEL_FREE_WINDOW_SECONDS, computeCancellationRefund, resolveCancelStage, type CancelRefundPreview } from '@/lib/cancellation';
-import { loadCancellationFee } from '@/lib/orderSettings';
+import { loadCancellationPolicy } from '@/lib/orderSettings';
 import { headers } from 'next/headers';
 import { getClientIp } from '@/lib/clientIp';
 import { decryptDeliveryCode } from '@/lib/deliveryCode';
@@ -91,7 +91,8 @@ async function buildCancelPreview(
     Number.isFinite(nowMs) ? nowMs : Date.now()
   );
 
-  const cancellationFee = stage >= 1 ? await loadCancellationFee(order.restaurant_id) : 0;
+  const cancellationPolicy =
+    stage >= 1 ? await loadCancellationPolicy(order.restaurant_id) : undefined;
 
   const storedTaxAmount = Number(order.tax_amount ?? 0);
   const storedTaxRate = Number(order.tax_rate ?? 0);
@@ -131,7 +132,8 @@ async function buildCancelPreview(
     taxEnabled,
     gstRate,
     taxMode,
-    fee: cancellationFee,
+    policy: cancellationPolicy,
+    cancelledBy: 'customer',
   });
 
   return {
@@ -468,7 +470,7 @@ export async function getOrderTrackingData(
 
   const { data: orderRow, error: orderErr } = await supabaseAdmin
     .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate, delivery_code_required, delivery_code_encrypted, delivery_code_verified_at')
+    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, cancellation_stage, cancellation_fee_amount, cancellation_refund_amount, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate, delivery_code_required, delivery_code_encrypted, delivery_code_verified_at')
     .eq('id', orderId)
     .single();
 

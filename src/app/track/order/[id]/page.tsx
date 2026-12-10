@@ -208,6 +208,8 @@ export default function SingleOrderPage() {
               cancelled_by: 'customer',
               cancellation_stage:
                 res.data?.cancellation_stage ?? prev.cancellation_stage,
+              cancellation_fee_amount:
+                res.data?.cancellation_fee_amount ?? prev.cancellation_fee_amount,
               cancellation_refund_amount:
                 res.data?.cancellation_refund_amount ?? prev.cancellation_refund_amount,
             }
@@ -291,6 +293,7 @@ export default function SingleOrderPage() {
             initialPaymentMethod={order.payment_method}
             refundedAmount={order.refunded_amount}
             initialRefundAmount={order.cancellation_refund_amount}
+            initialCancellationFee={order.cancellation_fee_amount}
             cancelPreview={viewer === 'link' ? null : cancelPreview}
             onRefreshPreview={viewer === 'link' ? undefined : refreshPreview}
             freeWindowSeconds={freeWindowSeconds}

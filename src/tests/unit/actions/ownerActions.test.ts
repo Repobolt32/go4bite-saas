@@ -97,7 +97,7 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateAutoRejectMinutes, updateCancellationFee, updateMinOrderAmount, updateOperatingHours, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateAutoRejectMinutes, updateCancellationPolicy, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { calculateRiderPayout, DEFAULT_RIDER_PAYOUT } from '@/lib/riderPayout';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
@@ -1733,39 +1733,100 @@ describe('ownerActions', () => {
     });
   });
 
-  describe('updateCancellationFee + updateMinOrderAmount', () => {
+  describe('getRestaurantSettings (cancellation policy round-trip)', () => {
+    it('returns the fee type and value for the path tenant', async () => {
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { auto_reject_minutes: 15, min_order_amount: 199 },
+        error: null,
+      });
+      tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
+        data: {
+          auto_reject_minutes: 15,
+          cancellation_fee_type: 'percentage',
+          cancellation_fee: 40,
+          min_order_amount: 199,
+        },
+        error: null,
+      });
+
+      const result = await getRestaurantSettings();
+
+      expect(result).toMatchObject({
+        success: true,
+        data: {
+          cancellation_fee_type: 'percentage',
+          cancellation_fee: 40,
+          min_order_amount: 199,
+        },
+      });
+      expect(tenantMocks.mockTenantSelect).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.stringContaining('cancellation_fee_type'),
+      );
+    });
+  });
+
+  describe('updateCancellationPolicy + updateMinOrderAmount', () => {
     it('rejects a non-admin session', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
       mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
-      await expect(updateCancellationFee(-5)).resolves.toEqual({ success: false, error: 'Unauthorized' });
+      await expect(updateCancellationPolicy('flat', 25)).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized',
+      });
       await expect(updateMinOrderAmount(-5)).resolves.toEqual({ success: false, error: 'Unauthorized' });
       mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: true, session: { role: 'staff' } });
-      await expect(updateCancellationFee(25)).resolves.toEqual({ success: false, error: 'Unauthorized' });
+      await expect(updateCancellationPolicy('percentage', 40)).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized',
+      });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown fee type', async () => {
+      await expect(updateCancellationPolicy('bogus' as never, 25)).resolves.toEqual({
+        success: false,
+        error: 'Invalid cancellation fee type',
+      });
       expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
     });
 
     it('rejects a negative or non-finite fee', async () => {
-      await expect(updateCancellationFee(-1)).resolves.toEqual({ success: false, error: 'Invalid cancellation fee' });
-      await expect(updateCancellationFee(Number.NaN)).resolves.toEqual({ success: false, error: 'Invalid cancellation fee' });
-      await expect(updateCancellationFee(10_000_000)).resolves.toEqual({ success: false, error: 'Invalid cancellation fee' });
+      await expect(updateCancellationPolicy('flat', -1)).resolves.toEqual({
+        success: false,
+        error: 'Invalid cancellation fee',
+      });
+      await expect(updateCancellationPolicy('flat', Number.NaN)).resolves.toEqual({
+        success: false,
+        error: 'Invalid cancellation fee',
+      });
+      await expect(updateCancellationPolicy('flat', 10_000_000)).resolves.toEqual({
+        success: false,
+        error: 'Invalid cancellation fee',
+      });
       expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
     });
 
-    it('rejects a negative or non-finite minimum order value', async () => {
-      await expect(updateMinOrderAmount(-1)).resolves.toEqual({ success: false, error: 'Invalid minimum order value' });
-      await expect(updateMinOrderAmount(Number.NaN)).resolves.toEqual({ success: false, error: 'Invalid minimum order value' });
-      await expect(updateMinOrderAmount(10_000_000)).resolves.toEqual({ success: false, error: 'Invalid minimum order value' });
+    it('rejects a percentage above 100', async () => {
+      await expect(updateCancellationPolicy('percentage', 101)).resolves.toEqual({
+        success: false,
+        error: 'Cancellation percentage must be between 0 and 100.',
+      });
       expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
     });
 
-    it('saves a valid fee to restaurant_settings_v2 for the current tenant', async () => {
-      await expect(updateCancellationFee(25)).resolves.toEqual({ success: true });
+    it('round-trips a percentage policy to restaurant_settings_v2 for the current tenant', async () => {
+      await expect(updateCancellationPolicy('percentage', 40)).resolves.toEqual({
+        success: true,
+        data: { type: 'percentage', value: 40 },
+      });
       expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
       expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
         'restaurant_settings_v2',
         expect.objectContaining({
           restaurant_id: 'tenant-1',
-          cancellation_fee: 25,
+          cancellation_fee_type: 'percentage',
+          cancellation_fee: 40,
           updated_at: expect.any(String),
         }),
         'restaurant_id',
@@ -1773,6 +1834,29 @@ describe('ownerActions', () => {
       expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
       expect(revalidatePath).toHaveBeenCalledWith('/admin/orders');
       expect(revalidatePath).toHaveBeenCalledWith('/checkout');
+    });
+
+    it('round-trips a flat policy to restaurant_settings_v2 for the current tenant', async () => {
+      await expect(updateCancellationPolicy('flat', 25)).resolves.toEqual({
+        success: true,
+        data: { type: 'flat', value: 25 },
+      });
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({
+          restaurant_id: 'tenant-1',
+          cancellation_fee_type: 'flat',
+          cancellation_fee: 25,
+        }),
+        'restaurant_id',
+      );
+    });
+
+    it('rejects a negative or non-finite minimum order value', async () => {
+      await expect(updateMinOrderAmount(-1)).resolves.toEqual({ success: false, error: 'Invalid minimum order value' });
+      await expect(updateMinOrderAmount(Number.NaN)).resolves.toEqual({ success: false, error: 'Invalid minimum order value' });
+      await expect(updateMinOrderAmount(10_000_000)).resolves.toEqual({ success: false, error: 'Invalid minimum order value' });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
     });
 
     it('saves a valid minimum order value to restaurant_settings_v2 for the current tenant', async () => {
@@ -1796,9 +1880,9 @@ describe('ownerActions', () => {
       tenantMocks.mockTenantUpsert
         .mockResolvedValueOnce({ error: { message: 'db timeout' } })
         .mockResolvedValueOnce({ error: { message: 'db timeout' } });
-      await expect(updateCancellationFee(25)).resolves.toEqual({
+      await expect(updateCancellationPolicy('flat', 25)).resolves.toEqual({
         success: false,
-        error: 'Failed to save cancellation fee',
+        error: 'Failed to save cancellation policy',
       });
       await expect(updateMinOrderAmount(199)).resolves.toEqual({
         success: false,
