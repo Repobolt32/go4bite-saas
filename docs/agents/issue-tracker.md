@@ -1,30 +1,32 @@
-# Issue tracker: Local Markdown
+# Issue tracker: GitHub Issues
 
-Issues and specs for this repo live as markdown files in `.scratch/`.
+Tickets live in GitHub Issues, not in files. The autonomous factory reads them directly:
+
+- **Implementer** (`.github/workflows/claude.yml`): triggers on the `ready-for-agent` label, reads the issue, and opens one PR.
+- **Reviewer** (`.github/workflows/agent-review.yml`): reads the issue linked by `Closes #N` in the PR body.
 
 ## Conventions
 
-- One feature per directory: `.scratch/<feature-slug>/`
-- The spec is `.scratch/<feature-slug>/spec.md`
-- Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
-- Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
-- Comments and conversation history append to the bottom of the file under a `## Comments` heading
+- One ticket per GitHub issue. The issue body is the contract; a `## Agent Brief` section (in the body or a comment) overrides it when present.
+- The acceptance-criteria checklist is the behavioral contract. The PR Verification table carries one evidence row per criterion.
+- Triage state is labels, not a `Status:` line. See `triage-labels.md`.
+- Blocking is native GitHub issue dependencies (`issue_dependencies_summary.blocked_by`), not prose. A `**Blocked by:**` line in the body is human context; the frontier guard reads the native edge.
+- Design specs live in `.scratch/<feature-slug>/spec.md`. They are reference material, not tickets; a missing spec path does not make the issue unreadable.
 
-## When a skill says "publish to the issue tracker"
+## When a skill says `publish to the issue tracker`
 
-Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
+Open a GitHub issue. Create `.scratch/<feature-slug>/spec.md` only for a design spec or scratch notes, never as a substitute ticket.
 
-## When a skill says "fetch the relevant ticket"
+## When a skill says `fetch the relevant ticket`
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Run `gh issue view <N> --json title,body,comments,labels`.
 
-## Wayfinding operations
+## PR contract
 
-Used by `/wayfinder`. The **map** is a file with one **child** file per ticket.
+- The body starts with `Closes #<N>`.
+- A `Verification` table has one row per acceptance criterion.
+- The PR carries the `agent:review` label so the cold reviewer runs.
 
-- **Map**: `.scratch/<effort>/map.md` (the Notes / Decisions-so-far / Fog body).
-- **Child ticket**: `.scratch/<effort>/issues/NN-<slug>.md`, numbered from `01`, with the question in the body. A `Type:` line records the ticket type (`research`/`prototype`/`grilling`/`task`); a `Status:` line records `claimed`/`resolved`.
-- **Blocking**: a `Blocked by: NN, NN` line near the top. A ticket is unblocked when every file it lists is `resolved`.
-- **Frontier**: scan `.scratch/<effort>/issues/` for files that are open, unblocked, and unclaimed; first by number wins.
-- **Claim**: set `Status: claimed` and save before any work.
-- **Resolve**: append the answer under an `## Answer` heading, set `Status: resolved`, then append a context pointer (gist + link) to the map's Decisions-so-far in `map.md`.
+## Local planning notes
+
+Design specs and scratch notes may live under `.scratch/<feature-slug>/`. They are not the ticket tracker.
