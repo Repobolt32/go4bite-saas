@@ -62,6 +62,7 @@ nul
 !package-lock.json
 !capacitor.config.json
 !.mcp.json
+!.agents/environment.json
 
 !tsconfig.json
 !next.config.ts
