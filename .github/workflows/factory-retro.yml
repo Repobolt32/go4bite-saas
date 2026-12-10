@@ -49,6 +49,7 @@ jobs:
 
       - name: Run Claude retro
         if: steps.due.outputs.due == 'true'
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -77,3 +78,14 @@ jobs:
             If no candidate is worth changing, do not open an empty PR: comment on the merged PR that triggered this run with the reason, or stop on a manual run. Never merge anything.
 
             After opening the pull request, stop immediately: do not run further checks, do not poll CI, and do not merge. Output the PR URL and finish.
+
+      # Retro runs are long and hit turn caps on their first attempts; without
+      # this, a capped retro leaves nothing behind to diagnose.
+      - name: Save retro transcript (forensics)
+        if: always() && steps.due.outputs.due == 'true' && steps.claude.outputs.execution_file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: retro-transcript-${{ github.run_id }}
+          path: ${{ steps.claude.outputs.execution_file }}
+          if-no-files-found: ignore
+          retention-days: 14
