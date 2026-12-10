@@ -29,7 +29,7 @@ import {
   isWithinOperatingHours,
 } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
+import { getRestoCoordinatesFromDb, getTenantCoordinatesFromDb } from '@/lib/restoLocation';
 import { applyOffers } from '@/lib/offers';
 import { toPaise, fromPaise, computeBillMath } from '@/lib/billMath';
 import { getLicenseState } from '@/lib/license';
@@ -43,8 +43,10 @@ import {
 import {
   getTenantSlugFromHeaders,
   requireTenant,
+  resolveBridgeTenant,
   TenantResolutionError,
 } from '@/lib/tenant';
+import { normalizeTenantSlug } from '@/lib/tenantSlug';
 import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
@@ -58,20 +60,45 @@ import { buildDeliveryCode } from '@/lib/deliveryCode';
  * - On apex requests (no slug header) or outside Next.js request scope, falls back
  *   to the deployment bridge tenant (getDeploymentTenantId).
  */
-async function resolveOrderTenantId(): Promise<string | null> {
+interface ResolvedOrderTenant {
+  id: string;
+  /** 'path' = slug header, 'bridge' = apex deployment tenant. */
+  source: 'path' | 'bridge';
+}
+
+async function resolveOrderTenant(): Promise<ResolvedOrderTenant | null> {
   let slug: string | null = null;
   try {
     slug = await getTenantSlugFromHeaders();
   } catch {
-    return await getDeploymentTenantId();
+    const id = await getDeploymentTenantId();
+    return id ? { id, source: 'bridge' } : null;
   }
 
   if (slug) {
     const tenant = await requireTenant();
-    return tenant.id;
+    return { id: tenant.id, source: 'path' };
   }
 
-  return await getDeploymentTenantId();
+  const id = await getDeploymentTenantId();
+  return id ? { id, source: 'bridge' } : null;
+}
+
+/**
+ * The slug the request tenant resolves to (path slug, or the deployment
+ * bridge's slug on apex). A payload `slug` is only ever compared against this;
+ * it is never used to select a tenant.
+ */
+async function resolveOrderTenantSlug(): Promise<string | null> {
+  try {
+    const slug = await getTenantSlugFromHeaders();
+    if (slug) return (await requireTenant()).slug;
+    const bridge = await resolveBridgeTenant();
+    return bridge?.slug ?? null;
+  } catch (err) {
+    if (err instanceof TenantResolutionError) throw err;
+    return null;
+  }
 }
 
 async function kickWhatsAppOutboxSafe(restaurantId?: string | null): Promise<void> {
@@ -143,7 +170,62 @@ function readPayloadTenant(input: OrderInput): PayloadTenant {
   return { kind: 'present', value: raw.trim() };
 }
 
+type PayloadSlug =
+  | { kind: 'absent' }
+  | { kind: 'invalid' }
+  | { kind: 'present'; value: string };
 
+/**
+ * A slug smuggled into the action payload is never a tenant source either. It
+ * is validated and only allowed to agree with the request tenant's slug.
+ */
+function readPayloadSlug(input: OrderInput): PayloadSlug {
+  const raw = (input as unknown as Record<string, unknown>).slug;
+  if (raw === undefined || raw === null || raw === '') return { kind: 'absent' };
+  if (typeof raw !== 'string') return { kind: 'invalid' };
+  const normalized = normalizeTenantSlug(raw);
+  if (!normalized) return { kind: 'invalid' };
+  return { kind: 'present', value: normalized };
+}
+
+const INVALID_SLUG_ERROR = 'Invalid restaurant slug in order payload.';
+
+async function payloadSlugError(input: OrderInput): Promise<string | null> {
+  const payloadSlug = readPayloadSlug(input);
+  if (payloadSlug.kind === 'invalid') return INVALID_SLUG_ERROR;
+  if (payloadSlug.kind === 'absent') return null;
+
+  const requestSlug = await resolveOrderTenantSlug();
+  if (!requestSlug || requestSlug !== payloadSlug.value) return PAYLOAD_TENANT_ERROR;
+  return null;
+}
+
+interface TenantSettingsV2 {
+  min_order_amount: number | null;
+  open_time: string | null;
+  close_time: string | null;
+  delivery_enabled: boolean;
+  max_delivery_radius: number | null;
+}
+
+/**
+ * Tenant settings v2 is the per-tenant settings source. Fail-open to null so a
+ * missing table/row falls back to the legacy singleton (deployment defaults)
+ * instead of hard-failing checkout.
+ */
+async function loadTenantSettingsV2(tenantId: string): Promise<TenantSettingsV2 | null> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('restaurant_settings_v2')
+      .select('min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius')
+      .eq('restaurant_id', tenantId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return data as TenantSettingsV2;
+  } catch {
+    return null;
+  }
+}
 
 export type OrderInput = {
   customer_name: string;
@@ -228,36 +310,52 @@ type ComputedOrderPricing =
 
 async function computeOrderPricing(
   input: OrderInput,
-  restaurantId?: string | null
+  tenant?: ResolvedOrderTenant | null
 ): Promise<ComputedOrderPricing> {
-  let resolvedRestaurantId = restaurantId;
-  if (resolvedRestaurantId === undefined) {
+  let resolvedTenant: ResolvedOrderTenant | null;
+  if (tenant === undefined) {
     try {
-      resolvedRestaurantId = await resolveOrderTenantId();
+      resolvedTenant = await resolveOrderTenant();
     } catch (err) {
       if (err instanceof TenantResolutionError) {
         return { ok: false, error: err.message };
       }
-      resolvedRestaurantId = null;
+      resolvedTenant = null;
     }
+  } else {
+    resolvedTenant = tenant;
   }
+
+  // A missing tenant fails closed: pricing never reads the global catalog nor
+  // falls back to the deployment tenant on a slug-routed checkout.
+  if (!resolvedTenant) {
+    return { ok: false, error: NO_TENANT_ERROR };
+  }
+  const resolvedRestaurantId = resolvedTenant.id;
+  const isDeploymentBridgeTenant = resolvedTenant.source === 'bridge';
 
   // Fetch actual menu item prices from DB to prevent client-side price tampering
   const menuItemIds = input.items.map(item => item.id);
 
-  const profilePromise = resolvedRestaurantId
-    ? supabaseAdmin
-        .from('restaurant_profile')
-        .select('tax_enabled, gst_rate')
-        .eq('restaurant_id', resolvedRestaurantId)
-        .maybeSingle()
-    : Promise.resolve({ data: null, error: null });
+  const profilePromise = supabaseAdmin
+    .from('restaurant_profile')
+    .select('tax_enabled, gst_rate')
+    .eq('restaurant_id', resolvedRestaurantId)
+    .maybeSingle();
 
-  // One round trip instead of five: these reads are independent (validation
-  // order below is unchanged) so they are fetched concurrently.
-  const [menuRes, offersRes, settingsRes, appSettingsRes, profileRes] = await Promise.all([
-    supabaseAdmin.from('menu_items').select('id, price, name').eq('is_available', true).in('id', menuItemIds),
-    supabaseAdmin.from('offers').select('*').eq('active', true),
+  // S1-02: every catalog/settings read is scoped to the order tenant. The menu
+  // and offers queries filter by restaurant_id; availability/active are applied
+  // in memory so a row from another tenant can never be priced even if a caller
+  // tampers with item ids. Delivery-fee slab values remain deployment-global in
+  // this slice (recorded limitation), so app_settings is still the slab source.
+  const [menuRes, offersRes, settingsV2, settingsRes, appSettingsRes, profileRes] = await Promise.all([
+    supabaseAdmin
+      .from('menu_items')
+      .select('id, price, name, is_available')
+      .eq('restaurant_id', resolvedRestaurantId)
+      .in('id', menuItemIds),
+    supabaseAdmin.from('offers').select('*').eq('restaurant_id', resolvedRestaurantId),
+    loadTenantSettingsV2(resolvedRestaurantId),
     supabaseAdmin.from('restaurant_settings').select('min_order_amount, open_time, close_time').eq('id', 1).single(),
     supabaseAdmin.from('app_settings').select('delivery_enabled, max_delivery_radius, delivery_fee_upto_2_km, delivery_fee_upto_3_km, delivery_fee_upto_5_km, delivery_fee_after_5_base, delivery_fee_after_5_per_km').eq('id', 'global').single(),
     profilePromise,
@@ -272,10 +370,13 @@ async function computeOrderPricing(
   const taxEnabled = profile?.tax_enabled === true;
   const gstRate = taxEnabled ? (Number(profile?.gst_rate) > 0 ? Number(profile?.gst_rate) : 5) : 0;
 
-  const { data: menuItems, error: menuError } = menuRes;
+  const { data: menuRows, error: menuError } = menuRes;
+  const menuItems = (menuRows || []).filter(
+    (row) => (row as { is_available?: boolean | null }).is_available !== false
+  );
 
-  if (menuError || !menuItems || menuItems.length !== menuItemIds.length) {
-    const availableIds = new Set((menuItems || []).map(m => m.id));
+  if (menuError || menuItems.length !== menuItemIds.length) {
+    const availableIds = new Set(menuItems.map(m => m.id));
     const unavailableNames = [
       ...new Set(
         input.items
@@ -312,19 +413,31 @@ async function computeOrderPricing(
     return { ok: false, error: 'Order total must be greater than zero' };
   }
 
-  // Filter active offers by time window
+  // Filter active offers by time window. The tenant filter is in the query; the
+  // active flag is re-checked here so a non-tenant caller cannot smuggle one in.
   const { data: activeOffers } = offersRes;
 
   const now = new Date();
-  const validOffers: OrderOfferFilter[] = (activeOffers || []).filter(offer => {
-    if (offer.start_time && now < new Date(offer.start_time)) return false;
-    if (offer.end_time && now > new Date(offer.end_time)) return false;
-    return true;
-  }).map(o => ({ id: o.id, type: o.type as 'discount_percent' | 'free_delivery', config: o.config as { percent?: number; max_amount?: number; threshold?: number } }));
+  const validOffers: OrderOfferFilter[] = (activeOffers || [])
+    .filter(offer => (offer as { active?: boolean | null }).active !== false)
+    .filter(offer => {
+      if (offer.start_time && now < new Date(offer.start_time)) return false;
+      if (offer.end_time && now > new Date(offer.end_time)) return false;
+      return true;
+    })
+    .map(o => ({ id: o.id, type: o.type as 'discount_percent' | 'free_delivery', config: o.config as { percent?: number; max_amount?: number; threshold?: number } }));
 
   // Check restaurant settings before creating order (operating hours, min order amount).
-  // Spec D1: the on/off gate is delivery_enabled below (single source of truth).
-  const { data: settings } = settingsRes;
+  // restaurant_settings_v2 is the per-tenant source; the legacy singleton is a
+  // deployment-default fallback only when the tenant has no v2 row yet.
+  const legacySettings = settingsRes.data;
+  const settings = settingsV2
+    ? {
+        open_time: settingsV2.open_time,
+        close_time: settingsV2.close_time,
+        min_order_amount: settingsV2.min_order_amount,
+      }
+    : legacySettings;
 
   if (settings) {
     if (!isWithinOperatingHours(settings.open_time, settings.close_time)) {
@@ -337,29 +450,53 @@ async function computeOrderPricing(
     }
   }
 
-  // Check app-level serviceability settings (delivery toggle + radius)
+  // Check serviceability settings (delivery toggle + radius). The tenant's v2
+  // row wins; app_settings remains the deployment-wide fallback.
   const { data: appSettings } = appSettingsRes;
   const feeConfig = appSettings ? deliveryFeeConfigFromRow(appSettings) : undefined;
 
-  if (appSettings && appSettings.delivery_enabled === false) {
-    logger.warn('[createOrder] FAILURE: Delivery is disabled in app_settings');
+  const deliveryEnabled = settingsV2
+    ? settingsV2.delivery_enabled !== false
+    : !(appSettings && appSettings.delivery_enabled === false);
+  if (!deliveryEnabled) {
+    logger.warn('[createOrder] FAILURE: Delivery is disabled');
     return { ok: false, error: 'Delivery is currently disabled. Please check back later.' };
   }
+
+  const maxDeliveryRadius = settingsV2
+    ? Number(settingsV2.max_delivery_radius ?? 0)
+    : Number(appSettings?.max_delivery_radius ?? 0);
 
   // Compute route and delivery fee server-side
   if (!isValidLatLng(input.lat, input.lng)) {
     return { ok: false, error: 'Delivery coordinates are required and must be valid coordinates' };
   }
 
-  let restoCoords: { lat: number; lng: number };
+  // S1-02: the delivery origin is the order tenant's own coordinates. The
+  // legacy app_settings/env origin is only a fallback for the deployment tenant
+  // (apex bridge), never for another tenant.
+  let restoCoords: { lat: number; lng: number } | null = null;
   try {
-    restoCoords = await getRestoCoordinatesFromDb();
+    restoCoords = await getTenantCoordinatesFromDb(resolvedRestaurantId);
   } catch {
+    restoCoords = null;
+  }
+  if (!restoCoords && isDeploymentBridgeTenant) {
+    // The legacy app_settings/env origin belongs to the deployment tenant; it
+    // is never used for a slug-routed tenant.
+    try {
+      restoCoords = await getRestoCoordinatesFromDb();
+    } catch {
+      restoCoords = null;
+    }
+  }
+  if (!restoCoords) {
     return { ok: false, error: 'Restaurant location not configured. Contact support.' };
   }
-  const legKey = legRouteKey(restoCoords, { lat: input.lat, lng: input.lng });
+  const origin: { lat: number; lng: number } = restoCoords;
+  const legKey = legRouteKey(origin, { lat: input.lat, lng: input.lng });
   const routeData = await fetchLegRouteCached(legKey, () =>
-    getGoogleMapsRouteData(restoCoords.lat, restoCoords.lng, input.lat, input.lng)
+    getGoogleMapsRouteData(origin.lat, origin.lng, input.lat, input.lng)
   );
   if (!routeData) {
     logger.warn('[createOrder] FAILURE: Could not calculate delivery route. Google Maps unavailable.');
@@ -394,9 +531,9 @@ async function computeOrderPricing(
 
   let deliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
 
-  // Enforce max delivery radius
-  if (appSettings?.max_delivery_radius && distanceKm > appSettings.max_delivery_radius) {
-    logger.warn(`[createOrder] FAILURE: Distance ${distanceKm}km exceeds max radius ${appSettings.max_delivery_radius}km`);
+  // Enforce max delivery radius (tenant settings when present).
+  if (maxDeliveryRadius > 0 && distanceKm > maxDeliveryRadius) {
+    logger.warn(`[createOrder] FAILURE: Distance ${distanceKm}km exceeds max radius ${maxDeliveryRadius}km`);
     return { ok: false, error: 'Delivery address is outside our service area.' };
   }
 
@@ -479,18 +616,30 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
     return { success: false, error: 'Too many price checks from this network. Please try again in 1 minute.' };
   }
 
-  let restaurantId: string | null = null;
+  let tenant: ResolvedOrderTenant | null = null;
   try {
-    restaurantId = await resolveOrderTenantId();
+    tenant = await resolveOrderTenant();
   } catch (err) {
     if (err instanceof TenantResolutionError) {
       return { success: false, error: err.message };
     }
-    restaurantId = null;
+    tenant = null;
+  }
+  const restaurantId = tenant?.id ?? null;
+
+  // Payload tenant/slug are never tenant sources; reject disagreement outright.
+  const payloadTenant = readPayloadTenant(input);
+  if (payloadTenant.kind === 'invalid') {
+    return { success: false, error: 'Invalid restaurant in order payload' };
+  }
+  if (payloadTenant.kind === 'present' && (!restaurantId || payloadTenant.value !== restaurantId)) {
+    return { success: false, error: PAYLOAD_TENANT_ERROR };
   }
 
   try {
-    const pricing = await computeOrderPricing(input, restaurantId);
+    const slugError = await payloadSlugError(input);
+    if (slugError) return { success: false, error: slugError };
+    const pricing = await computeOrderPricing(input, tenant);
     if (!pricing.ok) return { success: false, error: pricing.error };
     return {
       success: true,
@@ -504,6 +653,9 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
       },
     };
   } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: err.message };
+    }
     logger.error('[quoteOrder] Unexpected error:', err);
     return { success: false, error: 'Internal Server Error' };
   }
@@ -515,9 +667,9 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
  * Saves the order in Supabase BEFORE any payment is initialized.
  */
 export async function createOrder(input: OrderInput) {
-  let restaurantId: string | null = null;
+  let tenant: ResolvedOrderTenant | null = null;
   try {
-    restaurantId = await resolveOrderTenantId();
+    tenant = await resolveOrderTenant();
   } catch (err) {
     logger.error('[createOrder] tenant resolution failed:', err);
     return {
@@ -528,9 +680,10 @@ export async function createOrder(input: OrderInput) {
           : 'Payment tenant not configured',
     };
   }
+  const restaurantId = tenant?.id ?? null;
 
   // S1-01: an order must never be created without a server-resolved tenant.
-  if (!restaurantId) {
+  if (!tenant || !restaurantId) {
     logger.error('[createOrder] refusal: no tenant resolved for this request');
     return { success: false, error: NO_TENANT_ERROR };
   }
@@ -543,6 +696,20 @@ export async function createOrder(input: OrderInput) {
   if (payloadTenant.kind === 'present' && payloadTenant.value !== restaurantId) {
     logger.warn('[createOrder] refusal: payload tenant does not match request tenant');
     return { success: false, error: PAYLOAD_TENANT_ERROR };
+  }
+
+  try {
+    const slugError = await payloadSlugError(input);
+    if (slugError) {
+      logger.warn('[createOrder] refusal: payload slug does not match request tenant');
+      return { success: false, error: slugError };
+    }
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: err.message };
+    }
+    logger.error('[createOrder] payload slug check failed:', err);
+    return { success: false, error: 'Internal Server Error' };
   }
 
   logger.log(`[createOrder] ENTRY: Starting order, total: ${input.total_amount}`);
@@ -619,7 +786,7 @@ export async function createOrder(input: OrderInput) {
       return { success: false, error: 'Too many order attempts. Please try again in 1 minute.' };
     }
 
-    const pricing = await computeOrderPricing(input, restaurantId);
+    const pricing = await computeOrderPricing(input, tenant);
     if (!pricing.ok) {
       return { success: false, error: pricing.error };
     }
@@ -1038,6 +1205,9 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback):
           payment_status: 'paid',
           order_status: 'confirmed',
           razorpay_payment_id,
+          // S1-02: capture time is server-written, never client-supplied. It is
+          // also the release anchor for the owner bell.
+          paid_at: new Date().toISOString(),
           cancelled_by: null,
           cancel_reason: null,
         })
@@ -1106,13 +1276,15 @@ export async function verifyPaymentSignature(response: RazorpayPaymentCallback):
 
     logger.log(`[verifyPaymentSignature] Updating DB to mark order ${order.id} as paid...`);
 
-    // Mark as paid — DB as Source of Truth
+    // Mark as paid — DB as Source of Truth. The server records the capture
+    // time; a client can never supply or influence it.
     const { data: updatedOrder, error: updateError } = await supabaseAdmin
       .from('orders')
       .update({
         payment_status: 'paid',
         order_status: 'confirmed',
         razorpay_payment_id,
+        paid_at: new Date().toISOString(),
       })
       .eq('id', order.id)
       .in('payment_status', ['pending', 'failed'])

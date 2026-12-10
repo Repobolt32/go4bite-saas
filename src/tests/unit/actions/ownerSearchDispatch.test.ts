@@ -17,6 +17,27 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+const tenantMock = vi.hoisted(() => ({
+  requireTenant: vi.fn(async () => ({
+    id: 'tenant-1',
+    slug: 'demo',
+    name: 'Demo',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  })),
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenant: tenantMock.requireTenant,
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+vi.mock('@/lib/razorpayCredentials', () => ({
+  getDeploymentTenantId: vi.fn(async () => null),
+  PaymentTenantError: class PaymentTenantError extends Error {},
+}));
+
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
 }));
@@ -45,28 +66,32 @@ import {
   dispatchOrder,
   getRiderInfoById,
 } from '@/app/actions/ownerActions';
+import { requireTenant, TenantResolutionError } from '@/lib/tenant';
 import { buildOrderSearchOrClause } from '@/lib/orderSearch';
 
 const ORDER_ID = '11111111-2222-3333-4444-555555555555';
 const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const BATCH_ID = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
 
-// Awaitable + chainable terminal for the list query
-// (select -> is -> order -> limit -> [eq | lte | or]).
+// Awaitable + chainable list query fake:
+// select -> eq -> is -> order -> limit -> [eq | lte | or].
 function listTerminal(captured: { orClause?: string; eqArgs: unknown[][] }) {
-  const terminal = {
-    eq: (...args: unknown[]) => {
-      captured.eqArgs.push(args);
-      return terminal;
-    },
-    lte: () => terminal,
-    or: (clause: string) => {
-      captured.orClause = clause;
-      return Promise.resolve({ data: [], error: null });
-    },
-    then: (onFulfilled: (v: { data: never[]; error: null }) => unknown) =>
-      Promise.resolve({ data: [], error: null }).then(onFulfilled),
+  const terminal: Record<string, unknown> = {};
+  terminal.select = () => terminal;
+  terminal.eq = (...args: unknown[]) => {
+    captured.eqArgs.push(args);
+    return terminal;
   };
+  terminal.is = () => terminal;
+  terminal.order = () => terminal;
+  terminal.limit = () => terminal;
+  terminal.lte = () => terminal;
+  terminal.or = (clause: string) => {
+    captured.orClause = clause;
+    return terminal;
+  };
+  terminal.then = (onFulfilled: (v: { data: never[]; error: null }) => unknown) =>
+    Promise.resolve({ data: [], error: null }).then(onFulfilled);
   return terminal;
 }
 
@@ -86,9 +111,7 @@ describe('getOrdersForOwner query filter', () => {
 
   it('should apply the sanitized .or() clause when a query is given', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
-    mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
-    });
+    mocks.mockFrom.mockReturnValue(listTerminal(captured));
 
     const result = await getOrdersForOwner(undefined, '999 ,(744');
 
@@ -100,9 +123,7 @@ describe('getOrdersForOwner query filter', () => {
 
   it('should not add any .or() clause without a query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
-    mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
-    });
+    mocks.mockFrom.mockReturnValue(listTerminal(captured));
 
     await getOrdersForOwner();
     expect(captured.orClause).toBeUndefined();
@@ -110,13 +131,33 @@ describe('getOrdersForOwner query filter', () => {
 
   it('should keep the status filter working alongside the query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
-    mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
-    });
+    mocks.mockFrom.mockReturnValue(listTerminal(captured));
 
     await getOrdersForOwner('ready', '999');
     expect(captured.eqArgs).toContainEqual(['order_status', 'ready']);
     expect(captured.orClause).toBe(buildOrderSearchOrClause('999'));
+  });
+
+  it('S1-02: scopes the owner order list to the path tenant', async () => {
+    const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
+    mocks.mockFrom.mockReturnValue(listTerminal(captured));
+
+    const result = await getOrdersForOwner();
+
+    expect(result.success).toBe(true);
+    expect(captured.eqArgs).toContainEqual(['restaurant_id', 'tenant-1']);
+  });
+
+  it('S1-02: fails closed instead of listing every tenant when none resolves', async () => {
+    vi.mocked(requireTenant).mockRejectedValueOnce(
+      new TenantResolutionError('Unknown restaurant')
+    );
+
+    const result = await getOrdersForOwner();
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Unknown restaurant');
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
   });
 });
 

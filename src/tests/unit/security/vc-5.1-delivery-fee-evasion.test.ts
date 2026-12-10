@@ -31,6 +31,16 @@ vi.mock('@/lib/license', () => ({
   getLicenseState: vi.fn().mockResolvedValue('active'),
 }));
 
+vi.mock('@/lib/razorpayCredentials', () => ({
+  PaymentTenantError: class PaymentTenantError extends Error {},
+  getDeploymentTenantId: vi.fn(async () => 'tenant-a'),
+  resolveRazorpayCredentials: vi.fn(async () => ({
+    keyId: 'rzp_test_unit',
+    keySecret: 'test_secret',
+    webhookSecret: 'whsec_test',
+  })),
+}));
+
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn().mockReturnValue({ allowed: true }),
 }));

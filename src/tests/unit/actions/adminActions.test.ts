@@ -108,6 +108,8 @@ import {
   deleteCategory,
   deleteMenuItem,
   uploadDishImage,
+  getAdminOrderById,
+  getTodayCancelledOrders,
 } from '@/app/actions/adminActions';
 
 const VALID_ORDER = 'a1b2c3d4-e5f6-7890-1234-567890abcdef';
@@ -1261,6 +1263,45 @@ describe('adminActions', () => {
       expect(result.success).toBe(false);
       expect(result.error).toBe('No valid fields to update.');
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('S1-02 tenant-scoped order reads', () => {
+    it('getAdminOrderById filters by the path tenant', async () => {
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER, restaurant_id: 'tenant-a', items: [] },
+        error: null,
+      });
+
+      const order = await getAdminOrderById(VALID_ORDER);
+
+      expect(order?.id).toBe(VALID_ORDER);
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', 'tenant-a');
+    });
+
+    it('getAdminOrderById returns null when the order is not under this tenant', async () => {
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: null,
+        error: { code: 'PGRST116', message: '0 rows' },
+      });
+
+      expect(await getAdminOrderById(VALID_ORDER)).toBeNull();
+    });
+
+    it('getTodayCancelledOrders filters by the path tenant', async () => {
+      const chain: Record<string, unknown> = {};
+      chain.select = vi.fn(() => chain);
+      chain.eq = vi.fn(() => chain);
+      chain.gte = vi.fn(() => chain);
+      chain.order = vi.fn(() => chain);
+      chain.then = (resolve: (value: { data: unknown[]; error: null }) => void) =>
+        resolve({ data: [], error: null });
+      mocks.mockFrom.mockReturnValue(chain);
+
+      const rows = await getTodayCancelledOrders();
+
+      expect(rows).toEqual([]);
+      expect(chain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-a');
     });
   });
 });

@@ -5,6 +5,7 @@ import { verifyAdminSession } from '@/lib/auth';
 import { revalidatePath } from 'next/cache';
 import { logger } from '@/lib/logger';
 import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
+import { getTenantSlugFromHeaders, requireTenant } from '@/lib/tenant';
 import { headers } from 'next/headers';
 import { getClientIp } from '@/lib/clientIp';
 import { rateLimit } from '@/lib/rateLimit';
@@ -343,9 +344,18 @@ export async function saveRestaurantLocation(input: { lat: number; lng: number }
     return { success: false, error: 'Enter a valid restaurant latitude and longitude.' };
   }
 
+  // S1-02: the location belongs to the path tenant; the deployment bridge is
+  // only the apex fallback.
   let tenantId: string | null;
+  let isDeploymentTenant = false;
   try {
-    tenantId = await getDeploymentTenantId();
+    const slug = await getTenantSlugFromHeaders().catch(() => null);
+    if (slug) {
+      tenantId = (await requireTenant()).id;
+    } else {
+      tenantId = await getDeploymentTenantId();
+      isDeploymentTenant = true;
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to resolve tenant';
     logger.error('saveRestaurantLocation tenant resolution failed:', err);
@@ -360,15 +370,19 @@ export async function saveRestaurantLocation(input: { lat: number; lng: number }
   }
 
   try {
-    const { error } = await supabaseAdmin.from('app_settings').upsert({
-      id: '1',
-      resto_lat: input.lat,
-      resto_lng: input.lng,
-    });
+    // app_settings is the deployment-global legacy fallback; a path tenant must
+    // never rewrite another tenant's fallback location.
+    if (isDeploymentTenant) {
+      const { error } = await supabaseAdmin.from('app_settings').upsert({
+        id: '1',
+        resto_lat: input.lat,
+        resto_lng: input.lng,
+      });
 
-    if (error) {
-      logger.error('Failed to save restaurant location:', error);
-      return { success: false, error: error.message };
+      if (error) {
+        logger.error('Failed to save restaurant location:', error);
+        return { success: false, error: error.message };
+      }
     }
 
     const { error: restaurantError } = await supabaseAdmin
@@ -378,7 +392,7 @@ export async function saveRestaurantLocation(input: { lat: number; lng: number }
         longitude: input.lng,
         updated_at: new Date().toISOString(),
       })
-      .eq('restaurant_id', tenantId);
+      .eq('id', tenantId);
 
     if (restaurantError) {
       logger.error('Failed to sync restaurant location:', restaurantError);

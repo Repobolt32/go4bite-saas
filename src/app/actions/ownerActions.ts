@@ -35,6 +35,7 @@ import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
 import { tenantDb, type TenantInsert } from '@/lib/tenantDb';
+import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 
 async function resolveAdminTenant(): Promise<
   { ok: true; tenant: Tenant } | { ok: false; error: string }
@@ -47,6 +48,34 @@ async function resolveAdminTenant(): Promise<
       return { ok: false, error: 'Unknown restaurant' };
     }
     throw err;
+  }
+}
+
+/**
+ * Tenant scope for owner reads. The path tenant is authoritative; apex
+ * deployments (until the P6 cutover) may use the deployment tenant bridge.
+ * When neither resolves, reads fail closed instead of returning every tenant's
+ * rows.
+ */
+async function resolveOwnerReadTenant(): Promise<
+  { ok: true; tenantId: string } | { ok: false; error: string }
+> {
+  try {
+    const tenant = await requireTenant();
+    return { ok: true, tenantId: tenant.id };
+  } catch (err) {
+    // An unresolvable/suspended path tenant fails closed; only an apex request
+    // (no path tenant) may use the deployment bridge.
+    if (err instanceof TenantResolutionError && err.message !== 'No tenant in request path') {
+      return { ok: false, error: 'Unknown restaurant' };
+    }
+    try {
+      const deploymentTenantId = await getDeploymentTenantId();
+      if (deploymentTenantId) return { ok: true, tenantId: deploymentTenantId };
+    } catch {
+      // No deployment bridge available: fail closed below.
+    }
+    return { ok: false, error: 'Unknown restaurant' };
   }
 }
 
@@ -1158,10 +1187,13 @@ export async function getAutoCompletedOrders(): Promise<AutoCompletedOrder[]> {
   try {
     const auth = await verifyAdminSession();
     if (!auth.success) return [];
+    const tenantRes = await resolveOwnerReadTenant();
+    if (!tenantRes.ok) return [];
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const { data, error } = await supabaseAdmin
       .from('orders')
       .select('id, auto_completed_at')
+      .eq('restaurant_id', tenantRes.tenantId)
       .not('auto_completed_at', 'is', null)
       .gte('auto_completed_at', since)
       .order('auto_completed_at', { ascending: false })
@@ -1554,9 +1586,13 @@ export async function getOrdersForOwner(statusFilter?: string, query?: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const tenantRes = await resolveOwnerReadTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
   let queryBuilder = supabaseAdmin
     .from('orders')
     .select('*')
+    .eq('restaurant_id', tenantRes.tenantId)
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .limit(50);
@@ -1587,11 +1623,15 @@ export async function getConfirmedOrders() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const tenantRes = await resolveOwnerReadTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
   // Demo: 30-second grace period filter for confirmed orders (can be changed to 15s/30s later)
   const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString();
   const { data } = await supabaseAdmin
     .from('orders')
     .select('*')
+    .eq('restaurant_id', tenantRes.tenantId)
     .is('deleted_at', null)
     .eq('order_status', 'confirmed')
     .lte('created_at', thirtySecondsAgo)
@@ -1804,11 +1844,15 @@ export async function getOrderPickupCode(orderId: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+  const tenantRes = await resolveOwnerReadTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
   try {
     const { data: order, error: orderErr } = await supabaseAdmin
       .from('orders')
       .select('order_status, restaurant_id')
       .eq('id', orderId)
+      .eq('restaurant_id', tenantRes.tenantId)
       .single();
 
     if (orderErr || !order) return { success: false, error: 'Order not found' };
@@ -1855,10 +1899,13 @@ export async function getOrderPickupCode(orderId: string) {
 export async function getPendingReturnOrderIds(): Promise<{ success: boolean; data?: string[]; error?: string }> {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
+  const tenantRes = await resolveOwnerReadTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
   try {
     const { data, error } = await supabaseAdmin
       .from('order_returns')
       .select('order_id')
+      .eq('restaurant_id', tenantRes.tenantId)
       .eq('status', 'pending');
     if (error) return { success: false, error: error.message };
     return { success: true, data: (data ?? []).map((r) => r.order_id) };

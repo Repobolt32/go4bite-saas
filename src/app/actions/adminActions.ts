@@ -7,6 +7,7 @@ import { isValidUUID, isValidMenuItemId } from '@/lib/validation';
 import { requireTenant, TenantResolutionError } from '@/lib/tenant';
 import type { Tenant } from '@/lib/tenant';
 import { tenantDb } from '@/lib/tenantDb';
+import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 import { logger } from '@/lib/logger';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -32,6 +33,32 @@ function sanitizeTags(input: unknown): string[] {
       .map((t) => t.trim().slice(0, 60))
       .filter(Boolean)
   )).slice(0, 10);
+}
+
+/**
+ * Tenant scope for admin/owner reads: path tenant first, apex deployment bridge
+ * only as a fallback. Reads fail closed when neither resolves.
+ */
+async function resolveAdminReadTenant(): Promise<
+  { ok: true; tenantId: string } | { ok: false; error: string }
+> {
+  try {
+    const tenant = await requireTenant();
+    return { ok: true, tenantId: tenant.id };
+  } catch (err) {
+    // An unresolvable/suspended path tenant fails closed; only an apex request
+    // (no path tenant) may use the deployment bridge.
+    if (err instanceof TenantResolutionError && err.message !== 'No tenant in request path') {
+      return { ok: false, error: 'Unknown restaurant' };
+    }
+    try {
+      const deploymentTenantId = await getDeploymentTenantId();
+      if (deploymentTenantId) return { ok: true, tenantId: deploymentTenantId };
+    } catch {
+      // No deployment bridge available: fail closed below.
+    }
+    return { ok: false, error: 'Unknown restaurant' };
+  }
 }
 
 const VALID_ORDER_TRANSITIONS: Record<string, string[]> = {
@@ -978,10 +1005,14 @@ export async function getAdminOrderById(orderId: string): Promise<OrderRecord | 
   if (!auth.success) return null;
   if (!isValidUUID(orderId)) return null;
 
+  const tenantRes = await resolveAdminReadTenant();
+  if (!tenantRes.ok) return null;
+
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select('*')
     .eq('id', orderId)
+    .eq('restaurant_id', tenantRes.tenantId)
     .single();
 
   if (error || !data) return null;
@@ -992,12 +1023,16 @@ export async function getTodayCancelledOrders(): Promise<OrderRow[]> {
   const auth = await verifyAdminSession();
   if (!auth.success) return [];
 
+  const tenantRes = await resolveAdminReadTenant();
+  if (!tenantRes.ok) return [];
+
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select('id, friendly_id, customer_name, customer_phone, order_status, cancelled_by, cancel_reason, customer_help_message, created_at')
+    .eq('restaurant_id', tenantRes.tenantId)
     .eq('order_status', 'cancelled')
     .gte('created_at', startOfToday.toISOString())
     .order('created_at', { ascending: false });

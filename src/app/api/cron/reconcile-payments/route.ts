@@ -114,7 +114,13 @@ export async function GET(req: NextRequest) {
         const { error: updateError, count } = await supabaseAdmin
           .from('orders')
           .update(
-            { payment_status: 'paid', order_status: 'confirmed', razorpay_payment_id: provider!.id },
+            {
+              payment_status: 'paid',
+              order_status: 'confirmed',
+              razorpay_payment_id: provider!.id,
+              // S1-02: the verified capture stamps the server capture time.
+              paid_at: new Date().toISOString(),
+            },
             { count: 'exact' },
           )
           .eq('id', o.id)

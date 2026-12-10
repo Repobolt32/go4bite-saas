@@ -75,6 +75,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 
 vi.mock('@/lib/restoLocation', () => ({
   getRestoCoordinatesFromDb: vi.fn().mockResolvedValue({ lat: 24.8, lng: 85.0 }),
+  getTenantCoordinatesFromDb: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('@/lib/deliveryFeeConfig', () => ({
@@ -108,9 +109,17 @@ vi.mock('next/cache', () => ({
 }));
 
 import { createOrder } from '@/app/actions/orderActions';
+import { getGoogleMapsRouteData } from '@/lib/distanceRoutes';
+import { TenantResolutionError } from '@/lib/tenant';
+import { getTenantCoordinatesFromDb } from '@/lib/restoLocation';
 
 type Filter = { column: string; value: unknown };
 let orderFilters: Filter[] = [];
+let menuFilters: Filter[] = [];
+let offersFilters: Filter[] = [];
+let settingsV2Filters: Filter[] = [];
+let menuRowsByTenant: Map<string, Array<{ id: string; price: number; name: string }>>;
+let settingsV2ByTenant: Map<string, { min_order_amount: number; open_time: string | null; close_time: string | null; delivery_enabled: boolean; max_delivery_radius: number }>;
 let existingOrderLookupEnabled = false;
 
 function ordersBuilder() {
@@ -142,20 +151,44 @@ function installDb() {
     if (table === 'menu_items') {
       return {
         select: () => ({
-          eq: () => ({
-            in: () =>
-              Promise.resolve({
-                data: [{ id: ITEM_ID, price: 200, name: 'Paneer Bowl' }],
-                error: null,
-              }),
-          }),
+          eq: (column: string, value: unknown) => {
+            menuFilters.push({ column, value });
+            return {
+              in: () =>
+                Promise.resolve({
+                  data: menuRowsByTenant.get(String(value)) ?? [
+                    { id: ITEM_ID, price: 200, name: 'Paneer Bowl' },
+                  ],
+                  error: null,
+                }),
+            };
+          },
         }),
       };
     }
     if (table === 'offers') {
       return {
         select: () => ({
-          eq: () => Promise.resolve({ data: [], error: null }),
+          eq: (column: string, value: unknown) => {
+            offersFilters.push({ column, value });
+            return Promise.resolve({ data: [], error: null });
+          },
+        }),
+      };
+    }
+    if (table === 'restaurant_settings_v2') {
+      return {
+        select: () => ({
+          eq: (column: string, value: unknown) => {
+            settingsV2Filters.push({ column, value });
+            return {
+              maybeSingle: () =>
+                Promise.resolve({
+                  data: settingsV2ByTenant.get(String(value)) ?? null,
+                  error: null,
+                }),
+            };
+          },
         }),
       };
     }
@@ -213,7 +246,17 @@ describe('S1-01: createOrder tenant ownership', () => {
     process.env.NEXT_PUBLIC_RESTO_ID = 'resto-bridge';
 
     existingOrderLookupEnabled = false;
+    menuFilters = [];
+    offersFilters = [];
+    settingsV2Filters = [];
+    menuRowsByTenant = new Map([
+      [TENANT_A, [{ id: ITEM_ID, price: 200, name: 'Paneer Bowl' }]],
+      [TENANT_B, [{ id: ITEM_ID, price: 200, name: 'Paneer Bowl' }]],
+    ]);
+    settingsV2ByTenant = new Map();
+    vi.mocked(getTenantCoordinatesFromDb).mockResolvedValue(null);
     tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(null);
+    tenantMocks.requireTenant.mockReset();
     credMocks.getDeploymentTenantId.mockResolvedValue(TENANT_A);
     installDb();
     mocks.mockRpc.mockImplementation(async (_fn: string, args: { p_order: { id?: string } }) => ({
@@ -296,5 +339,118 @@ describe('S1-01: createOrder tenant ownership', () => {
     expect(result.success).toBe(true);
     expect(result.data?.id).toBe(EXISTING_ORDER_ID);
     expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // S1-02: tenant-scoped checkout and per-tenant customer identity.
+  // -------------------------------------------------------------------------
+
+  function mockPathTenant(slug: string, id: string) {
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(slug);
+    tenantMocks.requireTenant.mockResolvedValue({
+      id,
+      slug,
+      name: `Tenant ${slug}`,
+      status: 'active',
+      timezone: 'Asia/Kolkata',
+      currency: 'INR',
+    });
+    // A path tenant must price from its own coordinates, never the bridge.
+    vi.mocked(getTenantCoordinatesFromDb).mockResolvedValue({ lat: 24.8, lng: 85.0 });
+  }
+
+  it('rejects a payload slug that disagrees with the path tenant', async () => {
+    mockPathTenant('tenant-a', TENANT_A);
+
+    const result = await createOrder({
+      ...VALID_INPUT,
+      slug: 'tenant-b',
+    } as OrderInput & { slug: string });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('does not match the request tenant');
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('accepts a payload slug that agrees with the path tenant (never uses it)', async () => {
+    mockPathTenant('tenant-a', TENANT_A);
+
+    const result = await createOrder({
+      ...VALID_INPUT,
+      slug: 'tenant-a',
+    } as OrderInput & { slug: string });
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
+    expect(mocks.mockRpc.mock.calls[0][1].p_restaurant_id).toBe(TENANT_A);
+    expect(mocks.mockRpc.mock.calls[0][1].p_order.slug).toBeUndefined();
+  });
+
+  it('fails closed when a slug-routed checkout tenant cannot be resolved', async () => {
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue('missing');
+    tenantMocks.requireTenant.mockRejectedValue(
+      new TenantResolutionError('Unknown restaurant: missing')
+    );
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Unknown restaurant');
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+    // The deployment bridge must not rescue an unresolvable slug route.
+    expect(credMocks.getDeploymentTenantId).not.toHaveBeenCalled();
+  });
+
+  it('rejects a menu item that belongs to another tenant without pricing it', async () => {
+    // ITEM_ID exists only on tenant B; tenant A's catalog read returns no row.
+    menuRowsByTenant.set(TENANT_A, []);
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Invalid menu items');
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+    expect(menuFilters[0]).toEqual({ column: 'restaurant_id', value: TENANT_A });
+  });
+
+  it('scopes menu, offers and settings v2 reads to the order tenant', async () => {
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(true);
+    expect(menuFilters[0]).toEqual({ column: 'restaurant_id', value: TENANT_A });
+    expect(offersFilters[0]).toEqual({ column: 'restaurant_id', value: TENANT_A });
+    expect(settingsV2Filters[0]).toEqual({ column: 'restaurant_id', value: TENANT_A });
+  });
+
+  it('prices delivery from the order tenant coordinates', async () => {
+    vi.mocked(getTenantCoordinatesFromDb).mockResolvedValue({ lat: 11.11, lng: 22.22 });
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(true);
+    expect(getTenantCoordinatesFromDb).toHaveBeenCalledWith(TENANT_A);
+    expect(getGoogleMapsRouteData).toHaveBeenCalledWith(
+      11.11,
+      22.22,
+      VALID_INPUT.lat,
+      VALID_INPUT.lng
+    );
+  });
+
+  it('applies the order tenant settings v2 minimum order', async () => {
+    settingsV2ByTenant.set(TENANT_A, {
+      min_order_amount: 10000,
+      open_time: null,
+      close_time: null,
+      delivery_enabled: true,
+      max_delivery_radius: 0,
+    });
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Minimum order amount');
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+    expect(settingsV2Filters[0]).toEqual({ column: 'restaurant_id', value: TENANT_A });
   });
 });

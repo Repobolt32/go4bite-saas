@@ -16,6 +16,7 @@ import { decryptDeliveryCode } from '@/lib/deliveryCode';
 import {
   getTenantSlugFromHeaders,
   requireTenant,
+  resolveBridgeTenant,
   TenantResolutionError,
   type Tenant,
 } from '@/lib/tenant';
@@ -35,6 +36,42 @@ async function clientKey(): Promise<string> {
     // No request scope (e.g. direct invocation in tests): fall back to a
     // shared per-order bucket rather than failing.
     return 'unknown';
+  }
+}
+
+type ReadTenantResult =
+  | { kind: 'tenant'; tenant: Tenant }
+  | { kind: 'none' }
+  | { kind: 'invalid' };
+
+/**
+ * Tenant scope for customer reads. The path tenant wins (unknown/suspended
+ * fails closed); an apex request falls back to the deployment bridge. When
+ * neither resolves, callers keep their legacy unscoped behaviour only because a
+ * deployment without a bridge is single-tenant by definition.
+ */
+async function resolveReadTenant(): Promise<ReadTenantResult> {
+  let slug: string | null = null;
+  try {
+    slug = await getTenantSlugFromHeaders();
+  } catch {
+    slug = null;
+  }
+
+  if (slug) {
+    try {
+      return { kind: 'tenant', tenant: await requireTenant() };
+    } catch (err) {
+      if (err instanceof TenantResolutionError) return { kind: 'invalid' };
+      throw err;
+    }
+  }
+
+  try {
+    const bridge = await resolveBridgeTenant();
+    return bridge ? { kind: 'tenant', tenant: bridge } : { kind: 'none' };
+  } catch {
+    return { kind: 'none' };
   }
 }
 
@@ -160,6 +197,9 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
   const limitResult = rateLimit(`cancel_preview_${await clientKey()}_${orderId}`, LEGACY_READ_LIMIT);
   if (!limitResult.allowed) return { success: false, error: 'Too many requests' };
 
+  const requestTenant = await resolveReadTenant();
+  if (requestTenant.kind === 'invalid') return { success: false, error: 'Order not found' };
+
   try {
     const { data: orderRow, error } = await supabaseAdmin
       .from('orders')
@@ -167,6 +207,14 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
       .eq('id', orderId)
       .single();
     if (error || !orderRow) return { success: false, error: 'Order not found' };
+
+    // An order id from another tenant is not found under this path.
+    if (
+      requestTenant.kind === 'tenant' &&
+      orderRow.restaurant_id !== requestTenant.tenant.id
+    ) {
+      return { success: false, error: 'Order not found' };
+    }
 
     const preview = await buildCancelPreview(toOrderRecord(orderRow as OrderRow), new Date().toISOString());
     return { success: true, data: preview };
@@ -194,7 +242,10 @@ export async function getOrdersByPhone(phone: string): Promise<OrderSummary[]> {
     return [];
   }
 
-  const { data, error } = await supabaseAdmin
+  const requestTenant = await resolveReadTenant();
+  if (requestTenant.kind === 'invalid') return [];
+
+  let queryBuilder = supabaseAdmin
     .from('orders')
     .select(`
       id,
@@ -204,7 +255,15 @@ export async function getOrdersByPhone(phone: string): Promise<OrderSummary[]> {
       created_at,
       items
     `)
-    .eq('customer_phone', phone)
+    .eq('customer_phone', phone);
+
+  // S1-02: a phone list under tenant A never shows another tenant's order, even
+  // when the browser session carries an order id minted at tenant B.
+  if (requestTenant.kind === 'tenant') {
+    queryBuilder = queryBuilder.eq('restaurant_id', requestTenant.tenant.id);
+  }
+
+  const { data, error } = await queryBuilder
     .in('id', auth.session.orderIds)
     .order('created_at', { ascending: false })
     .limit(3);
@@ -232,10 +291,19 @@ export async function getRecentOrdersForSession(): Promise<OrderSummary[]> {
   if (!auth.success || !auth.session) return [];
   if (auth.session.orderIds.length === 0) return [];
 
+  const requestTenant = await resolveReadTenant();
+  if (requestTenant.kind === 'invalid') return [];
+
   try {
-    const { data, error } = await supabaseAdmin
+    let queryBuilder = supabaseAdmin
       .from('orders')
-      .select('id, friendly_id, order_status, total_amount, created_at, items')
+      .select('id, friendly_id, order_status, total_amount, created_at, items');
+
+    if (requestTenant.kind === 'tenant') {
+      queryBuilder = queryBuilder.eq('restaurant_id', requestTenant.tenant.id);
+    }
+
+    const { data, error } = await queryBuilder
       .in('id', auth.session.orderIds)
       .order('created_at', { ascending: false })
       .limit(10);
@@ -304,9 +372,14 @@ export async function getOrderById(id: string): Promise<OrderLookupResult> {
     return { success: false, reason: 'server_error' };
   }
 
+  const requestTenant = await resolveReadTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { success: false, reason: 'not_found' };
+  }
+
   const { data, error } = await supabaseAdmin
     .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, tax_amount, tax_rate')
+    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, restaurant_id, tax_amount, tax_rate')
     .eq('id', id)
     .single();
 
@@ -317,6 +390,13 @@ export async function getOrderById(id: string): Promise<OrderLookupResult> {
     }
     logger.error('Error fetching order:', error);
     return { success: false, reason: 'server_error' };
+  }
+
+  if (
+    requestTenant.kind === 'tenant' &&
+    data.restaurant_id !== requestTenant.tenant.id
+  ) {
+    return { success: false, reason: 'not_found' };
   }
 
   if (!customerSessionAllowsOrder(auth.session, id, data.customer_phone)) {
@@ -358,13 +438,22 @@ export async function getRiderLocationForOrder(
     return { success: false, error: 'Too many requests' };
   }
 
+  const requestTenant = await resolveReadTenant();
+  if (requestTenant.kind === 'invalid') return null;
+
   const { data: order } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, customer_phone, order_status')
+    .select('rider_id, customer_phone, order_status, restaurant_id')
     .eq('id', orderId)
     .single();
 
   if (!order?.rider_id) return null;
+  if (
+    requestTenant.kind === 'tenant' &&
+    order.restaurant_id !== requestTenant.tenant.id
+  ) {
+    return null;
+  }
   if (!customerSessionAllowsOrder(auth.session, orderId, order.customer_phone)) return null;
   const status = (order as { order_status?: string | null }).order_status;
   if (status === 'delivered' || status === 'cancelled') return null;
@@ -433,6 +522,13 @@ export async function getOrderTrackingData(
         return { success: false, reason: 'not_found' };
       }
       throw err;
+    }
+  } else {
+    // Apex requests use the deployment bridge; a slug-routed request never does.
+    try {
+      requestTenant = await resolveBridgeTenant();
+    } catch {
+      requestTenant = null;
     }
   }
 

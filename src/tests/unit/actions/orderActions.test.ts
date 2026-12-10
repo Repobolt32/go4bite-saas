@@ -124,6 +124,13 @@ vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
 }));
 
+const restoMocks = vi.hoisted(() => ({
+  getRestoCoordinatesFromDb: vi.fn(async () => ({ lat: 24.8, lng: 85.0 })),
+  getTenantCoordinatesFromDb: vi.fn(async () => ({ lat: 24.8, lng: 85.0 })),
+}));
+
+vi.mock('@/lib/restoLocation', () => restoMocks);
+
 const refundMocks = vi.hoisted(() => ({
   executeRefund: vi.fn(),
 }));
@@ -360,6 +367,8 @@ authMocks.verifyCustomerSession.mockReset();
       await createOrder({ ...validInput, payment_method: 'cod' });
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
       expect(rpcCall.p_order.order_status).toBe('confirmed');
+      // S1-02: no capture means no server-paid timestamp yet.
+      expect(rpcCall.p_order.paid_at).toBeUndefined();
     });
 
     it('should set customer_session cookie on successful order creation', async () => {
@@ -396,6 +405,10 @@ authMocks.verifyCustomerSession.mockReset();
       await createOrder({ ...validInput, payment_method: 'online' });
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
       expect(rpcCall.p_order.order_status).toBe('created');
+      expect(rpcCall.p_order.payment_status).toBe('pending');
+      // S1-02: the client cannot mark an order paid; paid_at is written only by
+      // the verified capture path.
+      expect(rpcCall.p_order.paid_at).toBeUndefined();
     });
 
     it('should apply discount_percent offer to order total', async () => {
@@ -947,6 +960,43 @@ authMocks.verifyCustomerSession.mockReset();
 
         const result = await verifyPaymentSignature(mockCallback);
         expect(result.success).toBe(true);
+      } finally {
+        process.env.E2E_MODE = ORIGINAL_E2E;
+      }
+    });
+
+    it('S1-02: records a server-written paid_at when capture is verified', async () => {
+      const ORIGINAL_E2E = process.env.E2E_MODE;
+      process.env.E2E_MODE = 'true';
+
+      try {
+        mocks.mockSingle
+          .mockResolvedValueOnce({
+            data: { id: 'order-1', payment_status: 'pending', total_amount: 400, customer_phone: '1234567890' },
+            error: null,
+          })
+          .mockResolvedValueOnce({ data: { id: 'order-1' }, error: null });
+
+        const before = Date.now();
+        const result = await verifyPaymentSignature(mockCallback);
+        const after = Date.now();
+
+        expect(result.success).toBe(true);
+        expect(mocks.mockUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            payment_status: 'paid',
+            order_status: 'confirmed',
+            paid_at: expect.any(String),
+          })
+        );
+
+        const updatePatch = mocks.mockUpdate.mock.calls
+          .map((call) => call[0] as Record<string, unknown>)
+          .find((patch) => typeof patch.paid_at === 'string');
+        const paidAtMs = Date.parse(String(updatePatch?.paid_at));
+        expect(Number.isFinite(paidAtMs)).toBe(true);
+        expect(paidAtMs).toBeGreaterThanOrEqual(before);
+        expect(paidAtMs).toBeLessThanOrEqual(after);
       } finally {
         process.env.E2E_MODE = ORIGINAL_E2E;
       }

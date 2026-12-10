@@ -105,3 +105,22 @@ export async function resolveBridgeTenant(): Promise<Tenant | null> {
   if (error || !data || !data.slug) return null;
   return toTenant(data);
 }
+
+/**
+ * Resolves the tenant for read paths: the path tenant when the proxy supplied a
+ * slug (unknown or suspended throws TenantResolutionError), otherwise the
+ * deployment bridge, which is allowed only on apex requests. Returns null when
+ * neither resolves; callers must fail closed rather than read globally.
+ */
+export async function resolveRequestTenant(): Promise<Tenant | null> {
+  let slug: string | null = null;
+  try {
+    slug = await getTenantSlugFromHeaders();
+  } catch {
+    // Outside a Next.js request scope (tests, internal jobs): no path tenant.
+    return null;
+  }
+
+  if (slug) return await requireTenant();
+  return await resolveBridgeTenant();
+}

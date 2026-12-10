@@ -4,6 +4,7 @@ import { toOrderRecord } from '@/types/orders';
 import { Database } from '@/types/database.types';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { requireAdminSession } from '@/lib/adminGuard';
+import { resolveRequestTenant } from '@/lib/tenant';
 import { Suspense } from 'react';
 
 export const dynamic = 'force-dynamic';
@@ -22,12 +23,19 @@ export default async function AdminOrdersPage({
 
   let initialOrders: Database['public']['Tables']['orders']['Row'][] = [];
 
-  if (cleanQuery) {
+  // S1-02: owner order reads are tenant-scoped; an unresolvable tenant gets an
+  // empty list rather than every tenant's orders.
+  const tenant = await resolveRequestTenant().catch(() => null);
+
+  if (!tenant) {
+    initialOrders = [];
+  } else if (cleanQuery) {
     // Same clause the poll applies via getOrdersForOwner(): sanitized so
     // commas/parens in the input can't corrupt the PostgREST .or() filter.
     const { data: searchResults, error } = await supabaseAdmin
       .from('orders')
       .select('*')
+      .eq('restaurant_id', tenant.id)
       .or(buildOrderSearchOrClause(cleanQuery))
       .order('created_at', { ascending: false })
       .limit(50);
@@ -38,6 +46,7 @@ export default async function AdminOrdersPage({
     const { data: recentOrders } = await supabaseAdmin
       .from('orders')
       .select('*')
+      .eq('restaurant_id', tenant.id)
       .order('created_at', { ascending: false })
       .limit(50);
 

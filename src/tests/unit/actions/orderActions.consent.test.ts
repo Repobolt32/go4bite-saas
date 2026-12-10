@@ -41,6 +41,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 
 vi.mock('@/lib/restoLocation', () => ({
   getRestoCoordinatesFromDb: vi.fn().mockResolvedValue({ lat: 24.8, lng: 85.0 }),
+  getTenantCoordinatesFromDb: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('@/lib/deliveryFeeConfig', () => ({

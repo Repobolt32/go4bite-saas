@@ -3,7 +3,8 @@ import ChangePasswordForm from '@/components/admin/ChangePasswordForm';
 import PaymentsSettingsForm from '@/components/admin/PaymentsSettingsForm';
 import RestaurantInfoForm from '@/components/admin/RestaurantInfoForm';
 import LocationSettingsForm from '@/components/admin/LocationSettingsForm';
-import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
+import { getRestoCoordinatesFromDb, getTenantCoordinatesFromDb } from '@/lib/restoLocation';
+import { resolveRequestTenant } from '@/lib/tenant';
 import PrinterSettingsTab from '@/components/admin/PrinterSettingsTab';
 import OrderSettingsForm from '@/components/admin/OrderSettingsForm';
 import PayoutSettingsForm from '@/components/admin/PayoutSettingsForm';
@@ -21,7 +22,12 @@ export default async function AdminSettingsPage({
 }) {
   await requireAdminSession();
 
-  const coords = await getRestoCoordinatesFromDb().catch(() => null);
+  // S1-02: show the path tenant's location; the legacy row is the apex fallback.
+  const tenant = await resolveRequestTenant().catch(() => null);
+  const tenantCoords = tenant
+    ? await getTenantCoordinatesFromDb(tenant.id).catch(() => null)
+    : null;
+  const coords = tenantCoords ?? await getRestoCoordinatesFromDb().catch(() => null);
   const params = await searchParams;
   const raw = params.tab;
   const activeTab = (['info', 'orders', 'payments', 'password', 'printer', 'payout', 'delivery', 'security'].includes(raw as string) ? raw : 'info') as

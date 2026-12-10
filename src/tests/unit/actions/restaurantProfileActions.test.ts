@@ -505,7 +505,7 @@ describe('saveRestaurantLocation', () => {
     expect(update).toHaveBeenCalledWith(
       expect.objectContaining({ latitude: 12.9716, longitude: 77.5946 })
     );
-    expect(updateEq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    expect(updateEq).toHaveBeenCalledWith('id', 'tenant-1');
     expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
     expect(revalidatePath).toHaveBeenCalledWith('/');
     expect(revalidatePath).toHaveBeenCalledWith('/checkout');
