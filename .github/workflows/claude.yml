@@ -37,7 +37,7 @@ jobs:
         contains(github.event.review.body, '@claude') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: write
       pull-requests: write
@@ -84,12 +84,14 @@ jobs:
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash
             --effort max
-            --max-turns 200
+            --max-turns 400
             --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(npm ci),Bash(npm run *),Bash(npx vitest*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *)"
           prompt: |
             You are implementing the GitHub issue this run was triggered for, autonomously, in CI.
 
             The contract is the issue's `## Agent Brief` section when present (in the body, or in a comment if the tracker used one); otherwise the issue body itself is the contract. The rest of the issue and other comments are context.
+
+            If the issue references a spec file, read it once. If the file is missing, proceed from the issue body and note the missing spec in the PR; do not spend turns searching for files that do not exist.
 
             The repo's CLAUDE.md is authoritative. Its safety core in particular:
             - Tenant identity comes only from the URL path (proxy-set `x-go4bite-tenant`) — never body, query, or a client-supplied header.
