@@ -315,7 +315,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         });
 
       mocks.mockMaybeSingle.mockResolvedValueOnce({
-        data: { cancellation_fee: 0 },
+        data: { cancellation_fee_type: 'flat', cancellation_fee: 0 },
         error: null,
       });
 
@@ -362,7 +362,7 @@ describe('Order Lifecycle State Machine Tests', () => {
           error: null,
         });
       mocks.mockMaybeSingle.mockResolvedValueOnce({
-        data: { cancellation_fee: 30 },
+        data: { cancellation_fee_type: 'flat', cancellation_fee: 30 },
         error: null,
       });
 
@@ -372,10 +372,125 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           cancellation_stage: 1,
+          cancellation_fee_amount: 30,
           cancellation_refund_amount: 210,
         }),
       );
       expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 210);
+      expect(result.data).toMatchObject({
+        cancellation_stage: 1,
+        cancellation_fee_amount: 30,
+        cancellation_refund_amount: 210,
+      });
+    });
+
+    it('applies the percentage policy to the discounted food subtotal and stores the same fee', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'preparing',
+            payment_status: 'paid',
+            payment_method: 'online',
+            customer_phone: CUSTOMER_PHONE,
+            rider_id: null,
+            created_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            total_amount: 230,
+            items: [{ price: 200, quantity: 1 }],
+            delivery_fee: 40,
+            discount_amount: 20,
+            restaurant_id: 't1',
+            distance_km: 3,
+            batch_id: null,
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'cancelled',
+            payment_status: 'requires_refund',
+            cancelled_by: 'customer',
+          },
+          error: null,
+        });
+      // Default 40% of discounted food (200 - 20 = 180) = 72.
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: { cancellation_fee_type: 'percentage', cancellation_fee: 40 },
+        error: null,
+      });
+
+      const result = await cancelOrder(VALID_ORDER_ID, 'Taking too long');
+
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cancellation_stage: 1,
+          cancellation_fee_amount: 72,
+          cancellation_refund_amount: 158,
+        }),
+      );
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 158);
+    });
+
+    it('preview and cancel agree: the same order and policy produce the same fee and refund', async () => {
+      // Mirror of trackActions.cancelPreview.test.ts "preview applies the tenant
+      // percentage policy to the food subtotal" (food 500, 40% => 200 fee,
+      // 545 total => 345 refund).
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'preparing',
+            payment_status: 'paid',
+            payment_method: 'online',
+            customer_phone: CUSTOMER_PHONE,
+            rider_id: VALID_RIDER_ID,
+            created_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            total_amount: 545,
+            items: [{ price: 500, quantity: 1 }],
+            delivery_fee: 45,
+            discount_amount: 0,
+            restaurant_id: 't1',
+            distance_km: 3,
+            batch_id: null,
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'cancelled',
+            payment_status: 'requires_refund',
+            cancelled_by: 'customer',
+          },
+          error: null,
+        });
+      mocks.mockMaybeSingle
+        .mockResolvedValueOnce({
+          data: { cancellation_fee_type: 'percentage', cancellation_fee: 40 },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: { tax_enabled: true, gst_rate: 5 },
+          error: null,
+        });
+
+      const result = await cancelOrder(VALID_ORDER_ID, 'Taking too long');
+
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cancellation_stage: 2,
+          cancellation_fee_amount: 200,
+          cancellation_refund_amount: 345,
+        }),
+      );
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 345);
+      expect(result.data).toMatchObject({
+        cancellation_fee_amount: 200,
+        cancellation_refund_amount: 345,
+      });
     });
 
     it('allows customer cancel from out_for_delivery, creates a stage-3 return record, and defers refund', async () => {
@@ -409,7 +524,7 @@ describe('Order Lifecycle State Machine Tests', () => {
           error: null,
         });
       mocks.mockMaybeSingle
-        .mockResolvedValueOnce({ data: { cancellation_fee: 0 }, error: null })
+        .mockResolvedValueOnce({ data: { cancellation_fee_type: 'flat', cancellation_fee: 0 }, error: null })
         .mockResolvedValueOnce({ data: { tax_enabled: true, gst_rate: 5 }, error: null });
 
       const result = await cancelOrder(VALID_ORDER_ID, 'Rider too far');
@@ -464,7 +579,7 @@ describe('Order Lifecycle State Machine Tests', () => {
           error: null,
         });
       mocks.mockMaybeSingle.mockResolvedValueOnce({
-        data: { cancellation_fee: 0 },
+        data: { cancellation_fee_type: 'flat', cancellation_fee: 0 },
         error: null,
       });
 
@@ -518,7 +633,7 @@ describe('Order Lifecycle State Machine Tests', () => {
           error: null,
         });
       mocks.mockMaybeSingle
-        .mockResolvedValueOnce({ data: { cancellation_fee: 0 }, error: null })
+        .mockResolvedValueOnce({ data: { cancellation_fee_type: 'flat', cancellation_fee: 0 }, error: null })
         .mockResolvedValueOnce({ data: { tax_enabled: true, gst_rate: 5 }, error: null });
 
       const result = await cancelOrder(VALID_ORDER_ID, 'Owner delivery delayed');
@@ -565,7 +680,7 @@ describe('Order Lifecycle State Machine Tests', () => {
           error: null,
         });
       mocks.mockMaybeSingle
-        .mockResolvedValueOnce({ data: { cancellation_fee: 0 }, error: null })
+        .mockResolvedValueOnce({ data: { cancellation_fee_type: 'flat', cancellation_fee: 0 }, error: null })
         .mockResolvedValueOnce({ data: { tax_enabled: true, gst_rate: 5 }, error: null });
       mocks.mockInsert.mockResolvedValueOnce({ error: { message: 'insert failed', code: 'XX000' } });
 
@@ -616,6 +731,7 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(mocks.mockUpdate.mock.calls[0][0]).toEqual(
         expect.objectContaining({
           cancellation_stage: 0,
+          cancellation_fee_amount: 0,
           cancellation_refund_amount: 240,
         }),
       );

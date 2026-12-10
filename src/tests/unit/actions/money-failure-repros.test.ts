@@ -445,7 +445,6 @@ describe('4.2 owner cancels a paid order', () => {
     db.from
       .mockReturnValueOnce({ select: lookup.select })
       .mockReturnValueOnce(profileStub())
-      .mockReturnValueOnce(profileStub())
       .mockReturnValueOnce({ update: upd.update });
 
     const updateWithReason = updateOrderStatus as unknown as (

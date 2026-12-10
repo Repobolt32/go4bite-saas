@@ -34,7 +34,10 @@ function chain(result: unknown) {
   return q;
 }
 
-function stubDb(orderOverrides: Record<string, unknown> = {}, settings?: { cancellation_fee: number }) {
+function stubDb(
+  orderOverrides: Record<string, unknown> = {},
+  settings?: { cancellation_fee_type?: string; cancellation_fee: number },
+) {
   const order = {
     id: ORDER_ID,
     items: [{ name: 'Thali', quantity: 1, price: 500 }],
@@ -54,7 +57,9 @@ function stubDb(orderOverrides: Record<string, unknown> = {}, settings?: { cance
   mocks.from.mockImplementation((table: string) => {
     if (table === 'orders') return chain(order);
     if (table === 'restaurant_profile') return chain(profile);
-    if (table === 'restaurant_settings_v2') return chain(settings ?? { cancellation_fee: 0 });
+    if (table === 'restaurant_settings_v2') {
+      return chain(settings ?? { cancellation_fee_type: 'flat', cancellation_fee: 0 });
+    }
     return chain(null);
   });
 }
@@ -168,12 +173,50 @@ describe('getCancelPreview', () => {
     expect(profileCalls.length).toBe(0);
   });
 
-  it('preview subtracts the configured fee (stage 2)', async () => {
-    stubDb(undefined, { cancellation_fee: 45 });
+  it('preview subtracts the configured flat fee (stage 2)', async () => {
+    stubDb(undefined, { cancellation_fee_type: 'flat', cancellation_fee: 45 });
     const res = await getCancelPreview(ORDER_ID);
     expect(res).toMatchObject({
       success: true,
       data: { stage: 2, refundAmount: 500, keptDeliveryFee: 0, foodGst: 23.81, cancellationFee: 45, totalAmount: 545 },
+    });
+  });
+
+  it('preview applies the tenant percentage policy to the food subtotal (stage 2)', async () => {
+    // Food 500 at 40% = 200 fee; refund is total - fee.
+    stubDb(undefined, { cancellation_fee_type: 'percentage', cancellation_fee: 40 });
+    const res = await getCancelPreview(ORDER_ID);
+    expect(res).toMatchObject({
+      success: true,
+      data: {
+        stage: 2,
+        refundAmount: 345,
+        keptDeliveryFee: 0,
+        foodGst: 23.81,
+        cancellationFee: 200,
+        totalAmount: 545,
+      },
+    });
+  });
+
+  it('preview fails open to percentage 40 when the stored type is missing', async () => {
+    stubDb(undefined, { cancellation_fee: 0 });
+    const res = await getCancelPreview(ORDER_ID);
+    expect(res).toMatchObject({
+      success: true,
+      data: { stage: 2, refundAmount: 345, cancellationFee: 200 },
+    });
+  });
+
+  it('preview charges zero at stage 0 even with a 100% policy', async () => {
+    stubDb(
+      { order_status: 'confirmed', created_at: new Date().toISOString(), rider_id: null },
+      { cancellation_fee_type: 'percentage', cancellation_fee: 100 },
+    );
+    const res = await getCancelPreview(ORDER_ID);
+    expect(res).toMatchObject({
+      success: true,
+      data: { stage: 0, refundAmount: 545, keptDeliveryFee: 0, cancellationFee: 0 },
     });
   });
 });

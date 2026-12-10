@@ -24,7 +24,7 @@ describe('S1-01 — tenant-owned order graph migration', () => {
     const index = files.indexOf(FILE);
     expect(index).toBeGreaterThan(0);
     // S1-02 adds the additive paid_at migration immediately after this one.
-    expect(files.slice(index + 1)).toEqual(['20261210000001_orders_paid_at.sql']);
+    expect(files[index + 1]).toBe('20261210000001_orders_paid_at.sql');
     expect(executableSql).not.toMatch(
       /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
     );

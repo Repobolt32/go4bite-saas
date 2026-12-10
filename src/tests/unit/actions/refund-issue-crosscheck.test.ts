@@ -293,7 +293,7 @@ describe('Issue 3 — zero-refund paid order must not be flagged requires_refund
     const updates: Record<string, unknown>[] = [];
     const lookupSingle = vi.fn().mockResolvedValue({ data: orderRow, error: null });
     const profileMaybe = vi.fn().mockResolvedValue({ data: { tax_enabled: false, gst_rate: 0 }, error: null });
-    const settingsMaybe = vi.fn().mockResolvedValue({ data: { cancellation_fee: 240 }, error: null });
+    const settingsMaybe = vi.fn().mockResolvedValue({ data: { cancellation_fee_type: 'flat', cancellation_fee: 240 }, error: null });
     const upd = updateCapturing(updates, { data: { ...orderRow, order_status: 'cancelled' }, error: null });
 
     db.from.mockImplementation((table: string) => {

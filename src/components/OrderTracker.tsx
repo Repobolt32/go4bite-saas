@@ -72,6 +72,7 @@ export default function OrderTracker({
   refundedAmount = null,
   onRefreshPreview,
   initialRefundAmount = null,
+  initialCancellationFee = null,
   cancelPreview = null,
   freeWindowSeconds = 30,
   initialDeliveryCode = null,
@@ -107,6 +108,8 @@ export default function OrderTracker({
   onRefreshPreview?: () => void;
   /** Stored refund amount for an already-cancelled order (survives reload). */
   initialRefundAmount?: number | null;
+  /** Stored applied cancellation fee for an already-cancelled order. */
+  initialCancellationFee?: number | null;
   /** Server-computed refund breakdown shown before the customer confirms. */
   cancelPreview?: CancelRefundPreview | null;
   /** Server-derived free-cancel window in seconds (CANCEL_FREE_WINDOW_SECONDS). */
@@ -122,7 +125,11 @@ export default function OrderTracker({
     success: boolean;
     error?: string;
     warning?: string;
-    data?: { cancellation_stage?: number | null; cancellation_refund_amount?: number | null };
+    data?: {
+      cancellation_stage?: number | null;
+      cancellation_fee_amount?: number | null;
+      cancellation_refund_amount?: number | null;
+    };
   }>;
   onSendHelp?: (message: string) => Promise<{ success: boolean; error?: string }>;
   onRequestExpandSheet?: () => void;
@@ -136,6 +143,9 @@ export default function OrderTracker({
   const [customerHelpMessage, setCustomerHelpMessage] = useState<string | null>(initialCustomerHelpMessage);
   const [paymentStatus, setPaymentStatus] = useState<string | null>(initialPaymentStatus);
   const [refundAmount, setRefundAmount] = useState<number | null>(initialRefundAmount ?? null);
+  const [cancellationFeeAmount, setCancellationFeeAmount] = useState<number | null>(
+    initialCancellationFee ?? null,
+  );
   const [recenterCount, setRecenterCount] = useState(0);
   const [mapRevealed, setMapRevealed] = useState(false);
 
@@ -161,7 +171,8 @@ export default function OrderTracker({
     setCustomerHelpMessage(initialCustomerHelpMessage);
     setPaymentStatus(initialPaymentStatus);
     setRefundAmount(initialRefundAmount ?? null);
-  }, [initialStatus, initialRiderPhone, initialRapidoBookedAt, initialCancelledBy, initialCancelReason, initialCustomerHelpMessage, initialPaymentStatus, initialRefundAmount]);
+    setCancellationFeeAmount(initialCancellationFee ?? null);
+  }, [initialStatus, initialRiderPhone, initialRapidoBookedAt, initialCancelledBy, initialCancelReason, initialCustomerHelpMessage, initialPaymentStatus, initialRefundAmount, initialCancellationFee]);
 
   const isRapidoDelivery = !!rapidoBookedAt && status === 'out_for_delivery';
 
@@ -479,6 +490,14 @@ export default function OrderTracker({
                   className="text-slate-600 font-bold text-xs mt-3 bg-white border border-slate-100 rounded-xl px-4 py-2 inline-block"
                 >
                   {cancelledRefundText}
+                </p>
+              )}
+              {isOnlinePay && cancellationFeeAmount != null && cancellationFeeAmount > 0 && (
+                <p
+                  data-testid="cancelled-cancellation-fee"
+                  className="text-slate-600 font-bold text-xs mt-2 bg-white border border-slate-100 rounded-xl px-4 py-2 inline-block"
+                >
+                  Cancellation fee retained: {formatINR(cancellationFeeAmount)}
                 </p>
               )}
             </div>
@@ -822,6 +841,11 @@ export default function OrderTracker({
                                 cancelPreview?.refundAmount ??
                                 null;
                               if (cancelledAmount != null) setRefundAmount(cancelledAmount);
+                              const appliedFee =
+                                res.data?.cancellation_fee_amount ??
+                                cancelPreview?.cancellationFee ??
+                                null;
+                              if (appliedFee != null) setCancellationFeeAmount(appliedFee);
                               // F4B: store any server warning so we can display it
                               // (e.g. "refund queued for retry", "return leg failed").
                               if (res.warning) setCancelWarning(res.warning);
