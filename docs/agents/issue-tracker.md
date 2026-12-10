@@ -23,9 +23,15 @@ Run `gh issue view <N> --json title,body,comments,labels`.
 
 ## PR contract
 
+Implementation PRs:
+
 - The body starts with `Closes #<N>`.
 - A `Verification` table has one row per acceptance criterion.
 - The PR carries the `agent:review` label so the cold reviewer runs.
+
+## Retro PRs
+
+A retrospective proposal is titled `retro: factory improvements <date>` and carries the `factory-retro` label. It has no linked issue and no Verification table by design. The reviewer checks that every change stays inside the factory's steering files and deterministic checks, and that each change cites a PR or run URL as evidence.
 
 ## Local planning notes
 
