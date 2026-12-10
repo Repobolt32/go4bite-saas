@@ -18,6 +18,8 @@ refusing to allow a GitHub App to create or update workflow `.github/workflows/c
 
 So the retro can commit steering files, but it cannot commit `.github/workflows/**`. A human, a PAT with the `workflow` scope, or a GitHub App with `workflows: write` must apply the patches below. Do not weaken the checks to work around this; grant the permission.
 
+PR #25 (merged 2026-12-10T14:27:57Z) already applied the retro's `Edit`/`Write` and read-only git inspection tools; that part of follow-up A in PR #16 is closed.
+
 ## Findings and patches, most severe first
 
 ### 1. The reviewer cannot see CI or execute the tests
@@ -90,23 +92,21 @@ concurrency:
 
 The separate group isolates the nightly from pushes; the longer ceiling lets the full suite finish on a slower scheduled runner. If the suite still hangs, split `test` and `test:db` into their own job instead of hiding the timeout.
 
-### 4. The retro cannot edit files and can open duplicate retro PRs
+### 4. The retro cannot commit workflow changes, and duplicate retro PRs collide
 
-**Evidence.** The prior retro reported that `Edit` and `Write` were permission-denied and it had to use the Contents API (https://github.com/Repobolt32/go4bite-saas/pull/16, follow-up A). That PR is still open at ten merged PRs, so a second retro would create a duplicate; the canonical branch `retro/2026-12-10` is already its head. This run hit the same branch collision and the same `workflows: write` block.
+**Evidence.** PR #25 fixed the missing `Edit`/`Write` tools, but the token still cannot write `.github/workflows/**` (the `X-Accepted-Github-Permissions` header and the `git push` rejection above). The prior retro PR #16 is still open at ten merged PRs, and the canonical branch `retro/2026-12-10` is already its head; this run hit the branch collision and had to use a suffixed branch. The retro prompt has no dedupe check.
 
-**Why it matters.** Every retro is a manual workaround, and a re-run can pile up competing PRs that a human must reconcile.
+**Why it matters.** Every retro that proposes a workflow change still ends in a manual patch, and a re-run can pile up competing PRs that a human must reconcile.
 
 **Patch: `.github/workflows/factory-retro.yml`**
 
-```yaml
-            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git checkout:*),Bash(git switch:*),Bash(git branch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh run list:*),Bash(gh run view:*),Bash(gh api *)"
-```
+Add `Bash(gh pr checks:*)` to the current `--allowedTools` list (it already has `Edit,Write`, `git log/show/diff`, and the gh commands after #25).
 
 Add a dedupe step after the due check: list open PRs labelled `factory-retro`; if one exists, comment on it that a retro is due, set `due=false`, and skip. In the prompt, say: "If a retro branch already exists, append a short suffix and explain it in the PR body; never push to another run's branch. If an open `factory-retro` PR exists, add the new evidence as a comment to it and do not open a second PR."
 
 Also add the fallback for a short history: "If fewer than ten merged PRs exist, use all merged PRs and recent direct-to-master commits." The prior retro spent calls discovering a one-PR history (https://github.com/Repobolt32/go4bite-saas/pull/16, follow-up D).
 
-And report the sample composition: among the last ten merged PRs, three are dependabot bumps (#12, #13, #14) and four are factory fixes (#15, #17, #18, #20, #21, #23); only #19 is an agent-authored feature PR. Say so when it happens and use the agent-authored feature PRs as the behavioral sample.
+And report the sample composition: among the last ten merged PRs at this run's trigger, three were dependabot bumps (#12, #13, #14) and five were factory fixes (#15, #17, #18, #20, #21, #23); only #19 was an agent-authored feature PR. Say so when it happens and use the agent-authored feature PRs as the behavioral sample.
 
 ### 5. The implementer is not allowed to run the repo's install command
 
