@@ -26,6 +26,7 @@ describe.skipIf(!isDBConfigured)('VC-2.1: WhatsApp outbox migration proof (DB)',
   let admin: SupabaseClient;
   let anon: SupabaseClient;
   let menuItem: { id: string; price: number } | null = null;
+  let tenantId = '';
   const orderIds: string[] = [];
   const customerPhones: string[] = [];
   let seq = 0;
@@ -36,11 +37,23 @@ describe.skipIf(!isDBConfigured)('VC-2.1: WhatsApp outbox migration proof (DB)',
 
     const { data: item, error: itemErr } = await admin
       .from('menu_items')
-      .select('id, price')
+      .select('id, price, restaurant_id')
       .limit(1)
       .single();
     if (itemErr || !item) throw new Error(`seed menu_item: ${itemErr?.message}`);
     menuItem = { id: item.id as string, price: Number(item.price) };
+
+    // S1-01: order creation takes the server tenant as p_restaurant_id.
+    tenantId = (item.restaurant_id as string | null) ?? '';
+    if (!tenantId) {
+      const { data: tenant, error: tenantErr } = await admin
+        .from('restaurants')
+        .select('id')
+        .limit(1)
+        .single();
+      if (tenantErr || !tenant) throw new Error(`seed tenant: ${tenantErr?.message}`);
+      tenantId = tenant.id as string;
+    }
   });
 
   afterAll(async () => {
@@ -98,6 +111,7 @@ describe.skipIf(!isDBConfigured)('VC-2.1: WhatsApp outbox migration proof (DB)',
           quantity: 1,
         },
       ],
+      p_restaurant_id: tenantId,
     };
 
     const { data, error } = await admin.rpc('create_order_with_items', args);

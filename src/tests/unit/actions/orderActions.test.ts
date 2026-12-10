@@ -197,7 +197,7 @@ describe('orderActions', () => {
     credMocks.resolveRazorpayCredentials.mockReset();
     credMocks.resolveRazorpayCredentials.mockResolvedValue({ keyId: 'rzp_test_unit', keySecret: 'test_secret', webhookSecret: 'whsec_test' });
     credMocks.getDeploymentTenantId.mockReset();
-    credMocks.getDeploymentTenantId.mockResolvedValue(null);
+    credMocks.getDeploymentTenantId.mockResolvedValue('tenant-A');
     tenantMocks.getTenantSlugFromHeaders.mockReset();
     tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(null);
     tenantMocks.requireTenant.mockReset();
@@ -553,18 +553,43 @@ authMocks.verifyCustomerSession.mockReset();
       expect(rpcCall.p_order.applied_offers).toHaveLength(2);
     });
 
-    it('stamps the deployment tenant into p_order (VC-5: env resolves)', async () => {
+    it('passes the deployment tenant as p_restaurant_id (VC-5: env resolves)', async () => {
       credMocks.getDeploymentTenantId.mockResolvedValueOnce('tenant-A');
       const result = await createOrder(validInput);
       expect(result.success).toBe(true);
-      expect(mocks.mockRpc.mock.calls[0][1].p_order.restaurant_id).toBe('tenant-A');
+      const rpcArgs = mocks.mockRpc.mock.calls[0][1];
+      expect(rpcArgs.p_restaurant_id).toBe('tenant-A');
+      // Tenant identity never travels inside the order payload.
+      expect(rpcArgs.p_order.restaurant_id).toBeUndefined();
     });
 
-    it('stamps null when the deployment tenant is unset (VC-5: env unset)', async () => {
+    it('refuses to create an order when no tenant resolves (S1-01)', async () => {
       credMocks.getDeploymentTenantId.mockResolvedValueOnce(null);
       const result = await createOrder(validInput);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('restaurant could not be resolved');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('rejects a payload restaurant_id that disagrees with the request tenant (S1-01)', async () => {
+      const result = await createOrder({
+        ...validInput,
+        restaurant_id: 'tenant-B',
+      } as OrderInput & { restaurant_id: string });
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('does not match the request tenant');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('accepts a matching payload restaurant_id but still stamps the server tenant', async () => {
+      const result = await createOrder({
+        ...validInput,
+        restaurant_id: 'tenant-A',
+      } as OrderInput & { restaurant_id: string });
       expect(result.success).toBe(true);
-      expect(mocks.mockRpc.mock.calls[0][1].p_order.restaurant_id).toBeNull();
+      const rpcArgs = mocks.mockRpc.mock.calls[0][1];
+      expect(rpcArgs.p_restaurant_id).toBe('tenant-A');
+      expect(rpcArgs.p_order.restaurant_id).toBeUndefined();
     });
 
     it('fails with an actionable error when env set but no restaurants row (VC-5)', async () => {
@@ -593,7 +618,7 @@ authMocks.verifyCustomerSession.mockReset();
 
       const result = await createOrder(validInput);
       expect(result.success).toBe(true);
-      expect(mocks.mockRpc.mock.calls[0][1].p_order.restaurant_id).toBe('tenant-B');
+      expect(mocks.mockRpc.mock.calls[0][1].p_restaurant_id).toBe('tenant-B');
       expect(credMocks.getDeploymentTenantId).not.toHaveBeenCalled();
     });
 

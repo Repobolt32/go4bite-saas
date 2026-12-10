@@ -14,9 +14,13 @@ export type TenantTable =
   | 'addon_items'
   | 'attributes'
   | 'categories'
+  | 'customers'
   | 'items'
   | 'menu_items'
   | 'offers'
+  | 'order_items'
+  | 'orders'
+  | 'payments'
   | 'restaurant_settings_v2'
   | 'taxes'
   | 'variations';
@@ -26,9 +30,13 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'addon_items',
   'attributes',
   'categories',
+  'customers',
   'items',
   'menu_items',
   'offers',
+  'order_items',
+  'orders',
+  'payments',
   'restaurant_settings_v2',
   'taxes',
   'variations',
@@ -37,8 +45,9 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
 export type TenantInsert<T extends TenantTable> = Tables[T]['Insert'];
 export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 
-// Grows in M7 (create_order_with_items et al.). Empty in P1 by design.
-const TENANT_RPCS: ReadonlySet<string> = new Set<string>();
+// S1-01: order creation takes the server tenant as p_restaurant_id. More
+// order-lifecycle RPCs join here as later S1 tickets rewrite them.
+const TENANT_RPCS: ReadonlySet<string> = new Set<string>(['create_order_with_items']);
 
 function assertTenantTable(table: string): asserts table is TenantTable {
   if (!TENANT_TABLES.has(table as TenantTable)) {

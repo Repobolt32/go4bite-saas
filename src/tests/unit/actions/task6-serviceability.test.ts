@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   mockUpdate: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
+  mockMaybeSingle: vi.fn(),
 }));
 
 const authMocks = vi.hoisted(() => ({
@@ -42,7 +43,7 @@ vi.mock('jose', () => ({
 }));
 
 const credMocks = vi.hoisted(() => ({
-  getDeploymentTenantId: vi.fn(async (): Promise<string | null> => null),
+  getDeploymentTenantId: vi.fn(async (): Promise<string | null> => '11111111-1111-4111-8111-111111111111'),
   resolveRazorpayCredentials: vi.fn(async () => ({
     keyId: 'rzp_test_unit',
     keySecret: 'test_secret',
@@ -114,6 +115,7 @@ describe('Task 6: Enforce serviceability server-side', () => {
     neq: mocks.mockNeq,
     in: mocks.mockIn,
     single: mocks.mockSingle,
+    maybeSingle: mocks.mockMaybeSingle,
   };
 
   beforeEach(() => {
@@ -127,6 +129,8 @@ describe('Task 6: Enforce serviceability server-side', () => {
     mocks.mockNeq.mockReset();
     mocks.mockIn.mockReset();
     mocks.mockSingle.mockReset();
+    mocks.mockMaybeSingle.mockReset();
+    mocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
     mocks.mockRpc.mockReset();
     distanceMocks.getGoogleMapsRouteData.mockReset();
     authMocks.verifyCustomerSession.mockReset();

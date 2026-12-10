@@ -53,7 +53,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 }));
 
 const credMocks = vi.hoisted(() => ({
-  getDeploymentTenantId: vi.fn(async (): Promise<string | null> => null),
+  getDeploymentTenantId: vi.fn(async (): Promise<string | null> => '11111111-1111-4111-8111-111111111111'),
   resolveRazorpayCredentials: vi.fn(async () => ({
     keyId: 'rzp_test_unit',
     keySecret: 'test_secret',
@@ -110,17 +110,25 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
       const idempotencyKey = '11111111-2222-3333-4444-555555555555';
 
       mocks.mockFrom.mockImplementation((table: string) => {
-        if (table === 'orders') {
+        if (table === 'restaurant_profile') {
           return {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
-                maybeSingle: vi.fn().mockResolvedValue({
-                  data: { id: 'existing-order-id', customer_name: 'John Doe', total_amount: 200 },
-                  error: null,
-                }),
+                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
               }),
             }),
           };
+        }
+        if (table === 'orders') {
+          const chain = {
+            eq: vi.fn(),
+            maybeSingle: vi.fn().mockResolvedValue({
+              data: { id: 'existing-order-id', customer_name: 'John Doe', total_amount: 200 },
+              error: null,
+            }),
+          };
+          chain.eq.mockReturnValue(chain);
+          return { select: vi.fn().mockReturnValue(chain) };
         }
         return {};
       });
@@ -145,6 +153,15 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
       let capturedPayload: { items: Array<{ name: string }> } | null = null;
 
       mocks.mockFrom.mockImplementation((table: string) => {
+        if (table === 'restaurant_profile') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+              }),
+            }),
+          };
+        }
         if (table === 'orders') {
           return {
             select: vi.fn().mockReturnValue({
@@ -226,6 +243,15 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
   describe('T-011: Minimum Order Amount Gate', () => {
     it('rejects order when subtotal is below restaurant min_order_amount', async () => {
       mocks.mockFrom.mockImplementation((table: string) => {
+        if (table === 'restaurant_profile') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+              }),
+            }),
+          };
+        }
         if (table === 'menu_items') {
           return {
             select: vi.fn().mockReturnValue({
@@ -312,6 +338,15 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
 
     it('rejects createOrder when outside operating hours', async () => {
       mocks.mockFrom.mockImplementation((table: string) => {
+        if (table === 'restaurant_profile') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+              }),
+            }),
+          };
+        }
         if (table === 'menu_items') {
           return {
             select: vi.fn().mockReturnValue({
@@ -392,6 +427,15 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
       let capturedPayload: Record<string, unknown> | null = null;
 
       mocks.mockFrom.mockImplementation((table: string) => {
+        if (table === 'restaurant_profile') {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+              }),
+            }),
+          };
+        }
         if (table === 'orders') {
           return {
             select: vi.fn().mockReturnValue({

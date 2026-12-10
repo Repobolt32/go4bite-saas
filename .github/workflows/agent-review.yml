@@ -27,7 +27,7 @@ jobs:
        github.event.pull_request.user.login == 'github-actions[bot]' ||
        contains(github.event.pull_request.labels.*.name, 'agent:review'))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
       ANTHROPIC_CUSTOM_HEADERS: "x-opencode-plugin: opencode-console/0.1.16"
@@ -40,6 +40,7 @@ jobs:
           fetch-depth: 0
 
       - name: Run Claude reviewer
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -48,14 +49,14 @@ jobs:
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash
             --effort high
-            --max-turns 60
+            --max-turns 120
             --allowedTools "Read,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh pr comment:*)"
           prompt: |
             You are a read-only reviewer with cold context. You did not write this code and you have no memory of the implementation session.
 
             Review pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
 
-            1. Read the PR body and find the linked issue (`Closes #N`). Read that issue, including its `## Agent Brief` section when present (in the body, or in a comment); otherwise the issue body is the contract.
+            1. Read the PR body and determine what the PR serves. Implementation PRs link a ticket (`Closes #N`): read that issue, including its `## Agent Brief` section when present (in the body, or in a comment); otherwise the issue body is the contract. Factory/steering PRs (changes only to `CLAUDE.md`, `AGENTS.md`, `.claude/**`, `.github/**`, `docs/agents/**`) do not close an issue — take the PR body's stated purpose as the contract instead, and judge the change against the factory's own documentation. A missing `Closes #N` is a finding on an implementation PR; it is not a finding on a factory/steering PR.
             2. Read the full diff with `gh pr diff ${{ github.event.pull_request.number }}`. Read the changed files in the checkout when the diff alone is ambiguous.
             3. Check, in this order:
                - Correctness: every acceptance criterion is implemented; no logic bug, unhandled edge case, or silently swallowed failure.
@@ -69,6 +70,19 @@ jobs:
                - First line: `VERDICT: APPROVE` or `VERDICT: REQUEST CHANGES`.
                - Then findings, most severe first, each tagged `[blocking]` or `[nit]` with `file:line` and a concrete failure scenario.
                - List real nits even when approving; do not invent findings to look thorough.
-               - If the diff or linked issue cannot be read, say so and use `VERDICT: REQUEST CHANGES`.
+               - If the diff cannot be read, say so and use `VERDICT: REQUEST CHANGES`.
+
+            Post the verdict as soon as you have enough evidence; do not keep re-reading files or exploring after the findings are clear.
 
             Do not edit files, do not push, do not merge, and do not submit a formal approve/request-changes review. The comment is your only output.
+
+      # Same forensic bracket as the implementer: a review that dies mid-run
+      # otherwise leaves only the sanitized summary in the log.
+      - name: Save reviewer transcript (forensics)
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: reviewer-transcript-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}
+          path: ${{ steps.claude.outputs.execution_file }}
+          if-no-files-found: ignore
+          retention-days: 14
