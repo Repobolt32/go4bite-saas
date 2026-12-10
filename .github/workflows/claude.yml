@@ -85,7 +85,7 @@ jobs:
             --model opencode-go/deepseek-v4.1-flash
             --effort max
             --max-turns 400
-            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(npm ci),Bash(npm run *),Bash(npx vitest*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *)"
+            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(git push -u origin:*),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(git stash:*),Bash(npm ci:*),Bash(npm install:*),Bash(npm test:*),Bash(npm run *),Bash(npx vitest*),Bash(npx tsc:*),Bash(node:*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *),Bash(cat:*),Bash(ls:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(find:*),Bash(mkdir:*)"
           prompt: |
             You are implementing the GitHub issue this run was triggered for, autonomously, in CI.
 
@@ -117,4 +117,38 @@ jobs:
             - `supabase/migrations/**` is off-limits unless the issue explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL (DROP, column/type removal, data rewrite).
             - Never install new dependencies; flag anything that looks needed in the PR instead.
 
+            Unattended run: nobody can approve a tool call. If a tool call is denied, do not stop and do not ask — retry at once with an allowed alternative (Read/Glob/Grep instead of cat/find/grep in the shell; npm run scripts instead of raw binaries; `--` flags you lack may have allowed equivalents). Never end your run asking for permission. Only if the task is truly impossible under these limits, stop and post a comment on the issue naming exactly which command was denied.
+
             If anything is ambiguous or blocked, stop and post a comment on the issue explaining the blocker — do not guess.
+
+      # The action keeps the transcript out of the log, so a run that burns its
+      # budget and produces nothing leaves no record of why. `if: always()`
+      # captures the silent-success failure mode too (agent exits 0 after
+      # denials, having done nothing). Artifact contains model output and repo
+      # contents — public repo, so it must hold no secrets by construction.
+      - name: Save agent transcript (forensics)
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-transcript-${{ github.event.issue.number || github.event.pull_request.number || 'manual' }}-${{ github.run_id }}
+          path: ${{ steps.claude.outputs.execution_file }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # Surface denied commands in the run summary without dumping the full
+      # transcript. jq guards the two execution-file shapes (array or object).
+      - name: Report permission denials
+        if: always() && steps.claude.outputs.execution_file != ''
+        run: |
+          EXEC="${{ steps.claude.outputs.execution_file }}"
+          DENIED=$(jq -r 'if type == "array" then .[-1] else . end | (.permission_denials // []) | length' "$EXEC" 2>/dev/null || echo 0)
+          echo "Permission denials: $DENIED"
+          if [ "$DENIED" -gt 0 ]; then
+            {
+              echo "## ⚠️ $DENIED permission denials in agent run"
+              echo ""
+              echo '```'
+              jq -r 'if type == "array" then .[-1] else . end | (.permission_denials // [])[] | "- \(.tool_name): \((.tool_input.command // .tool_input // "?") | tostring)"' "$EXEC" 2>/dev/null | head -30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
