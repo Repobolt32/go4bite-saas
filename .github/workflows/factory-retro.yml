@@ -1,0 +1,77 @@
+name: Factory Retro
+
+# Retrospective on the factory itself, throttled to one run per ten merged
+# pull requests. It proposes changes to the factory's own instructions as a
+# pull request; it never edits application code and never merges.
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: read
+  id-token: write
+
+jobs:
+  retro:
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+      ANTHROPIC_CUSTOM_HEADERS: "x-opencode-plugin: opencode-console/0.1.16"
+      ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/deepseek-v4.1-flash
+      API_TIMEOUT_MS: '600000'
+    steps:
+      - name: Decide whether a retro is due
+        id: due
+        run: |
+          MERGED=$(gh pr list --state merged --base master --limit 1000 --json number --jq 'length')
+          echo "Merged PRs into master: $MERGED"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ $((MERGED % 10)) -eq 0 ]; then
+            echo "due=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "due=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v6
+        if: steps.due.outputs.due == 'true'
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Run Claude retro
+        if: steps.due.outputs.due == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_args: |
+            --model opencode-go/deepseek-v4.1-flash
+            --effort high
+            --max-turns 80
+            --allowedTools "Read,Glob,Grep,Bash(git checkout:*),Bash(git switch:*),Bash(git branch:*),Bash(git add:*),Bash(git commit:*),Bash(git push origin *),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh issue view:*),Bash(gh run list:*),Bash(gh run view:*),Bash(gh api *)"
+          prompt: |
+            Conduct a retrospective on the software factory itself.
+
+            Read `.claude/skills/retro/SKILL.md` and `.claude/skills/writing-for-agents/SKILL.md` and follow them. If the Skill tool is unavailable, read those files directly. Use the retro categories: navigation, automated checks, coding standards, global AGENTS.md, tool economy, no-ops, information access.
+
+            Primary sources: the last ten merged pull requests into master, their linked issues and Agent Briefs, and the CI runs for those PRs (`gh run list`, `gh run view`). Use `gh pr diff` where the diff matters.
+
+            Propose only changes to the factory's own instructions and checks, ordered by severity:
+            - Steering files: `CLAUDE.md`, `AGENTS.md`, `.claude/skills/**`, `docs/agents/**`.
+            - Deterministic checks: `.github/workflows/**`, lint config, `tsconfig`, or `package.json` scripts.
+
+            Never edit application code, `src/**`, `supabase/migrations/**`, secrets, or anything that changes runtime behavior.
+
+            Then create a branch `retro/<YYYY-MM-DD>`, commit the changes, push it, and open exactly one pull request:
+              gh pr create --title "retro: factory improvements <YYYY-MM-DD>" --body-file - --label agent:review
+            The PR body must cite the evidence (PR or run link) for each change and explain why it would have prevented the observed problem.
+
+            If no candidate is worth changing, do not open an empty PR: comment on the merged PR that triggered this run with the reason, or stop on a manual run. Never merge anything.
