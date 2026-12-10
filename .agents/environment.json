@@ -1,0 +1,3 @@
+{
+  "install": "npm ci --ignore-scripts && { [ \"$(uname -m)\" != \"x86_64\" ] || npm rebuild @embedded-postgres/linux-x64; }"
+}
