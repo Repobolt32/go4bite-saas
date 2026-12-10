@@ -1,0 +1,72 @@
+name: Agent Review
+
+# Cold-context review for agent-authored pull requests. This is a brake, not a
+# gate: it posts a verdict comment and never merges, approves, pushes, or edits.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+concurrency:
+  group: agent-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: read
+  id-token: write
+
+jobs:
+  review:
+    # Fork PRs never receive repository secrets. Same-repo, non-draft only.
+    if: |
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false &&
+      (github.event.pull_request.user.login == 'claude[bot]' ||
+       github.event.pull_request.user.login == 'github-actions[bot]' ||
+       contains(github.event.pull_request.labels.*.name, 'agent:review'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+      ANTHROPIC_CUSTOM_HEADERS: "x-opencode-plugin: opencode-console/0.1.16"
+      ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/deepseek-v4.1-flash
+      API_TIMEOUT_MS: '600000'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Run Claude reviewer
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_args: |
+            --model opencode-go/deepseek-v4.1-flash
+            --effort high
+            --max-turns 60
+            --allowedTools "Read,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh pr comment:*)"
+          prompt: |
+            You are a read-only reviewer with cold context. You did not write this code and you have no memory of the implementation session.
+
+            Review pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
+
+            1. Read the PR body and find the linked issue (`Closes #N`). Read that issue, including its `## Agent Brief` section when present (in the body, or in a comment); otherwise the issue body is the contract.
+            2. Read the full diff with `gh pr diff ${{ github.event.pull_request.number }}`. Read the changed files in the checkout when the diff alone is ambiguous.
+            3. Check, in this order:
+               - Correctness: every acceptance criterion is implemented; no logic bug, unhandled edge case, or silently swallowed failure.
+               - Tenant isolation: every tenant-table read/write goes through `tenantDb(tenantId)`; identity comes only from the proxy-set `x-go4bite-tenant` path; no body, query, or client header can select a tenant.
+               - Security: no secrets, no `any`, server-side validation of client input, no auth bypass. Treat auth, order-state, and delivery changes as high risk.
+               - Approval-gated files: `src/lib/razorpay.ts`, `src/lib/razorpayCredentials.ts`, `src/app/api/webhook/razorpay/**`, `src/app/actions/paymentSettingsActions.ts`, `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`, `src/app/actions/authActions.ts`, `src/lib/supabaseAdmin.ts`, and tenant/auth logic in `src/proxy.ts` require explicit approval. A diff that touches them without a clear approval note is blocking.
+               - Migrations: restaurant-neutral, additive, and reversible. Any destructive SQL is blocking.
+               - Tests: the PR's Verification table has one row per criterion. Auth, order-state, and delivery assertions must cover outputs and database payloads, not mock calls alone.
+               - CLAUDE.md: smallest correct change, no restaurant-specific values, server actions return `{ success, data?, error? }`.
+            4. Post exactly one comment with `gh pr comment ${{ github.event.pull_request.number }} --body-file -`:
+               - First line: `VERDICT: APPROVE` or `VERDICT: REQUEST CHANGES`.
+               - Then findings, most severe first, each tagged `[blocking]` or `[nit]` with `file:line` and a concrete failure scenario.
+               - List real nits even when approving; do not invent findings to look thorough.
+               - If the diff or linked issue cannot be read, say so and use `VERDICT: REQUEST CHANGES`.
+
+            Do not edit files, do not push, do not merge, and do not submit a formal approve/request-changes review. The comment is your only output.
