@@ -153,6 +153,7 @@ import {
   updateRefundStatus,
 } from '@/app/actions/orderActions';
 import { getLicenseState } from '@/lib/license';
+import { getRestoCoordinatesFromDb, getTenantCoordinatesFromDb } from '@/lib/restoLocation';
 import { PaymentTenantError } from '@/lib/razorpayCredentials';
 import { TenantResolutionError } from '@/lib/tenant';
 
@@ -1665,6 +1666,9 @@ authMocks.verifyCustomerSession.mockReset();
       const origLng = process.env.NEXT_PUBLIC_RESTO_LNG;
       delete process.env.NEXT_PUBLIC_RESTO_LAT;
       delete process.env.NEXT_PUBLIC_RESTO_LNG;
+      // S1-02: both the tenant row and the deployment fallback are unset.
+      vi.mocked(getTenantCoordinatesFromDb).mockResolvedValueOnce(null);
+      vi.mocked(getRestoCoordinatesFromDb).mockResolvedValueOnce(null);
 
       try {
         const result = await createOrder({
