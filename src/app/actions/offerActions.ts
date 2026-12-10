@@ -3,29 +3,44 @@
 import { revalidatePath } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
+import { tenantDb } from '@/lib/tenantDb';
+import { getRequestTenant } from '@/lib/requestTenant';
 import { Database, Json } from '@/types/database.types';
 import { isValidUUID } from '@/lib/validation';
 import { validateOfferConfig, ActiveOffer } from '@/lib/offers';
 
 export async function getActiveOffers() {
   try {
+    const requestTenant = await getRequestTenant();
+    if (requestTenant.kind === 'invalid') {
+      return { success: false, error: 'Unknown restaurant' };
+    }
+
     const now = new Date();
-    const { data, error } = await supabaseAdmin
-      .from('offers')
-      .select('*')
-      .eq('active', true);
+    // Slug-routed storefronts only see their own tenant's offers. Apex keeps
+    // the deployment-wide read for the legacy bridge. The `active` flag is
+    // filtered in JS so the tenant predicate stays the only DB-level filter.
+    const { data, error } =
+      requestTenant.kind === 'path'
+        ? await tenantDb(requestTenant.tenant.id).select('offers', '*')
+        : await supabaseAdmin.from('offers').select('*').eq('active', true);
 
     if (error) {
       return { success: false, error: error.message };
     }
 
-    const offers = (data || []).filter(offer => {
+    const offers = ((data || []) as Array<{
+      active?: boolean;
+      start_time: string | null;
+      end_time: string | null;
+    }>).filter(offer => {
+      if (offer.active === false) return false;
       if (offer.start_time && now < new Date(offer.start_time)) return false;
       if (offer.end_time && now > new Date(offer.end_time)) return false;
       return true;
     });
 
-    return { success: true, data: offers };
+    return { success: true, data: offers as unknown as Record<string, unknown>[] };
   } catch {
     return { success: false, error: 'Failed to fetch offers' };
   }

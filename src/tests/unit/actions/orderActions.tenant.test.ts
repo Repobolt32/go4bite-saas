@@ -73,8 +73,12 @@ vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteDataForAddress: vi.fn().mockResolvedValue(null),
 }));
 
+const restoMocks = vi.hoisted(() => ({
+  getRestoCoordinatesFromDb: vi.fn(async () => ({ lat: 24.8, lng: 85.0 })),
+}));
+
 vi.mock('@/lib/restoLocation', () => ({
-  getRestoCoordinatesFromDb: vi.fn().mockResolvedValue({ lat: 24.8, lng: 85.0 }),
+  getRestoCoordinatesFromDb: restoMocks.getRestoCoordinatesFromDb,
 }));
 
 vi.mock('@/lib/deliveryFeeConfig', () => ({
@@ -108,10 +112,15 @@ vi.mock('next/cache', () => ({
 }));
 
 import { createOrder } from '@/app/actions/orderActions';
+import { TenantResolutionError } from '@/lib/tenant';
 
 type Filter = { column: string; value: unknown };
 let orderFilters: Filter[] = [];
 let existingOrderLookupEnabled = false;
+let menuFilters: Filter[] = [];
+let tenantTableReads: string[] = [];
+let menuRows: Array<{ id: string; price: number; name: string }> = [];
+let settingsV2Row: Record<string, unknown> | null = null;
 
 function ordersBuilder() {
   orderFilters = [];
@@ -138,17 +147,21 @@ function ordersBuilder() {
 
 function installDb() {
   mocks.mockFrom.mockImplementation((table: string) => {
+    tenantTableReads.push(table);
     if (table === 'orders') return ordersBuilder();
     if (table === 'menu_items') {
+      menuFilters = [];
       return {
         select: () => ({
-          eq: () => ({
-            in: () =>
-              Promise.resolve({
-                data: [{ id: ITEM_ID, price: 200, name: 'Paneer Bowl' }],
-                error: null,
-              }),
-          }),
+          eq: (column: string, value: unknown) => {
+            menuFilters.push({ column, value });
+            return {
+              in: (column: string, value: unknown) => {
+                menuFilters.push({ column, value });
+                return Promise.resolve({ data: menuRows, error: null });
+              },
+            };
+          },
         }),
       };
     }
@@ -156,6 +169,15 @@ function installDb() {
       return {
         select: () => ({
           eq: () => Promise.resolve({ data: [], error: null }),
+        }),
+      };
+    }
+    if (table === 'restaurant_settings_v2') {
+      return {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: () => Promise.resolve({ data: settingsV2Row, error: null }),
+          }),
         }),
       };
     }
@@ -213,8 +235,15 @@ describe('S1-01: createOrder tenant ownership', () => {
     process.env.NEXT_PUBLIC_RESTO_ID = 'resto-bridge';
 
     existingOrderLookupEnabled = false;
+    menuFilters = [];
+    tenantTableReads = [];
+    menuRows = [{ id: ITEM_ID, price: 200, name: 'Paneer Bowl' }];
+    settingsV2Row = null;
     tenantMocks.getTenantSlugFromHeaders.mockResolvedValue(null);
+    tenantMocks.requireTenant.mockReset();
     credMocks.getDeploymentTenantId.mockResolvedValue(TENANT_A);
+    restoMocks.getRestoCoordinatesFromDb.mockReset();
+    restoMocks.getRestoCoordinatesFromDb.mockResolvedValue({ lat: 24.8, lng: 85.0 });
     installDb();
     mocks.mockRpc.mockImplementation(async (_fn: string, args: { p_order: { id?: string } }) => ({
       data: args.p_order.id ?? 'fallback-id',
@@ -296,5 +325,129 @@ describe('S1-01: createOrder tenant ownership', () => {
     expect(result.success).toBe(true);
     expect(result.data?.id).toBe(EXISTING_ORDER_ID);
     expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // S1-02: tenant-scoped checkout.
+  // -------------------------------------------------------------------------
+  it('scopes the menu price read to the request tenant', async () => {
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(true);
+    expect(menuFilters).toEqual(
+      expect.arrayContaining([
+        { column: 'restaurant_id', value: TENANT_A },
+        { column: 'id', value: [ITEM_ID] },
+      ])
+    );
+  });
+
+  it('rejects a menu item that the tenant-scoped read did not return (B item at A)', async () => {
+    menuRows = [];
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Invalid menu items');
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('ignores a forged slug in the order payload', async () => {
+    const result = await createOrder({
+      ...VALID_INPUT,
+      slug: 'tenant-b',
+      restaurant_id: TENANT_A,
+    } as OrderInput & { slug: string; restaurant_id: string });
+
+    expect(result.success).toBe(true);
+    expect(mocks.mockRpc.mock.calls[0][1].p_restaurant_id).toBe(TENANT_A);
+  });
+
+  it('uses the path tenant and reads restaurant_settings_v2 without consulting the deployment bridge', async () => {
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue('tenant-b');
+    tenantMocks.requireTenant.mockResolvedValue({
+      id: TENANT_B,
+      slug: 'tenant-b',
+      name: 'Tenant B',
+      status: 'active',
+      timezone: 'Asia/Kolkata',
+      currency: 'INR',
+    });
+    settingsV2Row = { min_order_amount: 500, open_time: null, close_time: null };
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Minimum order amount is ₹500');
+    expect(tenantTableReads).toContain('restaurant_settings_v2');
+    expect(tenantTableReads).toContain('offers');
+    expect(tenantTableReads).toContain('restaurant_profile');
+    expect(tenantTableReads).not.toContain('restaurant_settings');
+    expect(credMocks.getDeploymentTenantId).not.toHaveBeenCalled();
+    expect(menuFilters).toContainEqual({ column: 'restaurant_id', value: TENANT_B });
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('honours the tenant v2 delivery switch', async () => {
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue('tenant-b');
+    tenantMocks.requireTenant.mockResolvedValue({
+      id: TENANT_B,
+      slug: 'tenant-b',
+      name: 'Tenant B',
+      status: 'active',
+      timezone: 'Asia/Kolkata',
+      currency: 'INR',
+    });
+    settingsV2Row = { delivery_enabled: false, open_time: null, close_time: null };
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Delivery is currently disabled. Please check back later.');
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a slug-routed request cannot resolve its tenant', async () => {
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue('unknown-slug');
+    tenantMocks.requireTenant.mockRejectedValue(new TenantResolutionError('Unknown restaurant'));
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Unknown restaurant');
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+    expect(credMocks.getDeploymentTenantId).not.toHaveBeenCalled();
+  });
+
+  it('reads delivery coordinates for the order tenant, not the deployment origin', async () => {
+    tenantMocks.getTenantSlugFromHeaders.mockResolvedValue('tenant-b');
+    tenantMocks.requireTenant.mockResolvedValue({
+      id: TENANT_B,
+      slug: 'tenant-b',
+      name: 'Tenant B',
+      status: 'active',
+      timezone: 'Asia/Kolkata',
+      currency: 'INR',
+    });
+
+    const result = await createOrder(VALID_INPUT);
+
+    expect(result.success).toBe(true);
+    expect(restoMocks.getRestoCoordinatesFromDb).toHaveBeenCalledWith(TENANT_B, false);
+  });
+
+  it('creates COD orders confirmed and online orders created until verified capture', async () => {
+    await createOrder({ ...VALID_INPUT, payment_method: 'cod' });
+    await createOrder({ ...VALID_INPUT, payment_method: 'online' });
+
+    const codPayload = mocks.mockRpc.mock.calls[0][1].p_order;
+    const onlinePayload = mocks.mockRpc.mock.calls[1][1].p_order;
+    expect(codPayload.payment_method).toBe('cod');
+    expect(codPayload.order_status).toBe('confirmed');
+    expect(onlinePayload.payment_method).toBe('online');
+    expect(onlinePayload.order_status).toBe('created');
+    expect(onlinePayload.payment_status).toBe('pending');
+    // No client-supplied capture time is ever forwarded.
+    expect(onlinePayload.paid_at).toBeUndefined();
   });
 });

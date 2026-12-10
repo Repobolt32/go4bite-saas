@@ -80,6 +80,28 @@ import { createOrder, cancelOrder } from '@/app/actions/orderActions';
 import { isWithinOperatingHours } from '@/lib/validation';
 import { getLicenseState } from '@/lib/license';
 
+/**
+ * Null-result chain for tables a test does not explicitly stub. tenantDb
+ * queries and the tenant-coordinate lookup must not throw just because an
+ * unrelated table was not configured.
+ */
+function permissiveChain(): Record<string, unknown> {
+  const chain: Record<string, unknown> = {};
+  chain.select = () => chain;
+  chain.eq = () => chain;
+  chain.in = () => chain;
+  chain.is = () => chain;
+  chain.not = () => chain;
+  chain.order = () => chain;
+  chain.limit = () => chain;
+  chain.update = () => chain;
+  chain.maybeSingle = async () => ({ data: null, error: null });
+  chain.single = async () => ({ data: null, error: null });
+  chain.then = (resolve: (value: unknown) => void) =>
+    Promise.resolve({ data: null, error: null }).then(resolve);
+  return chain;
+}
+
 describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', () => {
   const baseOrderInput: OrderInput = {
     customer_name: 'John Doe',
@@ -130,7 +152,7 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
           chain.eq.mockReturnValue(chain);
           return { select: vi.fn().mockReturnValue(chain) };
         }
-        return {};
+        return permissiveChain();
       });
 
       const result = await createOrder({
@@ -214,7 +236,7 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
             }),
           };
         }
-        return {};
+        return permissiveChain();
       });
 
       mocks.mockRpc.mockImplementation((fn: string, params: Record<string, unknown>) => {
@@ -295,7 +317,7 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
             }),
           };
         }
-        return {};
+        return permissiveChain();
       });
 
       const result = await createOrder({
@@ -391,7 +413,7 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
             }),
           };
         }
-        return {};
+        return permissiveChain();
       });
 
       const result = await createOrder(baseOrderInput);
@@ -471,7 +493,7 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
             },
           };
         }
-        return {};
+        return permissiveChain();
       });
 
       // Directly calling server action without a reason rejects

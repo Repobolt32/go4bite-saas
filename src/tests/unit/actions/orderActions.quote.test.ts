@@ -21,7 +21,7 @@ vi.mock('@/lib/razorpayCredentials', () => ({
       this.name = 'PaymentTenantError';
     }
   },
-  getDeploymentTenantId: vi.fn(async () => null),
+  getDeploymentTenantId: vi.fn(async () => 'tenant-A'),
   resolveRazorpayCredentials: vi.fn(async () => ({ keyId: 'rzp_test_unit', keySecret: 'test_secret', webhookSecret: 'whsec_test' })),
 }));
 
@@ -45,6 +45,16 @@ const chainFor = (table: string) => {
     return { select: () => ({ eq: () => ({ in: async () => ({ data: [{ id: 'item1', price: 200, name: 'Pizza' }], error: null }) }) }) };
   if (table === 'offers') return { select: () => ({ eq: async () => ({ data: [], error: null }) }) };
   if (table === 'restaurant_settings') return { select: () => ({ eq: () => ({ single: async () => ({ data: null, error: null }) }) }) };
+  if (table === 'restaurant_settings_v2' || table === 'restaurant_profile')
+    return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+  if (table === 'restaurants')
+    return {
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({ data: { latitude: 24.79, longitude: 85.01 }, error: null }),
+        }),
+      }),
+    };
   if (table === 'app_settings') return { select: () => ({ eq: () => ({ single: async () => ({ data: null, error: null }) }) }) };
   throw new Error(`quote test: unexpected table ${table}`);
 };

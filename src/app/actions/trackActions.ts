@@ -19,6 +19,7 @@ import {
   TenantResolutionError,
   type Tenant,
 } from '@/lib/tenant';
+import { getRequestTenant } from '@/lib/requestTenant';
 import { normalizeTenantSlug } from '@/lib/tenantSlug';
 
 // BUG-064 follow-up: rate limits are scoped per (client, order) so independent
@@ -68,6 +69,24 @@ const CANCELLABLE_STATUSES = [
   'ready',
   'out_for_delivery',
 ];
+
+/**
+ * Path-tenant scope for customer reads.
+ *
+ * - slug-routed request: the path tenant id, and an unresolvable slug fails
+ *   closed (`ok: false`);
+ * - apex request: `tenantId: null` (deployment bridge; legacy single-tenant).
+ */
+async function readTenantScope(): Promise<
+  { ok: true; tenantId: string | null } | { ok: false }
+> {
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') return { ok: false };
+  return {
+    ok: true,
+    tenantId: requestTenant.kind === 'path' ? requestTenant.tenant.id : null,
+  };
+}
 
 /**
  * Server-computed, display-ready refund breakdown for the cancel confirm panel.
@@ -160,6 +179,12 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
   const limitResult = rateLimit(`cancel_preview_${await clientKey()}_${orderId}`, LEGACY_READ_LIMIT);
   if (!limitResult.allowed) return { success: false, error: 'Too many requests' };
 
+  // A slug-routed request may only preview its own tenant's order. The session
+  // order-id capability alone is not enough: the same browser can hold orders
+  // from two restaurants.
+  const scope = await readTenantScope();
+  if (!scope.ok) return { success: false, error: 'Order not found' };
+
   try {
     const { data: orderRow, error } = await supabaseAdmin
       .from('orders')
@@ -167,6 +192,9 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
       .eq('id', orderId)
       .single();
     if (error || !orderRow) return { success: false, error: 'Order not found' };
+    if (scope.tenantId && orderRow.restaurant_id !== scope.tenantId) {
+      return { success: false, error: 'Order not found' };
+    }
 
     const preview = await buildCancelPreview(toOrderRecord(orderRow as OrderRow), new Date().toISOString());
     return { success: true, data: preview };
@@ -194,7 +222,10 @@ export async function getOrdersByPhone(phone: string): Promise<OrderSummary[]> {
     return [];
   }
 
-  const { data, error } = await supabaseAdmin
+  const scope = await readTenantScope();
+  if (!scope.ok) return [];
+
+  let query = supabaseAdmin
     .from('orders')
     .select(`
       id,
@@ -205,7 +236,15 @@ export async function getOrdersByPhone(phone: string): Promise<OrderSummary[]> {
       items
     `)
     .eq('customer_phone', phone)
-    .in('id', auth.session.orderIds)
+    .in('id', auth.session.orderIds);
+
+  // Path tenant: the same phone at A and B is two customers; never list the
+  // other restaurant's orders on this storefront.
+  if (scope.tenantId) {
+    query = query.eq('restaurant_id', scope.tenantId);
+  }
+
+  const { data, error } = await query
     .order('created_at', { ascending: false })
     .limit(3);
 
@@ -233,10 +272,19 @@ export async function getRecentOrdersForSession(): Promise<OrderSummary[]> {
   if (auth.session.orderIds.length === 0) return [];
 
   try {
-    const { data, error } = await supabaseAdmin
+    const scope = await readTenantScope();
+    if (!scope.ok) return [];
+
+    let query = supabaseAdmin
       .from('orders')
       .select('id, friendly_id, order_status, total_amount, created_at, items')
-      .in('id', auth.session.orderIds)
+      .in('id', auth.session.orderIds);
+
+    if (scope.tenantId) {
+      query = query.eq('restaurant_id', scope.tenantId);
+    }
+
+    const { data, error } = await query
       .order('created_at', { ascending: false })
       .limit(10);
 
@@ -304,9 +352,14 @@ export async function getOrderById(id: string): Promise<OrderLookupResult> {
     return { success: false, reason: 'server_error' };
   }
 
+  const scope = await readTenantScope();
+  if (!scope.ok) {
+    return { success: false, reason: 'not_found' };
+  }
+
   const { data, error } = await supabaseAdmin
     .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, tax_amount, tax_rate')
+    .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, payment_method, payment_status, order_status, lat, lng, distance_km, duration_seconds, eta_minutes, created_at, accepted_at, prep_deadline, food_ready_at, rider_id, rider_phone, rider_accepted_at, rider_started_at, delivered_at, cancelled_by, cancel_reason, customer_help_message, refund_status, tracking_url, latest_lat, latest_lng, delivery_fee, discount_amount, rapido_booked_at, route_polyline, tax_amount, tax_rate, restaurant_id')
     .eq('id', id)
     .single();
 
@@ -320,6 +373,9 @@ export async function getOrderById(id: string): Promise<OrderLookupResult> {
   }
 
   if (!customerSessionAllowsOrder(auth.session, id, data.customer_phone)) {
+    return { success: false, reason: 'not_found' };
+  }
+  if (scope.tenantId && data.restaurant_id !== scope.tenantId) {
     return { success: false, reason: 'not_found' };
   }
 

@@ -40,39 +40,13 @@ import {
   resolveRazorpayCredentials,
   PaymentTenantError,
 } from '@/lib/razorpayCredentials';
-import {
-  getTenantSlugFromHeaders,
-  requireTenant,
-  TenantResolutionError,
-} from '@/lib/tenant';
+import { TenantResolutionError } from '@/lib/tenant';
+import { resolveOrderTenant } from '@/lib/requestTenant';
 import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
 import { buildDeliveryCode } from '@/lib/deliveryCode';
-
-/**
- * Resolves the order tenant server-side:
- * - When a tenant slug header is present (from proxy.ts path routing), requireTenant()
- *   must succeed; unknown or suspended slugs fail closed.
- * - On apex requests (no slug header) or outside Next.js request scope, falls back
- *   to the deployment bridge tenant (getDeploymentTenantId).
- */
-async function resolveOrderTenantId(): Promise<string | null> {
-  let slug: string | null = null;
-  try {
-    slug = await getTenantSlugFromHeaders();
-  } catch {
-    return await getDeploymentTenantId();
-  }
-
-  if (slug) {
-    const tenant = await requireTenant();
-    return tenant.id;
-  }
-
-  return await getDeploymentTenantId();
-}
 
 async function kickWhatsAppOutboxSafe(restaurantId?: string | null): Promise<void> {
   try {
@@ -228,51 +202,68 @@ type ComputedOrderPricing =
 
 async function computeOrderPricing(
   input: OrderInput,
-  restaurantId?: string | null
+  restaurantId: string,
+  allowDeploymentFallback: boolean
 ): Promise<ComputedOrderPricing> {
-  let resolvedRestaurantId = restaurantId;
-  if (resolvedRestaurantId === undefined) {
-    try {
-      resolvedRestaurantId = await resolveOrderTenantId();
-    } catch (err) {
-      if (err instanceof TenantResolutionError) {
-        return { ok: false, error: err.message };
-      }
-      resolvedRestaurantId = null;
-    }
-  }
-
   // Fetch actual menu item prices from DB to prevent client-side price tampering
   const menuItemIds = input.items.map(item => item.id);
+  const tenant = tenantDb(restaurantId);
 
-  const profilePromise = resolvedRestaurantId
+  // The legacy singleton restaurant_settings row belongs to the deployment
+  // tenant only, and only an apex request may use it. A slug-routed checkout
+  // always reads restaurant_settings_v2 for that tenant — the deployment
+  // bridge is never consulted on the path-tenant route.
+  const legacySettingsPromise = allowDeploymentFallback
     ? supabaseAdmin
-        .from('restaurant_profile')
-        .select('tax_enabled, gst_rate')
-        .eq('restaurant_id', resolvedRestaurantId)
-        .maybeSingle()
+        .from('restaurant_settings')
+        .select('min_order_amount, open_time, close_time')
+        .eq('id', 1)
+        .single()
     : Promise.resolve({ data: null, error: null });
 
   // One round trip instead of five: these reads are independent (validation
   // order below is unchanged) so they are fetched concurrently.
-  const [menuRes, offersRes, settingsRes, appSettingsRes, profileRes] = await Promise.all([
-    supabaseAdmin.from('menu_items').select('id, price, name').eq('is_available', true).in('id', menuItemIds),
-    supabaseAdmin.from('offers').select('*').eq('active', true),
-    supabaseAdmin.from('restaurant_settings').select('min_order_amount, open_time, close_time').eq('id', 1).single(),
-    supabaseAdmin.from('app_settings').select('delivery_enabled, max_delivery_radius, delivery_fee_upto_2_km, delivery_fee_upto_3_km, delivery_fee_upto_5_km, delivery_fee_after_5_base, delivery_fee_after_5_per_km').eq('id', 'global').single(),
-    profilePromise,
-  ]);
+  // Menu, offers, tenant settings and tax are scoped to the order tenant.
+  // Delivery-fee slab VALUES stay deployment-global in S1.
+  const [menuRes, offersRes, settingsRes, legacySettingsRes, appSettingsRes, profileRes] =
+    await Promise.all([
+      // Availability and the active flag are filtered in JS after the tenant
+      // predicate: the tenant filter is the security boundary, and this keeps
+      // the read to one round trip per table.
+      tenant.select('menu_items', 'id, price, name, is_available').in('id', menuItemIds),
+      tenant.select('offers', '*'),
+      tenant
+        .select(
+          'restaurant_settings_v2',
+          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius'
+        )
+        .maybeSingle(),
+      legacySettingsPromise,
+      supabaseAdmin
+        .from('app_settings')
+        .select('delivery_enabled, max_delivery_radius, delivery_fee_upto_2_km, delivery_fee_upto_3_km, delivery_fee_upto_5_km, delivery_fee_after_5_base, delivery_fee_after_5_per_km')
+        .eq('id', 'global')
+        .single(),
+      tenant.select('restaurant_profile', 'tax_enabled, gst_rate').maybeSingle(),
+    ]);
 
-  const { data: profile, error: profileError } = profileRes;
+  const { data: profileData, error: profileError } = profileRes;
   if (profileError) {
     logger.error('[computeOrderPricing] restaurant_profile read error:', profileError);
     return { ok: false, error: 'Failed to read tax configuration' };
   }
+  const profile = profileData as { tax_enabled?: boolean | null; gst_rate?: number | string | null } | null;
 
   const taxEnabled = profile?.tax_enabled === true;
   const gstRate = taxEnabled ? (Number(profile?.gst_rate) > 0 ? Number(profile?.gst_rate) : 5) : 0;
 
-  const { data: menuItems, error: menuError } = menuRes;
+  const { data: menuData, error: menuError } = menuRes;
+  const menuItems = (menuData as Array<{
+    id: string;
+    price: number;
+    name: string;
+    is_available?: boolean | null;
+  }> | null)?.filter((item) => item.is_available !== false) ?? null;
 
   if (menuError || !menuItems || menuItems.length !== menuItemIds.length) {
     const availableIds = new Set((menuItems || []).map(m => m.id));
@@ -313,36 +304,56 @@ async function computeOrderPricing(
   }
 
   // Filter active offers by time window
-  const { data: activeOffers } = offersRes;
+  const activeOffers = offersRes.data as Array<{
+    id: string;
+    type: string;
+    config: unknown;
+    active?: boolean;
+    start_time: string | null;
+    end_time: string | null;
+  }> | null;
 
   const now = new Date();
   const validOffers: OrderOfferFilter[] = (activeOffers || []).filter(offer => {
+    if (offer.active === false) return false;
     if (offer.start_time && now < new Date(offer.start_time)) return false;
     if (offer.end_time && now > new Date(offer.end_time)) return false;
     return true;
   }).map(o => ({ id: o.id, type: o.type as 'discount_percent' | 'free_delivery', config: o.config as { percent?: number; max_amount?: number; threshold?: number } }));
 
-  // Check restaurant settings before creating order (operating hours, min order amount).
-  // Spec D1: the on/off gate is delivery_enabled below (single source of truth).
-  const { data: settings } = settingsRes;
+  // Operating hours and minimum order come from the order tenant's settings.
+  // The deployment-only legacy singleton is a fallback for deployments that
+  // predate restaurant_settings_v2; another tenant never inherits it.
+  const tenantSettings = (settingsRes.data ?? legacySettingsRes.data) as {
+    min_order_amount?: number | string | null;
+    open_time?: string | null;
+    close_time?: string | null;
+    delivery_enabled?: boolean | null;
+    max_delivery_radius?: number | string | null;
+  } | null;
 
-  if (settings) {
-    if (!isWithinOperatingHours(settings.open_time, settings.close_time)) {
+  if (tenantSettings) {
+    if (!isWithinOperatingHours(tenantSettings.open_time, tenantSettings.close_time)) {
       return { ok: false, error: 'Restaurant is currently closed. Please check operating hours.' };
     }
 
-    const minOrder = Number(settings.min_order_amount ?? 0);
+    const minOrder = Number(tenantSettings.min_order_amount ?? 0);
     if (minOrder > 0 && serverTotal < minOrder) {
       return { ok: false, error: `Minimum order amount is ₹${minOrder}` };
     }
   }
 
-  // Check app-level serviceability settings (delivery toggle + radius)
+  // Delivery availability: the global app_settings switch remains a
+  // deployment-wide kill switch; the tenant's own v2 setting can also pause.
   const { data: appSettings } = appSettingsRes;
   const feeConfig = appSettings ? deliveryFeeConfigFromRow(appSettings) : undefined;
 
   if (appSettings && appSettings.delivery_enabled === false) {
     logger.warn('[createOrder] FAILURE: Delivery is disabled in app_settings');
+    return { ok: false, error: 'Delivery is currently disabled. Please check back later.' };
+  }
+  if (tenantSettings && tenantSettings.delivery_enabled === false) {
+    logger.warn(`[createOrder] FAILURE: Delivery is disabled for tenant ${restaurantId}`);
     return { ok: false, error: 'Delivery is currently disabled. Please check back later.' };
   }
 
@@ -353,7 +364,7 @@ async function computeOrderPricing(
 
   let restoCoords: { lat: number; lng: number };
   try {
-    restoCoords = await getRestoCoordinatesFromDb();
+    restoCoords = await getRestoCoordinatesFromDb(restaurantId, allowDeploymentFallback);
   } catch {
     return { ok: false, error: 'Restaurant location not configured. Contact support.' };
   }
@@ -394,9 +405,12 @@ async function computeOrderPricing(
 
   let deliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
 
-  // Enforce max delivery radius
-  if (appSettings?.max_delivery_radius && distanceKm > appSettings.max_delivery_radius) {
-    logger.warn(`[createOrder] FAILURE: Distance ${distanceKm}km exceeds max radius ${appSettings.max_delivery_radius}km`);
+  // Enforce max delivery radius: the tenant's v2 radius wins; the global row is
+  // the deployment-tenant fallback for pre-v2 deployments.
+  const maxRadius =
+    tenantSettings?.max_delivery_radius ?? appSettings?.max_delivery_radius ?? null;
+  if (maxRadius && distanceKm > Number(maxRadius)) {
+    logger.warn(`[createOrder] FAILURE: Distance ${distanceKm}km exceeds max radius ${maxRadius}km`);
     return { ok: false, error: 'Delivery address is outside our service area.' };
   }
 
@@ -480,17 +494,23 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
   }
 
   let restaurantId: string | null = null;
+  let allowDeploymentFallback = false;
   try {
-    restaurantId = await resolveOrderTenantId();
+    const tenantContext = await resolveOrderTenant();
+    restaurantId = tenantContext?.tenantId ?? null;
+    allowDeploymentFallback = tenantContext?.source === 'bridge';
   } catch (err) {
-    if (err instanceof TenantResolutionError) {
+    if (err instanceof TenantResolutionError || err instanceof PaymentTenantError) {
       return { success: false, error: err.message };
     }
     restaurantId = null;
   }
+  if (!restaurantId) {
+    return { success: false, error: NO_TENANT_ERROR };
+  }
 
   try {
-    const pricing = await computeOrderPricing(input, restaurantId);
+    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback);
     if (!pricing.ok) return { success: false, error: pricing.error };
     return {
       success: true,
@@ -516,8 +536,11 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
  */
 export async function createOrder(input: OrderInput) {
   let restaurantId: string | null = null;
+  let allowDeploymentFallback = false;
   try {
-    restaurantId = await resolveOrderTenantId();
+    const tenantContext = await resolveOrderTenant();
+    restaurantId = tenantContext?.tenantId ?? null;
+    allowDeploymentFallback = tenantContext?.source === 'bridge';
   } catch (err) {
     logger.error('[createOrder] tenant resolution failed:', err);
     return {
@@ -564,12 +587,15 @@ export async function createOrder(input: OrderInput) {
     // T-006: Server-side idempotency replay check, scoped to this tenant. The
     // same key at another restaurant belongs to that restaurant, not this one.
     if (input.idempotency_key && typeof input.idempotency_key === 'string' && input.idempotency_key.trim() !== '') {
-      const { data: existingOrder } = await supabaseAdmin
-        .from('orders')
-        .select('id, customer_name, total_amount')
-        .eq('restaurant_id', restaurantId)
+      const { data: existingOrderData } = await tenantDb(restaurantId)
+        .select('orders', 'id, customer_name, total_amount')
         .eq('idempotency_key', input.idempotency_key.trim())
         .maybeSingle();
+      const existingOrder = existingOrderData as {
+        id: string;
+        customer_name: string;
+        total_amount: number | string;
+      } | null;
 
       if (existingOrder) {
         logger.log(`[createOrder] Idempotent replay detected for key: ${input.idempotency_key}, returning order ${existingOrder.id}`);
@@ -619,7 +645,7 @@ export async function createOrder(input: OrderInput) {
       return { success: false, error: 'Too many order attempts. Please try again in 1 minute.' };
     }
 
-    const pricing = await computeOrderPricing(input, restaurantId);
+    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback);
     if (!pricing.ok) {
       return { success: false, error: pricing.error };
     }
@@ -709,11 +735,9 @@ export async function createOrder(input: OrderInput) {
     // dispatch-time fallback fetch still runs, so never fail the order for it.
     // route_fetched_at intentionally stays NULL — it marks trip-start fetches.
     if (pricing.routePolyline) {
-      const { error: routeError } = await supabaseAdmin
-        .from('orders')
-        .update({ route_polyline: pricing.routePolyline })
-        .eq('id', orderId)
-        .eq('restaurant_id', restaurantId);
+      const { error: routeError } = await tenantDb(restaurantId)
+        .update('orders', { route_polyline: pricing.routePolyline })
+        .eq('id', orderId);
       if (routeError) {
         logger.warn('[createOrder] route_polyline store failed (non-fatal):', routeError.message);
       }

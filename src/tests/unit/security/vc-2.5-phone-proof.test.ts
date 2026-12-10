@@ -75,7 +75,7 @@ function stubDb() {
     chain.is = () => chain;
     chain.update = () => chain;
     chain.maybeSingle = () => {
-      if (table === 'restaurants') return Promise.resolve({ data: { id: 'resto-1', restaurant_id: 'test' }, error: null });
+      if (table === 'restaurants') return Promise.resolve({ data: { id: 'resto-1', restaurant_id: 'test', latitude: 12.9, longitude: 77.6 }, error: null });
       if (table === 'app_settings') {
         return Promise.resolve({
           data: { delivery_enabled: true, max_delivery_radius: 10, resto_lat: 12.9, resto_lng: 77.6 },
@@ -85,7 +85,7 @@ function stubDb() {
       return Promise.resolve({ data: null, error: null });
     };
     chain.single = () => {
-      if (table === 'restaurants') return Promise.resolve({ data: { id: 'resto-1', restaurant_id: 'test' }, error: null });
+      if (table === 'restaurants') return Promise.resolve({ data: { id: 'resto-1', restaurant_id: 'test', latitude: 12.9, longitude: 77.6 }, error: null });
       if (table === 'restaurant_settings') {
         return Promise.resolve({
           data: { min_order_amount: 0, open_time: '00:00', close_time: '23:59' },

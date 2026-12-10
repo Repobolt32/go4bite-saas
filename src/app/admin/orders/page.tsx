@@ -4,6 +4,7 @@ import { toOrderRecord } from '@/types/orders';
 import { Database } from '@/types/database.types';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { requireAdminSession } from '@/lib/adminGuard';
+import { getRequestTenant } from '@/lib/requestTenant';
 import { Suspense } from 'react';
 
 export const dynamic = 'force-dynamic';
@@ -22,22 +23,33 @@ export default async function AdminOrdersPage({
 
   let initialOrders: Database['public']['Tables']['orders']['Row'][] = [];
 
-  if (cleanQuery) {
+  // Owner reads are per tenant. A slug-routed dashboard only ever sees its own
+  // orders; an unresolvable slug renders an empty list rather than leaking.
+  const requestTenant = await getRequestTenant();
+  const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
+
+  if (requestTenant.kind === 'invalid') {
+    initialOrders = [];
+  } else if (cleanQuery) {
     // Same clause the poll applies via getOrdersForOwner(): sanitized so
     // commas/parens in the input can't corrupt the PostgREST .or() filter.
-    const { data: searchResults, error } = await supabaseAdmin
+    let queryBuilder = supabaseAdmin
       .from('orders')
       .select('*')
-      .or(buildOrderSearchOrClause(cleanQuery))
+      .or(buildOrderSearchOrClause(cleanQuery));
+    if (tenantId) queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
+
+    const { data: searchResults, error } = await queryBuilder
       .order('created_at', { ascending: false })
       .limit(50);
 
-  initialOrders = searchResults || [];
+    initialOrders = searchResults || [];
     if (error) console.error('Search error:', error);
   } else {
-    const { data: recentOrders } = await supabaseAdmin
-      .from('orders')
-      .select('*')
+    let queryBuilder = supabaseAdmin.from('orders').select('*');
+    if (tenantId) queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
+
+    const { data: recentOrders } = await queryBuilder
       .order('created_at', { ascending: false })
       .limit(50);
 

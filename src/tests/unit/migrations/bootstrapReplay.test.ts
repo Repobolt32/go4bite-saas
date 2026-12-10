@@ -277,6 +277,44 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
       const replayB = await createOrderForTenant(tB, { idempotency_key: sharedKey });
       expect(replayB.rows[0].id).toBe(orderB);
 
+      // S1-02: online orders start without a capture time; the DB stamps
+      // paid_at only when payment_status transitions to paid. The trigger is
+      // the single server-side write path for callback, webhook and recovery.
+      const pendingPaidAt = await client.query<{ paid_at: Date | null }>(
+        'SELECT paid_at FROM public.orders WHERE id = $1',
+        [orderA],
+      );
+      expect(pendingPaidAt.rows[0]?.paid_at).toBeNull();
+
+      await client.query(
+        "UPDATE public.orders SET payment_status = 'paid', order_status = 'confirmed' WHERE id = $1",
+        [orderA],
+      );
+      const capturedPaidAt = await client.query<{ paid_at: Date | null }>(
+        'SELECT paid_at FROM public.orders WHERE id = $1',
+        [orderA],
+      );
+      expect(capturedPaidAt.rows[0]?.paid_at).not.toBeNull();
+
+      // Tenant B's order is untouched by tenant A's capture.
+      const otherTenantPaidAt = await client.query<{ paid_at: Date | null }>(
+        'SELECT paid_at FROM public.orders WHERE id = $1',
+        [orderB],
+      );
+      expect(otherTenantPaidAt.rows[0]?.paid_at).toBeNull();
+
+      // Re-stating `paid` is idempotent: the original capture time is kept.
+      await client.query("UPDATE public.orders SET payment_status = 'paid' WHERE id = $1", [
+        orderA,
+      ]);
+      const restatedPaidAt = await client.query<{ paid_at: Date | null }>(
+        'SELECT paid_at FROM public.orders WHERE id = $1',
+        [orderA],
+      );
+      expect(restatedPaidAt.rows[0]?.paid_at?.getTime()).toBe(
+        capturedPaidAt.rows[0]?.paid_at?.getTime(),
+      );
+
       // Same phone at two tenants -> two customer rows, one per tenant.
       const customers = await client.query<{
         restaurant_id: string;

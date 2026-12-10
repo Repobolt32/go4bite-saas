@@ -16,6 +16,14 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.mockFrom },
 }));
 
+// Apex deployment bridge: this suite is about route pricing, not tenant
+// resolution. The bridge tenant has its own coordinates below.
+vi.mock('@/lib/requestTenant', () => ({
+  resolveOrderTenant: vi.fn(async () => ({ tenantId: 'tenant-A', source: 'bridge' })),
+  resolveOrderTenantId: vi.fn(async () => 'tenant-A'),
+  getRequestTenant: vi.fn(async () => ({ kind: 'apex' })),
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: vi.fn().mockResolvedValue({ success: true, session: { phone: '9876543210', orderIds: [] } }),
   signCustomerSession: vi.fn().mockResolvedValue('token'),
@@ -44,7 +52,12 @@ function stubDb() {
     chain.eq = () => chain;
     chain.in = () => chain;
     chain.is = () => chain;
-    chain.maybeSingle = () => Promise.resolve({ data: null, error: null });
+    chain.maybeSingle = () => {
+      if (table === 'restaurants') {
+        return Promise.resolve({ data: { latitude: 24.79, longitude: 85.0 }, error: null });
+      }
+      return Promise.resolve({ data: null, error: null });
+    };
     chain.single = () => {
       if (table === 'restaurant_settings') {
         return Promise.resolve({ data: { min_order_amount: 0, open_time: '00:00', close_time: '23:59' }, error: null });

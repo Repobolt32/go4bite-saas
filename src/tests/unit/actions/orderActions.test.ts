@@ -187,7 +187,11 @@ describe('orderActions', () => {
     mocks.mockIs.mockReset();
     mocks.mockSingle.mockReset();
     mocks.mockMaybeSingle.mockReset();
-    mocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });
+    mocks.mockMaybeSingle.mockImplementation(() =>
+      currentTable === 'restaurants'
+        ? Promise.resolve({ data: { latitude: 24.79, longitude: 85.01 }, error: null })
+        : Promise.resolve({ data: null, error: null })
+    );
     mocks.mockRpc.mockReset();
     rzpMocks.razorpayOrdersCreate.mockReset();
     rzpMocks.razorpayOrdersFetch.mockReset();
@@ -1610,11 +1614,14 @@ authMocks.verifyCustomerSession.mockReset();
   });
 
   describe('FIX-4: Restaurant Coordinates Validation in createOrder', () => {
-    it('should fail with configuration error when restaurant coordinates env vars are missing', async () => {
+    it('should fail with configuration error when restaurant coordinates are missing', async () => {
       const origLat = process.env.NEXT_PUBLIC_RESTO_LAT;
       const origLng = process.env.NEXT_PUBLIC_RESTO_LNG;
       delete process.env.NEXT_PUBLIC_RESTO_LAT;
       delete process.env.NEXT_PUBLIC_RESTO_LNG;
+      mocks.mockMaybeSingle.mockImplementation(() =>
+        Promise.resolve({ data: null, error: null })
+      );
 
       try {
         const result = await createOrder({
