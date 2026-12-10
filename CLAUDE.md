@@ -10,7 +10,7 @@ Multi-tenant restaurant SaaS: one codebase, one Supabase database. Tenants are s
 - Migrations are restaurant-neutral; no destructive migration without confirmation.
 - Never delete or move files without explicit confirmation.
 - Test against localhost + throwaway Supabase + Razorpay test keys; never probe a live deployment.
-- Proof before `done`: `npm run lint` + `npm run typecheck` + touched tests via `npm run test -- <files>`; `npm run build` for behavior changes; `npm run verify:static` for tenant-scoping. No `fixed` claim without verification.
+- Proof before "done": `npm run lint` + `npm run typecheck` + touched tests; `npm run build` for behavior changes; `npm run verify:static` for tenant-scoping. No "fixed" claim without verification.
 - Server actions return `{ success, data?, error? }`; no `any`; validate all client input server-side.
 
 ## Agent skills
@@ -26,6 +26,10 @@ Default five roles. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 When present: `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+
+### Factory checks
+
+Autonomous workflow contracts and pending deterministic-check patches: `docs/agents/factory-checks.md`.
 
 ### Disabled skills
 Do not load or invoke the following external skills in this repository:
