@@ -3,6 +3,11 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
 import { isValidUUID } from '@/lib/validation';
 import { resolveRefundAmountPaise } from '@/lib/refundAmount';
+import {
+  committedRefundPaise,
+  listProviderRefunds,
+  settledRefundPaise,
+} from '@/lib/refundReconciliation';
 import type { Database } from '@/types/database.types';
 
 type RazorpayClient = Awaited<ReturnType<typeof import('@/lib/razorpay')['getRazorpayClient']>>;
@@ -93,6 +98,18 @@ export async function executeRefund(
     return { success: false, error: 'Failed to fetch payment details from Razorpay' };
   }
 
+  // Issue #41: `amount_refunded` excludes refunds that are still `pending`.
+  // Read the provider's refund list before deciding how much (if anything) is
+  // left to submit, so an in-flight refund is never sent twice.
+  const refundState = await listProviderRefunds(razorpay, order.razorpay_payment_id);
+  if (!refundState.known) {
+    // Without the refund list we cannot prove nothing is in flight. Fail closed;
+    // the caller/sweep retries once the provider can be read.
+    return { success: false, error: 'Unable to verify in-flight refunds with the payment provider' };
+  }
+  const settledPaise = settledRefundPaise(alreadyRefundedPaise, refundState);
+  const committedPaise = committedRefundPaise(alreadyRefundedPaise, refundState);
+
   const overrideRupees =
     typeof amountOverride === 'number' && Number.isFinite(amountOverride) && amountOverride > 0
       ? amountOverride
@@ -100,15 +117,26 @@ export async function executeRefund(
 
   // S1-07: the gateway fee is absorbed by the merchant and never netted from
   // the customer's refund. Execute the stored entitlement as-is, clamped to the
-  // captured residual.
+  // captured residual and to what is not already settled or in flight.
   const refundAmount = resolveRefundAmountPaise({
     storedRefundRupees: overrideRupees ?? order.cancellation_refund_amount,
     paymentAmountPaise,
-    alreadyRefundedPaise,
+    alreadyRefundedPaise: committedPaise,
   });
 
   if (refundAmount <= 0) {
-    if (alreadyRefundedPaise > 0) {
+    if (refundState.pendingPaise > 0) {
+      // A refund covering the remaining entitlement is still in flight. Never
+      // submit a second one and never close the order before the provider
+      // confirms. The refund webhook / recovery sweep performs the close-out.
+      revalidatePath('/admin/orders');
+      revalidatePath('/admin/reports');
+      return {
+        success: true,
+        data: { status: 'pending', amount_refunded: settledPaise, amount_pending: refundState.pendingPaise },
+      };
+    }
+    if (settledPaise > 0) {
       // The provider already refunded the entitlement (or the whole payment).
       // Reconcile the DB instead of leaving a manual mark stuck.
       const { error: reconcileError } = await supabaseAdmin
@@ -117,7 +145,7 @@ export async function executeRefund(
           {
             payment_status: 'refunded',
             refund_status: 'refunded',
-            refunded_amount: alreadyRefundedPaise / 100,
+            refunded_amount: settledPaise / 100,
           } as unknown as Record<string, unknown>,
           { count: 'exact' },
         )
@@ -126,7 +154,7 @@ export async function executeRefund(
       if (!reconcileError) {
         revalidatePath('/admin/orders');
         revalidatePath('/admin/reports');
-        return { success: true, data: { status: 'refunded', amount_refunded: alreadyRefundedPaise } };
+        return { success: true, data: { status: 'refunded', amount_refunded: settledPaise } };
       }
       logger.error('[executeRefund] Provider amount already refunded but DB update failed:', reconcileError);
       return { success: false, error: 'Refund already processed but failed to update order. Contact support.' };
@@ -162,7 +190,9 @@ export async function executeRefund(
     // only a 'processed' receipt may close the order. Anything else keeps the
     // claimed refund_processing row open; the refund.processed webhook or the
     // recovery sweep (re-reading amount_refunded) performs the close-out.
-    if (refund.status !== 'processed') {
+    // The same holds while an earlier refund for this payment is still pending:
+    // this attempt only covered the remainder, so the order is not settled yet.
+    if (refund.status !== 'processed' || refundState.pendingPaise > 0) {
       logger.log(
         `[executeRefund] Refund ${refund.id} for order ${orderId} submitted (provider status '${refund.status}') — left in refund_processing until the provider confirms.`,
       );
@@ -176,7 +206,7 @@ export async function executeRefund(
       .update({
         payment_status: 'refunded',
         refund_status: 'refunded',
-        refunded_amount: Number(alreadyRefundedPaise + refundAmount) / 100,
+        refunded_amount: Number(settledPaise + refundAmount) / 100,
       } as unknown as Record<string, unknown>)
       .eq('id', orderId);
 
@@ -194,9 +224,18 @@ export async function executeRefund(
     try {
       const payment = await razorpay.payments.fetch(order.razorpay_payment_id);
       const amountRefunded = Number(payment.amount_refunded ?? 0);
+      // Issue #41: a thrown refund() may have left a `pending` refund behind.
+      // Re-read the refund list as well; a pending refund counts as committed
+      // and must not be re-submitted by the next sweep.
+      const afterState = await listProviderRefunds(razorpay, order.razorpay_payment_id);
+      if (!afterState.known) {
+        logger.error('[executeRefund] Refund threw and the provider refund list is unreadable — keeping refund_processing.');
+        return { success: false, error: 'Refund status unclear — recovery sweep will retry' };
+      }
+      const settledAfter = settledRefundPaise(amountRefunded, afterState);
       // Compare only the NEW refund, not the lifetime total. A prior partial
       // refund (e.g. 4000 paise) must not make a failed retry look fully paid.
-      const newlyRefunded = Math.max(0, amountRefunded - alreadyRefundedPaise);
+      const newlyRefunded = Math.max(0, settledAfter - settledPaise);
       if (newlyRefunded >= refundAmount) {
         const { error: refundError } = await supabaseAdmin
           .from('orders')
@@ -204,7 +243,7 @@ export async function executeRefund(
             {
               payment_status: 'refunded',
               refund_status: 'refunded',
-              refunded_amount: amountRefunded / 100,
+              refunded_amount: settledAfter / 100,
             } as unknown as Record<string, unknown>,
             { count: 'exact' },
           )
@@ -214,18 +253,18 @@ export async function executeRefund(
           logger.log(`[executeRefund] Provider recorded the requested ${newlyRefunded} paise for order ${orderId} — recovering.`);
           revalidatePath('/admin/orders');
           revalidatePath('/admin/reports');
-          return { success: true, data: { status: 'refunded', amount_refunded: amountRefunded } };
+          return { success: true, data: { status: 'refunded', amount_refunded: settledAfter } };
         }
         logger.error('[executeRefund] Provider refunded but DB update failed:', refundError);
         return { success: false, error: 'Refund processed but failed to update order. Contact support.' };
       }
       if (newlyRefunded > 0) {
         // The provider accepted less than requested. Keep the row retryable for
-        // the remainder; the next resolve subtracts amount_refunded again.
+        // the remainder; the next resolve subtracts settled + in-flight again.
         const { error: partialFlagError } = await supabaseAdmin
           .from('orders')
           .update(
-            { payment_status: 'requires_refund', refunded_amount: amountRefunded / 100 } as unknown as Record<string, unknown>,
+            { payment_status: 'requires_refund', refunded_amount: settledAfter / 100 } as unknown as Record<string, unknown>,
             { count: 'exact' },
           )
           .eq('id', orderId)
@@ -235,6 +274,13 @@ export async function executeRefund(
         }
         logger.warn(`[executeRefund] Provider refunded only ${newlyRefunded} of ${refundAmount} paise for order ${orderId} — keeping requires_refund for the remainder.`);
         return { success: false, error: 'Partial refund recorded — the remaining amount will retry' };
+      }
+      if (afterState.pendingPaise > 0) {
+        // A refund is in flight (ours or an earlier attempt). Keep the claim so
+        // the webhook / recovery sweep reconciles it instead of submitting the
+        // same money again.
+        logger.log(`[executeRefund] Refund for order ${orderId} is pending with the provider — keeping refund_processing.`);
+        return { success: false, error: 'Refund is pending with the payment provider' };
       }
 
       // No fee/tax cap: a thrown gross refund with nothing newly refunded is a

@@ -69,6 +69,7 @@ const razorpayMocks = vi.hoisted(() => ({
   payments: {
     fetch: vi.fn(),
     refund: vi.fn(),
+    fetchMultipleRefund: vi.fn(),
   },
 }));
 
@@ -107,6 +108,7 @@ import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 describe('ownerActions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    razorpayMocks.payments.fetchMultipleRefund.mockResolvedValue({ items: [] });
     mocks.mockRpc.mockReset();
     clearTripRouteCaches();
     clearBatchMatrixCaches();
