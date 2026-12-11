@@ -731,14 +731,14 @@ isOneToOne: true
                   ]
                 },"restaurant_settings_v2": {
                   Row: {
-                    "auto_reject_minutes": number,"cancellation_fee": number | null,"cancellation_fee_type": string,"close_time": string | null,"created_at": string,"delivery_enabled": boolean,"max_delivery_radius": number,"min_order_amount": number,"open_time": string | null,"prep_time_minutes": number,"rating_display_threshold": number,"restaurant_id": string,"updated_at": string
+                    "auto_reject_minutes": number,"cancellation_fee": number | null,"cancellation_fee_type": string,"close_time": string | null,"created_at": string,"delivery_enabled": boolean,"delivery_rate_per_km": number,"max_delivery_radius": number,"min_order_amount": number,"open_time": string | null,"prep_time_minutes": number,"rating_display_threshold": number,"restaurant_id": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "auto_reject_minutes"?: number,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"created_at"?: string,"delivery_enabled"?: boolean,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id": string,"updated_at"?: string
+                    "auto_reject_minutes"?: number,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"created_at"?: string,"delivery_enabled"?: boolean,"delivery_rate_per_km"?: number,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id": string,"updated_at"?: string
                   }
                   Update: {
-                    "auto_reject_minutes"?: number,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"created_at"?: string,"delivery_enabled"?: boolean,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id"?: string,"updated_at"?: string
+                    "auto_reject_minutes"?: number,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"created_at"?: string,"delivery_enabled"?: boolean,"delivery_rate_per_km"?: number,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {

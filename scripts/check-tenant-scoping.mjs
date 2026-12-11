@@ -151,6 +151,40 @@ check('R3: tenant RPC calls pass p_restaurant_id', () => {
   assert.deepEqual(offenders, []);
 });
 
+check('R10: delivery pricing reads the tenant rate, never the global slab config', () => {
+  const pricingReaders = [
+    'src/app/actions/orderActions.ts',
+    'src/app/actions/distanceActions.ts',
+    'src/app/checkout/page.tsx',
+    'src/lib/deliveryFeeConfig.ts',
+  ];
+  const offenders = [];
+  for (const rel of pricingReaders) {
+    const text = readFileSync(join(root, rel), 'utf8');
+    if (/delivery_fee_upto_|delivery_fee_after_5_/.test(text)) offenders.push(`${rel} (slab column)`);
+    if (/getCachedDeliveryFeeConfig|getDeliveryFeeConfig\b/.test(text)) {
+      offenders.push(`${rel} (retired global reader)`);
+    }
+  }
+  // The rate itself must be read through the tenant gatekeeper.
+  const rateReader = readFileSync(join(root, 'src/lib/deliveryFeeConfig.ts'), 'utf8');
+  assert.match(rateReader, /tenantDb\(/);
+  assert.match(rateReader, /delivery_rate_per_km/);
+  assert.deepEqual(offenders, []);
+});
+
+check('R11: the tenant delivery-rate column is additive and restaurant-neutral', () => {
+  const dir = join(root, 'supabase', 'migrations');
+  const migration = readdirSync(dir)
+    .filter((name) => name.endsWith('.sql'))
+    .sort()
+    .map((name) => readFileSync(join(dir, name), 'utf8'))
+    .find((sql) => /delivery_rate_per_km/.test(sql));
+  assert.ok(migration, 'no migration adds delivery_rate_per_km');
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS delivery_rate_per_km/);
+  assert.doesNotMatch(migration, /\bDROP\b/i);
+});
+
 check('R9: the tenant header name is defined exactly once', () => {
   const offenders = sourceFiles
     .map((file) => relative(root, file).split('\\').join('/'))

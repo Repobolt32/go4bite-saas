@@ -51,22 +51,10 @@ export function applyOffers(
     }
   }
 
-  let finalDeliveryFee = Number.isFinite(deliveryFee) && deliveryFee > 0 ? deliveryFee : 0;
-  const freeDeliveryOffer = offers.find(o => o.type === 'free_delivery');
-  if (freeDeliveryOffer) {
-    const thresholdInput = freeDeliveryOffer.config.threshold;
-    const isPoisonedThreshold =
-      thresholdInput !== undefined &&
-      (typeof thresholdInput !== 'number' || !Number.isFinite(thresholdInput));
-
-    if (!isPoisonedThreshold) {
-      const threshold = typeof thresholdInput === 'number' && thresholdInput >= 0 ? thresholdInput : 0;
-      if (safeSubtotal >= threshold) {
-        finalDeliveryFee = 0;
-        appliedOffers.push(freeDeliveryOffer);
-      }
-    }
-  }
+  // S2-02: free-delivery offers are disabled. The delivery fee is the rider's
+  // pay, so a zero/discounted fee would make a stage-3 refund deduct less than
+  // the rider is paid. Any legacy free_delivery row in the database is ignored.
+  const finalDeliveryFee = Number.isFinite(deliveryFee) && deliveryFee > 0 ? deliveryFee : 0;
 
   const finalTotal = Math.max(0, safeSubtotal - discountAmount) + finalDeliveryFee;
 
@@ -98,10 +86,8 @@ export function validateOfferConfig(
   }
 
   if (type === 'free_delivery') {
-    if (typeof config.threshold !== 'number' || config.threshold < 0) {
-      return { valid: false, error: 'free_delivery requires threshold >= 0' };
-    }
-    return { valid: true };
+    // S2-02: disabled for every tenant — the customer fee must equal rider pay.
+    return { valid: false, error: 'Free-delivery offers are disabled. Use a percentage discount instead.' };
   }
 
   return { valid: false, error: `Unknown offer type: ${type}` };

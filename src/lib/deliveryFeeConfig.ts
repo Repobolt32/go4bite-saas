@@ -1,5 +1,6 @@
 import { unstable_cache } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import {
   DEFAULT_DELIVERY_FEE_CONFIG,
@@ -7,29 +8,36 @@ import {
   type DeliveryFeeConfig,
 } from '@/lib/deliveryFee';
 
-export async function getDeliveryFeeConfig(): Promise<DeliveryFeeConfig> {
+/**
+ * S2-02: the delivery rate lives on the tenant's own settings row. A missing
+ * row or an unreadable value falls back to the proposed default so checkout
+ * still quotes a fee; the actual order write re-reads the same tenant row.
+ */
+export async function getTenantDeliveryFeeConfig(tenantId: string): Promise<DeliveryFeeConfig> {
   try {
-    const { data, error } = await supabaseAdmin
-      .from('app_settings')
-      .select('delivery_fee_upto_2_km, delivery_fee_upto_3_km, delivery_fee_upto_5_km, delivery_fee_after_5_base, delivery_fee_after_5_per_km')
-      .eq('id', 'global')
+    const { data, error } = await tenantDb(tenantId)
+      .select('restaurant_settings_v2', 'delivery_rate_per_km')
       .maybeSingle();
 
     if (error) {
-      logger.warn('[deliveryFeeConfig] read failed; using defaults', error);
+      logger.warn('[deliveryFeeConfig] tenant rate read failed; using default', error);
       return { ...DEFAULT_DELIVERY_FEE_CONFIG };
     }
 
     return deliveryFeeConfigFromRow(data as Record<string, unknown> | null);
   } catch (err) {
-    logger.warn('[deliveryFeeConfig] unexpected read failure; using defaults', err);
+    logger.warn('[deliveryFeeConfig] unexpected tenant rate read failure; using default', err);
     return { ...DEFAULT_DELIVERY_FEE_CONFIG };
   }
 }
 
-export const getCachedDeliveryFeeConfig = unstable_cache(
-  getDeliveryFeeConfig,
-  ['delivery-fee-config', process.env.NEXT_PUBLIC_RESTO_ID ?? 'default'],
+/**
+ * The argument is part of the cache key, so tenant A never sees tenant B's
+ * rate. Tags stay the same so a settings save can revalidate every tenant.
+ */
+export const getCachedTenantDeliveryFeeConfig = unstable_cache(
+  getTenantDeliveryFeeConfig,
+  ['tenant-delivery-fee-config'],
   {
     revalidate: process.env.NODE_ENV === 'production' ? 60 : 1,
     tags: ['settings', 'delivery-fee'],
@@ -40,8 +48,9 @@ export const getCachedDeliveryFeeConfig = unstable_cache(
 const MAX_DELIVERY_RADIUS_KM = 50;
 
 /**
- * Configured service radius, or null when unset/unreadable. Callers only
- * enforce a radius that is actually configured, matching createOrder.
+ * Deployment-wide fallback radius, or null when unset/unreadable. The tenant's
+ * own `restaurant_settings_v2.max_delivery_radius` still wins in callers; this
+ * only covers a deployment that predates the v2 row.
  */
 export async function getMaxDeliveryRadiusKm(): Promise<number | null> {
   try {

@@ -85,7 +85,7 @@ vi.mock('@/app/actions/checkoutBootstrapActions', () => ({
   getCheckoutBootstrap: () => mocks.mockGetCheckoutBootstrap(),
 }));
 
-const TAX_FEE_CONFIG = { upTo2Km: 20, upTo3Km: 35, upTo5Km: 45, after5Base: 15, after5PerKm: 7 };
+const TAX_FEE_CONFIG = { perKmRate: 12 };
 
 function makePrinterStub() {
   const calls: string[] = [];
@@ -211,8 +211,8 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
       items: [{ name: 'Butter Chicken', quantity: 1, price: 479 }],
       itemsSubtotal: 479,
       discountAmount: 0,
-      deliveryFee: 20,
-      totalAmount: 522.95,
+      deliveryFee: 24,
+      totalAmount: 526.95,
       taxAmount: 23.95,
       taxRate: 5,
       paymentMethod: 'online',
@@ -231,11 +231,11 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
 
     const billGrandTotalLine = printer.calls.find((c) => c.includes('GRAND TOTAL'));
     expect(billGrandTotalLine).toBeDefined();
-    expect(billGrandTotalLine).toContain('Rs. 522.95');
+    expect(billGrandTotalLine).toContain('Rs. 526.95');
 
-    // On-screen total check (both summary header and grand total row display ₹522.95)
+    // On-screen total check (both summary header and grand total row display ₹526.95)
     await waitFor(() => {
-      const screenTotals = screen.getAllByText('₹522.95');
+      const screenTotals = screen.getAllByText('₹526.95');
       expect(screenTotals.length).toBeGreaterThanOrEqual(1);
     });
   });

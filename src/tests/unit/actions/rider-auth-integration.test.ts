@@ -147,7 +147,7 @@ describe('BUG-14 FIX: Real token round-trip — loginRider → acceptOrder', () 
     mocks.mockSingle
       .mockResolvedValueOnce({ data: { id: RIDER_ID }, error: null })       // verifyRiderExists
       .mockResolvedValueOnce({ data: { rider_id: null }, error: null })     // early race check
-      .mockResolvedValueOnce({ data: { distance_km: 3, duration_seconds: 300, lat: 24.80, lng: 85.02 }, error: null }) // order details
+      .mockResolvedValueOnce({ data: { distance_km: 3, duration_seconds: 300, lat: 24.80, lng: 85.02, delivery_fee: 36 }, error: null }) // order details
       .mockResolvedValueOnce({ data: { phone: '9999999999' }, error: null }); // rider phone
 
     mocks.mockMaybeSingle.mockResolvedValue({ data: null, error: null });

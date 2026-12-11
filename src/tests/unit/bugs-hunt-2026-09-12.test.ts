@@ -5,7 +5,6 @@ import {
   haversineKm,
   type LatLng,
 } from '@/lib/batch';
-import { calculateRiderPayout } from '@/lib/riderPayout';
 import { calculateDeliveryFee } from '@/lib/pricing';
 
 const RESTO: LatLng = { lat: 24.7975, lng: 85.0100 };
@@ -70,11 +69,10 @@ describe('BUG-PROOF BUG-001: simplified batch rule tripKm <= distA + distB', () 
   const distA = haversineKm(RESTO, stopA);
   const distB = haversineKm(RESTO, stopB);
 
-  it('slab sanity: both solo legs sit in the per-km band', () => {
-    expect(calculateDeliveryFee(distA)).toBe(45);
-    expect(calculateDeliveryFee(distB)).toBe(45);
-    expect(calculateRiderPayout(distA)).toBe(58);
-    expect(calculateRiderPayout(distB)).toBe(58);
+  it('S2-02: both solo legs are priced by the same per-started-km rule', () => {
+    const rate = 12;
+    expect(calculateDeliveryFee(distA)).toBe(Math.ceil(distA - 1e-9) * rate);
+    expect(calculateDeliveryFee(distB)).toBe(Math.ceil(distB - 1e-9) * rate);
   });
 
   it('delay rule: trip ETA past stop-2 promise is NOT batchable, within it is', () => {

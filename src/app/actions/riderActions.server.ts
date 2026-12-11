@@ -348,11 +348,9 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   let durationSeconds: number | null = null;
   let earning: number | null = null;
 
-  const payoutConfig = await getRiderPayoutConfig();
-
   const { data: order, error: orderError } = await supabaseAdmin
     .from('orders')
-    .select('distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning')
+    .select('distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning, delivery_fee')
     .eq('id', orderId)
     .single();
 
@@ -370,25 +368,28 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   if (order.distance_km != null && order.duration_seconds != null) {
     distanceKm = order.distance_km;
     durationSeconds = order.duration_seconds;
-    earning = calculateRiderPayout(distanceKm, payoutConfig);
   } else if (order.lat != null && order.lng != null) {
     // BUG-060: estimate, never a blocking Google call.
     const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
     const est = estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat: order.lat, lng: order.lng });
     distanceKm = est.distanceKm;
     durationSeconds = est.durationSeconds;
-    earning = calculateRiderPayout(distanceKm, payoutConfig);
+  }
+
+  // S2-02: the rider's earning is the delivery fee checkout already stored on
+  // the order. There is no separate payout formula to recompute here.
+  const storedFee = Number(order.delivery_fee);
+  if (order.delivery_fee != null && Number.isFinite(storedFee)) {
+    earning = storedFee;
+  } else if (order.rider_earning != null && Number.isFinite(Number(order.rider_earning))) {
+    earning = Number(order.rider_earning);
   }
 
   if (earning === null) {
-    // P18: no stored route, no coordinates and no prior payout means the
-    // earning cannot be derived. Do not invent a flat ₹41 — refuse the accept
-    // so dispatch can fix the order instead of silently mispaying the rider.
-    if (order.rider_earning != null) {
-      earning = order.rider_earning;
-    } else {
-      return { success: false, error: 'Delivery route unavailable — ask the owner to re-dispatch this order' };
-    }
+    // P18: no stored fee and no prior earning means pay cannot be derived. Do
+    // not invent a flat amount — refuse the accept so dispatch can fix the
+    // order instead of silently mispaying the rider.
+    return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
 
   const { data: rider } = await supabaseAdmin
@@ -748,7 +749,7 @@ export async function markOrderAsDeliveredRider(
 
   const { data: order } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, order_status, rider_earning, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at')
+    .select('rider_id, order_status, rider_earning, delivery_fee, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at')
     .eq('id', orderId)
     .single();
 
@@ -833,11 +834,13 @@ export async function markOrderAsDeliveredRider(
     }
   }
 
-  const payoutConfig = await getRiderPayoutConfig();
+  // S2-02: pay is the order's stored delivery fee; the payout formula is not
+  // consulted. Legacy rows that predate the fee fall back to their earning.
   const storedEarning = Number(order?.rider_earning ?? 0);
+  const storedFee = order?.delivery_fee != null ? Number(order.delivery_fee) : null;
   const deliveryEarning = storedEarning > 0
     ? storedEarning
-    : (order?.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : null);
+    : (storedFee != null && Number.isFinite(storedFee) ? storedFee : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }

@@ -148,7 +148,7 @@ import {
   getRiderEarningHistory,
 } from '@/app/actions/riderActions';
 
-import { calculateRiderPayout, computeSettlementBreakdown } from '@/lib/riderPayout';
+import { computeSettlementBreakdown } from '@/lib/riderPayout';
 import { clearTripRouteCaches, matrixLegKey } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 import { estimateRoadRoute } from '@/lib/batch';
@@ -615,7 +615,7 @@ describe('riderActions', () => {
     });
 
     it('should accept order with existing distance_km and compute earning', async () => {
-      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01 };
+      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, delivery_fee: 63 };
       const mockRider = { phone: '8888888888' };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 
@@ -643,12 +643,41 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(true);
       expect((result as unknown as AcceptOrderSuccess).distanceKm).toBe(5.2);
-      // slab payout for 5.2 km: ceil(12 × 5.2) = 63
+      // S2-02: earning is the stored order fee, not a recomputed payout.
       expect((result as unknown as AcceptOrderSuccess).earning).toBe(63);
     });
 
+    it('S2-02: earning equals the stored delivery fee, never a recomputed payout', async () => {
+      // ₹77 is not what the old payout formula would derive from 5.2 km
+      // (ceil(12 × 5.2) = 63); the stored fee must win.
+      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, rider_earning: null, delivery_fee: 77 };
+      const mockRider = { phone: '8888888888', is_online: true };
+      let capturedUpdate: Record<string, unknown> | null = null;
+
+      mocks.mockFrom
+        .mockReturnValueOnce(mockRiderQuery)
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null, rapido_booked_at: null }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) })
+        .mockReturnValueOnce({
+          update: (payload: Record<string, unknown>) => {
+            capturedUpdate = payload;
+            return {
+              eq: () => ({ is: () => ({ is: () => ({ in: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }),
+            };
+          },
+        });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(true);
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(77);
+      expect((capturedUpdate as unknown as { rider_earning: number }).rider_earning).toBe(77);
+    });
+
     it('should use estimateRoadRoute when distance_km is missing (zero Google calls)', async () => {
-      const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.79, lng: 85.01, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: null };
+      const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.79, lng: 85.01, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: null, delivery_fee: 24 };
       const mockRider = { phone: '8888888888', is_online: true };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 
@@ -681,13 +710,13 @@ describe('riderActions', () => {
       const est = estimateRoadRoute({ lat: 24.79, lng: 85.01 }, { lat: 24.79, lng: 85.01 });
       expect((result as unknown as AcceptOrderSuccess).distanceKm).toBeCloseTo(est.distanceKm, 2);
       expect((result as unknown as AcceptOrderSuccess).durationSeconds).toBeCloseTo(est.durationSeconds, 0);
-      expect((result as unknown as AcceptOrderSuccess).earning).toBe(calculateRiderPayout(est.distanceKm));
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(24);
       // second accept within TTL reuses same estimate without extra Google
       expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
     });
 
     it('P18: refuses an accept when distance cannot be derived and no prior earning exists', async () => {
-      const mockOrder = { distance_km: null, duration_seconds: null, lat: null, lng: null, rider_earning: null };
+      const mockOrder = { distance_km: null, duration_seconds: null, lat: null, lng: null, rider_earning: null, delivery_fee: null };
 
       mocks.mockFrom
         .mockReturnValueOnce(mockRiderQuery)
@@ -697,12 +726,12 @@ describe('riderActions', () => {
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(false);
-      expect(result.error).toMatch(/route unavailable/i);
+      expect(result.error).toMatch(/delivery pay unavailable/i);
       expect(mocks.mockFrom).toHaveBeenCalledTimes(3);
     });
 
     it('P18: preserves a stored earning when the route cannot be derived', async () => {
-      const mockOrder = { distance_km: null, duration_seconds: null, lat: null, lng: null, rider_earning: 55 };
+      const mockOrder = { distance_km: null, duration_seconds: null, lat: null, lng: null, rider_earning: 55, delivery_fee: null };
       let capturedUpdate: Record<string, unknown> | null = null;
 
       mocks.mockFrom
@@ -729,7 +758,7 @@ describe('riderActions', () => {
     });
 
     it('BUG: estimate accept publishes INTEGER duration_seconds (DB column is integer)', async () => {
-      const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.795, lng: 85.015, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: null };
+      const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.795, lng: 85.015, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: null, delivery_fee: 24 };
       const mockRider = { phone: '8888888888', is_online: true };
       let updatePayload: Record<string, unknown> | null = null;
 
@@ -889,10 +918,11 @@ describe('riderActions', () => {
       expect(result.success).toBe(true);
       expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
       const est = estimateRoadRoute({ lat: 24.79, lng: 85.01 }, { lat: 24.8, lng: 85.0 });
-      const expectedEarning = calculateRiderPayout(est.distanceKm);
+      // No stored delivery_fee on this legacy row, so the prior earning is kept.
       expect(updateMock).toHaveBeenCalledWith(
-        expect.objectContaining({ rider_earning: expectedEarning, distance_km: expect.any(Number), duration_seconds: expect.any(Number) }),
+        expect.objectContaining({ rider_earning: 60, distance_km: expect.any(Number), duration_seconds: expect.any(Number) }),
       );
+      expect(est.distanceKm).toBeGreaterThan(0);
     });
 
     it('F22: preserves prior rider_earning when distance and coords are absent (no recompute)', async () => {
@@ -960,7 +990,7 @@ describe('riderActions', () => {
 
     // Phase 0: solo-only FCFS — acceptOrder must never create a batch.
     it('should never write batch_id on accept (solo-only FCFS)', async () => {
-      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: null, lng: null };
+      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: null, lng: null, delivery_fee: 36 };
       const mockRider = { phone: '8888888888' };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
       let capturedUpdate: Record<string, unknown> | null = null;
@@ -996,7 +1026,7 @@ describe('riderActions', () => {
     });
 
     it('should keep full solo earning on 2nd accept with 1 active order (no batch discount)', async () => {
-      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: 24.795, lng: 85.015 };
+      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: 24.795, lng: 85.015, delivery_fee: 40 };
       const mockRider = { phone: '8888888888', is_online: true };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
       let capturedUpdate: Record<string, unknown> | null = null;
@@ -1035,7 +1065,7 @@ describe('riderActions', () => {
     });
 
     it('should reject 3rd accept when rider already has 2 active orders', async () => {
-      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: null, lng: null };
+      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: null, lng: null, delivery_fee: 36 };
       const mockRider = { phone: '8888888888' };
 
       mocks.mockFrom
@@ -1052,7 +1082,7 @@ describe('riderActions', () => {
     });
 
     it('Gap3: 0 active orders → accepts any valid unassigned order (no distance gate)', async () => {
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06 };
+      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06, delivery_fee: 60 };
       const mockRider = { phone: '8888888888', is_online: true };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 
@@ -1083,7 +1113,7 @@ describe('riderActions', () => {
     });
 
     it('Gap3: batchable pair accepts (delay within promise)', async () => {
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.795, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
+      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.795, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null, delivery_fee: 60 };
       const mockRider = { phone: '8888888888', is_online: true };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 
@@ -1117,7 +1147,7 @@ describe('riderActions', () => {
     });
 
     it('Gap3: non-batchable pair rejects (batched ETA exceeds promise)', async () => {
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
+      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null, delivery_fee: 60 };
       const mockRider = { phone: '8888888888', is_online: true };
 
       // 25km at 22km/h => 4090s (68min) >> promise 15min => non-batchable
@@ -1139,7 +1169,7 @@ describe('riderActions', () => {
 
     it('Gap3: route null falls back to estimate and still rejects when estimate exceeds promise', async () => {
       // far candidate makes estimate trip huge (~30km => 4909s >> promise)
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.95, lng: 85.15, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
+      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.95, lng: 85.15, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null, delivery_fee: 60 };
       const mockRider = { phone: '8888888888', is_online: true };
 
       distanceMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce(null);
@@ -1158,7 +1188,7 @@ describe('riderActions', () => {
     });
 
     it('Gap3: out_for_delivery active order always rejects second accept', async () => {
-      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06 };
+      const mockOrder = { distance_km: 5.0, duration_seconds: 600, lat: 24.79, lng: 85.06, delivery_fee: 60 };
       const mockRider = { phone: '8888888888', is_online: true };
 
       mocks.mockFrom
@@ -1176,7 +1206,7 @@ describe('riderActions', () => {
     });
 
     it('Gap3: missing distance_km uses estimateRoadRoute (zero Google) then batchable accepts', async () => {
-      const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.795, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null };
+      const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.795, lng: 85.06, prep_deadline: '2099-01-01T00:00:00.000Z', created_at: new Date().toISOString(), rider_earning: null, delivery_fee: 60 };
       const mockRider = { phone: '8888888888', is_online: true };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 
@@ -1230,7 +1260,7 @@ describe('riderActions', () => {
     });
 
     it('GAP-7 [C7.3]: should reject accept when rider is_online is false with clear error and no DB write', async () => {
-      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: 24.79, lng: 85.05 };
+      const mockOrder = { distance_km: 2.5, duration_seconds: 600, lat: 24.79, lng: 85.05, delivery_fee: 36 };
       const mockRider = { phone: '8888888888', is_online: false };
 
       mocks.mockFrom
@@ -1259,7 +1289,7 @@ describe('riderActions', () => {
     });
 
     it('acceptOrder final update atomically refuses Rapido-booked orders', async () => {
-      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01 };
+      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, delivery_fee: 63 };
       const mockRider = { phone: '8888888888', is_online: true };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
       const selectMock = vi.fn().mockResolvedValue({ data: mockUpdatedRows, error: null });
@@ -1492,7 +1522,7 @@ describe('riderActions', () => {
       });
     });
 
-    it('recomputes the payout from distance when rider_earning is not set', async () => {
+    it('credits the stored delivery fee when rider_earning is not set', async () => {
       mockRiderExists();
       mocks.mockFrom.mockReturnValueOnce({
         select: () => ({
@@ -1502,6 +1532,7 @@ describe('riderActions', () => {
                 rider_id: VALID_RIDER_ID,
                 order_status: 'out_for_delivery',
                 rider_earning: 0,
+                delivery_fee: 72,
                 distance_km: 5.0,
                 lat: 24.79,
                 lng: 85.01,
@@ -1521,7 +1552,7 @@ describe('riderActions', () => {
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
-        p_rider_earning: 60,
+        p_rider_earning: 72,
       });
     });
 

@@ -1,24 +1,25 @@
 import CheckoutPageClient from './CheckoutPageClient';
 import { getCachedRestoCoordinatesFromDb } from '@/lib/restoLocation';
-import { getCachedDeliveryFeeConfig } from '@/lib/deliveryFeeConfig';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { getCachedTenantDeliveryFeeConfig } from '@/lib/deliveryFeeConfig';
+import { resolveOrderTenant } from '@/lib/requestTenant';
 
 export const dynamic = 'force-dynamic';
 
 export default async function CheckoutPage() {
-  // The map origin belongs to the order tenant; an unresolvable slug renders
-  // without an origin and checkout then fails closed in createOrder.
+  // The map origin and the delivery rate both belong to the order tenant; an
+  // unresolvable slug renders without them and checkout fails closed.
   let tenantId: string | null = null;
   try {
-    const requestTenant = await getRequestTenant();
-    tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
+    tenantId = (await resolveOrderTenant())?.tenantId ?? null;
   } catch {
     tenantId = null;
   }
 
   const [restoCoords, feeConfig] = await Promise.all([
     getCachedRestoCoordinatesFromDb(tenantId).catch(() => null),
-    getCachedDeliveryFeeConfig().catch(() => null),
+    tenantId
+      ? getCachedTenantDeliveryFeeConfig(tenantId).catch(() => null)
+      : Promise.resolve(null),
   ]);
   return <CheckoutPageClient restoCoords={restoCoords} feeConfig={feeConfig} />;
 }

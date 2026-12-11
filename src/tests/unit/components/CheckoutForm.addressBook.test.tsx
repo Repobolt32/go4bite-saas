@@ -57,7 +57,7 @@ vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: () => ({ lat: 28.6, lng: 77.2 }),
 }));
 vi.mock('@/lib/pricing', () => ({
-  calculateDeliveryFee: (km: number) => (km <= 2 ? 30 : km <= 3 ? 35 : km <= 5 ? 45 : 15 + Math.ceil(km) * 7),
+  calculateDeliveryFee: (km: number) => Math.max(20, Math.ceil(km - 1e-9) * 12),
 }));
 vi.mock('@/lib/batch', () => ({
   estimateRoadRoute: () => ({ distanceKm: 4.35, durationSeconds: 700 }),
@@ -77,7 +77,7 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
-    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { distanceKm: 5.4, deliveryFee: 15 + Math.ceil(5.4) * 7 } });
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { distanceKm: 5.4, deliveryFee: Math.ceil(5.4) * 12 } });
   });
   afterEach(() => { localStorage.clear(); });
 
@@ -86,10 +86,10 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm />); });
     expect(quoteDeliveryFee).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('address-radio-a2')); // 6.2 km -> 15+7*7 = 64
+    fireEvent.click(screen.getByTestId('address-radio-a2')); // 6.2 km -> ceil(6.2)*12 = 84
     const addressInput = screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement;
     expect(addressInput.value).toBe('Tower B, Cyber Hub');
-    expect(screen.getAllByText(/₹64(\.00)?/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/₹84(\.00)?/).length).toBeGreaterThan(0);
     expect(screen.getByText(/fee is exact/i)).toBeInTheDocument();
     expect(quoteDeliveryFee).not.toHaveBeenCalled(); // zero API cost on select
     view!.unmount();
@@ -182,8 +182,8 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm />); });
 
-    // Address a2 is 6.2km -> slab fee is ₹64 -> card explicitly shows "₹64 base fee"
-    expect(screen.getByText('₹64 base fee')).toBeInTheDocument();
+    // Address a2 is 6.2 km -> ceil(6.2)*12 = ₹84 -> card explicitly shows the base fee
+    expect(screen.getByText('₹84 base fee')).toBeInTheDocument();
     view!.unmount();
   });
 

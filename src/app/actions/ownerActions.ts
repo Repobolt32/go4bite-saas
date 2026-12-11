@@ -16,7 +16,7 @@ import {
   type LatLng,
 } from '@/lib/batch';
 import { randomUUID } from 'crypto';
-import { revalidatePath } from 'next/cache';
+import { revalidatePath, revalidateTag } from 'next/cache';
 import { priceTrip } from '@/lib/batchPricing';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
@@ -39,6 +39,7 @@ import { closePickupCode, mintPickupCode } from '@/lib/pickupCode';
 import { decryptPickupOtp } from '@/lib/pickupOtp';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
+import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
 import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
 import { getRequestTenant } from '@/lib/requestTenant';
@@ -109,7 +110,7 @@ export async function getRestaurantSettings() {
     tenantDb(tenantRes.tenant.id)
       .select(
         'restaurant_settings_v2',
-        'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount',
+        'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km',
       )
       .maybeSingle(),
   ]);
@@ -124,6 +125,7 @@ export async function getRestaurantSettings() {
     cancellation_fee_type?: string | null;
     cancellation_fee?: number | null;
     min_order_amount?: number | null;
+    delivery_rate_per_km?: number | null;
   } | null;
 
   const data = v2
@@ -133,6 +135,7 @@ export async function getRestaurantSettings() {
         cancellation_fee_type: v2.cancellation_fee_type,
         cancellation_fee: v2.cancellation_fee,
         min_order_amount: v2.min_order_amount,
+        delivery_rate_per_km: v2.delivery_rate_per_km,
       }
     : singletonRes.data;
 
@@ -682,7 +685,7 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method')
+    .select('id, order_status, rider_id, rider_earning, delivery_fee, distance_km, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method')
     .eq('id', orderId)
     .single();
 
@@ -728,11 +731,12 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
     }
   }
 
-  const payoutConfig = await getRiderPayoutConfig();
+  // S2-02: pay is the order's stored delivery fee; no separate payout formula.
   const storedEarning = Number(order.rider_earning ?? 0);
+  const storedFee = order.delivery_fee != null ? Number(order.delivery_fee) : null;
   const deliveryEarning = storedEarning > 0
     ? storedEarning
-    : (order.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : null);
+    : (storedFee != null && Number.isFinite(storedFee) ? storedFee : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
@@ -1772,6 +1776,52 @@ export async function updateCancellationPolicy(
   revalidatePath('/admin/orders');
   revalidatePath('/checkout');
   return { success: true, data: { type, value: parsed } };
+}
+
+/**
+ * S2-02: persist the owner's per-started-kilometre delivery rate for the path
+ * tenant. The customer's fee and the rider's pay both derive from this number,
+ * and the write never touches the deployment-global settings rows.
+ */
+export async function updateDeliveryRate(
+  ratePerKm: number,
+): Promise<
+  | { success: true; data: { ratePerKm: number } }
+  | { success: false; error: string }
+> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  const parsed = Number(ratePerKm);
+  const validationError = validateDeliveryFeeConfig({ perKmRate: parsed });
+  if (validationError) {
+    return { success: false, error: validationError };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      delivery_rate_per_km: parsed,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error('Failed to save delivery rate:', error);
+    return { success: false, error: 'Failed to save delivery rate' };
+  }
+  // The cached tenant rate is tagged; expire it now so the checkout preview
+  // agrees with the fee createOrder will store on the next order.
+  revalidateTag('delivery-fee', { expire: 0 });
+  revalidateTag('settings', { expire: 0 });
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/checkout');
+  return { success: true, data: { ratePerKm: parsed } };
 }
 
 export async function updateMinOrderAmount(minAmount: number) {

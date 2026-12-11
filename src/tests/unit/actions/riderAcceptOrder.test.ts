@@ -56,7 +56,7 @@ function programGatePath() {
     { data: { rider_id: null, rapido_booked_at: null }, error: null },   // existing check
     { data: {                                                           // order fetch
       distance_km: null, duration_seconds: null,
-      lat: 24.81, lng: 79.36, prep_deadline: in30min, created_at: nowIso, rider_earning: null,
+      lat: 24.81, lng: 79.36, prep_deadline: in30min, created_at: nowIso, rider_earning: null, delivery_fee: 41,
     }, error: null },
     { data: [{                                                          // active orders list
       id: '44444444-4444-4444-8444-444444444444',

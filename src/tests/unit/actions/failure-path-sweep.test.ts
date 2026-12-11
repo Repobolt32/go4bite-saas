@@ -233,10 +233,10 @@ describe('2.2 price changed while in cart', () => {
     currentMenuItems = [{ id: 'item1', price: 250, name: 'Paneer Tikka' }];
     const result = await createOrder(orderInput({ total_amount: 200 }));
     expect(result.success).toBe(true);
-    // subtotal 250 + 2.5km fee 35 = 285; client-sent 200 must be ignored
-    expect((result.data as Row)?.total_amount).toBe(285);
+    // subtotal 250 + 2.5 km fee 36 = 286; client-sent 200 must be ignored
+    expect((result.data as Row)?.total_amount).toBe(286);
     expect(rpcOrderData).toHaveLength(1);
-    expect(rpcOrderData[0].total_amount).toBe(285);
+    expect(rpcOrderData[0].total_amount).toBe(286);
   });
 });
 
@@ -250,8 +250,8 @@ describe('2.4 cart tampering', () => {
       }),
     );
     expect(result.success).toBe(true);
-    // 200 + fee 35 = 235
-    expect((result.data as Row)?.total_amount).toBe(235);
+    // 200 + fee 36 = 236
+    expect((result.data as Row)?.total_amount).toBe(236);
   });
 
   it('2.4b rejects absurd quantity 9999', async () => {
@@ -327,8 +327,8 @@ describe('5.3 offers expiring mid-checkout', () => {
     ];
     const result = await createOrder(orderInput({}));
     expect(result.success).toBe(true);
-    // no discount: 200 + 35 fee = 235
-    expect((result.data as Row)?.total_amount).toBe(235);
+    // no discount: 200 + 36 fee = 236
+    expect((result.data as Row)?.total_amount).toBe(236);
     expect(rpcOrderData[0].discount_amount ?? 0).toBe(0);
   });
 });

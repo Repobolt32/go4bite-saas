@@ -57,6 +57,7 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
+  revalidateTag: vi.fn(),
 }));
 
 vi.mock('@/lib/validation', () => ({
@@ -97,9 +98,9 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
-import { calculateRiderPayout, DEFAULT_RIDER_PAYOUT } from '@/lib/riderPayout';
+import { calculateRiderPayout } from '@/lib/riderPayout';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 
@@ -1738,6 +1739,48 @@ describe('ownerActions', () => {
     });
   });
 
+  describe('updateDeliveryRate (S2-02)', () => {
+    it('rejects a non-admin session without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
+      await expect(updateDeliveryRate(18)).resolves.toEqual({ success: false, error: 'Unauthorized' });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('rejects a zero, fractional, or out-of-range rate', async () => {
+      await expect(updateDeliveryRate(0)).resolves.toMatchObject({ success: false });
+      await expect(updateDeliveryRate(12.5)).resolves.toMatchObject({ success: false });
+      await expect(updateDeliveryRate(1001)).resolves.toMatchObject({ success: false });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('writes the whole-rupee rate to the path tenant only', async () => {
+      await expect(updateDeliveryRate(18)).resolves.toEqual({
+        success: true,
+        data: { ratePerKm: 18 },
+      });
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({
+          restaurant_id: 'tenant-1',
+          delivery_rate_per_km: 18,
+          updated_at: expect.any(String),
+        }),
+        'restaurant_id',
+      );
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+      expect(revalidatePath).toHaveBeenCalledWith('/checkout');
+    });
+
+    it('fails closed when the path tenant cannot be resolved', async () => {
+      tenantMocks.mockRequireTenant.mockRejectedValueOnce(
+        new tenantMocks.TenantResolutionError('Unknown restaurant'),
+      );
+      await expect(updateDeliveryRate(18)).resolves.toEqual({ success: false, error: 'Unknown restaurant' });
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
+    });
+  });
+
   describe('updateCancellationPolicy + updateMinOrderAmount', () => {
     it('rejects a non-admin session', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
@@ -2310,7 +2353,7 @@ describe('ownerActions', () => {
     const RIDER_ID = '11111111-1111-1111-1111-111111111111';
     const baseOrder = {
       id: ORDER_ID, order_status: 'out_for_delivery', rider_id: RIDER_ID,
-      rider_earning: 0, distance_km: 4, pickup_otp_verified_at: '2026-10-31T10:00:00.000Z',
+      rider_earning: 0, delivery_fee: 55, distance_km: 4, pickup_otp_verified_at: '2026-10-31T10:00:00.000Z',
       delivery_override_at: null, payment_method: 'cod',
       batch_id: null, batch_index: null, lat: 24.79, lng: 85.01,
     };
@@ -2374,7 +2417,7 @@ describe('ownerActions', () => {
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
         p_order_id: ORDER_ID,
         p_rider_id: RIDER_ID,
-        p_rider_earning: calculateRiderPayout(4, DEFAULT_RIDER_PAYOUT),
+        p_rider_earning: 55,
         p_override_reason: 'rider stuck at door, GPS stale',
         p_override_by: 'owner',
       });
@@ -2416,7 +2459,7 @@ describe('ownerActions', () => {
 
     it('no distance → no payable earning → actionable refusal, no credit', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
-      mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, distance_km: null, rider_earning: 0 }));
+      mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, distance_km: null, rider_earning: 0, delivery_fee: null }));
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
       expect(result.success).toBe(false);
       expect(result.error).toBe('Delivery pay unavailable — ask the owner to re-dispatch this order');

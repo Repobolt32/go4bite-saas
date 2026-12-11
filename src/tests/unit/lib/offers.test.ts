@@ -79,55 +79,31 @@ describe('applyOffers', () => {
     });
   });
 
-  describe('free_delivery offers', () => {
-    it('should waive delivery fee when subtotal meets threshold', () => {
+  describe('free_delivery offers are disabled (S2-02)', () => {
+    it('ignores a legacy free_delivery offer at any threshold/amount', () => {
       const offers: ActiveOffer[] = [
         { id: '1', type: 'free_delivery', config: { threshold: 200 } },
+        { id: '2', type: 'free_delivery', config: { threshold: 0 } },
       ];
 
-      const result = applyOffers(250, 30, offers);
+      const result = applyOffers(100000, 30, offers);
 
       expect(result.discountAmount).toBe(0);
-      expect(result.finalDeliveryFee).toBe(0);
-      expect(result.finalTotal).toBe(250);
-    });
-
-    it('should waive delivery fee when subtotal equals threshold exactly', () => {
-      const offers: ActiveOffer[] = [
-        { id: '1', type: 'free_delivery', config: { threshold: 200 } },
-      ];
-
-      const result = applyOffers(200, 30, offers);
-
-      expect(result.finalDeliveryFee).toBe(0);
-      expect(result.finalTotal).toBe(200);
-    });
-
-    it('should NOT waive delivery fee when subtotal is below threshold', () => {
-      const offers: ActiveOffer[] = [
-        { id: '1', type: 'free_delivery', config: { threshold: 200 } },
-      ];
-
-      const result = applyOffers(199, 30, offers);
-
       expect(result.finalDeliveryFee).toBe(30);
-      expect(result.finalTotal).toBe(229);
+      expect(result.appliedOffers).toEqual([]);
     });
 
-    it('should handle threshold of 0 (always free delivery)', () => {
-      const offers: ActiveOffer[] = [
-        { id: '1', type: 'free_delivery', config: { threshold: 0 } },
-      ];
-
-      const result = applyOffers(10, 30, offers);
-
-      expect(result.finalDeliveryFee).toBe(0);
-      expect(result.finalTotal).toBe(10);
+    it('never zeroes the fee the rider is paid', () => {
+      const result = applyOffers(250, 24, [
+        { id: '1', type: 'free_delivery', config: { threshold: 200 } },
+      ]);
+      expect(result.finalDeliveryFee).toBe(24);
+      expect(result.finalTotal).toBe(274);
     });
   });
 
   describe('combined offers', () => {
-    it('should apply both discount and free delivery together', () => {
+    it('should apply the discount and keep the delivery fee (free delivery disabled)', () => {
       const offers: ActiveOffer[] = [
         { id: '1', type: 'discount_percent', config: { percent: 10 } },
         { id: '2', type: 'free_delivery', config: { threshold: 200 } },
@@ -136,11 +112,11 @@ describe('applyOffers', () => {
       const result = applyOffers(350, 30, offers);
 
       expect(result.discountAmount).toBe(35);
-      expect(result.finalDeliveryFee).toBe(0);
-      expect(result.finalTotal).toBe(315);
+      expect(result.finalDeliveryFee).toBe(30);
+      expect(result.finalTotal).toBe(345);
     });
 
-    it('should apply discount but not free delivery when below threshold', () => {
+    it('should apply discount and keep delivery fee regardless of threshold', () => {
       const offers: ActiveOffer[] = [
         { id: '1', type: 'discount_percent', config: { percent: 10 } },
         { id: '2', type: 'free_delivery', config: { threshold: 200 } },
@@ -177,7 +153,7 @@ describe('applyOffers', () => {
   });
 
   describe('appliedOffers tracking', () => {
-    it('should track which offers were applied', () => {
+    it('should track only the applied discount (free delivery is disabled)', () => {
       const offers: ActiveOffer[] = [
         { id: 'disc-1', type: 'discount_percent', config: { percent: 10 } },
         { id: 'free-1', type: 'free_delivery', config: { threshold: 200 } },
@@ -185,9 +161,8 @@ describe('applyOffers', () => {
 
       const result = applyOffers(250, 30, offers);
 
-      expect(result.appliedOffers).toHaveLength(2);
+      expect(result.appliedOffers).toHaveLength(1);
       expect(result.appliedOffers[0].id).toBe('disc-1');
-      expect(result.appliedOffers[1].id).toBe('free-1');
     });
 
     it('should not include free_delivery in appliedOffers when threshold not met', () => {
@@ -268,26 +243,18 @@ describe('validateOfferConfig', () => {
     });
   });
 
-  describe('free_delivery', () => {
-    it('should accept valid config with threshold', () => {
+  describe('free_delivery (disabled in S2-02)', () => {
+    it('rejects a valid-looking free-delivery config', () => {
       const result = validateOfferConfig('free_delivery', { threshold: 200 });
-      expect(result.valid).toBe(true);
-    });
-
-    it('should accept threshold of 0', () => {
-      const result = validateOfferConfig('free_delivery', { threshold: 0 });
-      expect(result.valid).toBe(true);
-    });
-
-    it('should reject config without threshold', () => {
-      const result = validateOfferConfig('free_delivery', {});
       expect(result.valid).toBe(false);
-      expect(result.error).toContain('threshold');
+      expect(result.error).toMatch(/disabled/i);
     });
 
-    it('should reject config with negative threshold', () => {
-      const result = validateOfferConfig('free_delivery', { threshold: -10 });
-      expect(result.valid).toBe(false);
+    it('rejects every free-delivery config, including threshold 0', () => {
+      for (const threshold of [0, 10, -10, undefined]) {
+        const result = validateOfferConfig('free_delivery', { threshold });
+        expect(result.valid).toBe(false);
+      }
     });
   });
 });
