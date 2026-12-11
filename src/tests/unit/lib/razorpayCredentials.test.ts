@@ -82,15 +82,92 @@ describe('resolveRazorpayCredentials', () => {
   it('validates the tenant BEFORE reading credentials env (VC-1 ordering)', async () => {
     process.env.NEXT_PUBLIC_RESTO_ID = 'resto-a';
     selectRestaurantsRow('tenant-A');
-    // RAZORPAY_KEY_ID/SECRET intentionally absent: a mismatch error (not a key
+    // RAZORPAY_KEY_ID/SECRET intentionally absent: a tenant error (not a key
     // error) proves tenant validation runs first.
-    await expect(resolveRazorpayCredentials('tenant-B')).rejects.toThrow(/mismatch/);
+    await expect(resolveRazorpayCredentials('tenant-B')).rejects.toThrow(/not configured/i);
   });
 
-  it('throws when tenantId does not match the deployment tenant', async () => {
+  it('resolves tenant B credentials even when B is not the deployment tenant', async () => {
     process.env.NEXT_PUBLIC_RESTO_ID = 'resto-a';
-    selectRestaurantsRow('tenant-A');
-    await expect(resolveRazorpayCredentials('tenant-B')).rejects.toThrow(/mismatch/);
+    db.from.mockImplementation((table: string) => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () =>
+            table === 'restaurants'
+              ? { data: { id: 'tenant-A' }, error: null }
+              : {
+                  data: {
+                    razorpay_key_id: 'rzp_test_tenant_b',
+                    razorpay_key_secret: 'tenant_b_secret',
+                    webhook_secret: 'wh_tenant_b',
+                  },
+                  error: null,
+                },
+        }),
+      }),
+    }));
+
+    const creds = await resolveRazorpayCredentials('tenant-B');
+    expect(creds).toEqual({
+      keyId: 'rzp_test_tenant_b',
+      keySecret: 'tenant_b_secret',
+      webhookSecret: 'wh_tenant_b',
+    });
+  });
+
+  it('never authorizes a non-deployment tenant with the deployment env keys', async () => {
+    process.env.NEXT_PUBLIC_RESTO_ID = 'resto-a';
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_envonly';
+    process.env.RAZORPAY_KEY_SECRET = 'env_secret_only';
+    process.env.RAZORPAY_WEBHOOK_SECRET = 'wh_env_only';
+    db.from.mockImplementation((table: string) => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () =>
+            table === 'restaurants'
+              ? { data: { id: 'tenant-A' }, error: null }
+              : { data: null, error: null },
+        }),
+      }),
+    }));
+
+    await expect(resolveRazorpayCredentials('tenant-B')).rejects.toThrow(/not configured/i);
+  });
+
+  it('caches credentials per tenant instead of reusing one entry across tenants', async () => {
+    process.env.NEXT_PUBLIC_RESTO_ID = 'resto-a';
+    let settingsReads = 0;
+    db.from.mockImplementation((table: string) => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => {
+            if (table === 'restaurants') return { data: { id: 'tenant-A' }, error: null };
+            settingsReads += 1;
+            return {
+              data:
+                settingsReads === 1
+                  ? {
+                      razorpay_key_id: 'rzp_test_a',
+                      razorpay_key_secret: 'secret_a',
+                      webhook_secret: '',
+                    }
+                  : {
+                      razorpay_key_id: 'rzp_test_b',
+                      razorpay_key_secret: 'secret_b',
+                      webhook_secret: '',
+                    },
+              error: null,
+            };
+          },
+        }),
+      }),
+    }));
+
+    expect((await resolveRazorpayCredentials('tenant-A')).keyId).toBe('rzp_test_a');
+    expect((await resolveRazorpayCredentials('tenant-B')).keyId).toBe('rzp_test_b');
+    // Cached A must not have been replaced by B.
+    expect((await resolveRazorpayCredentials('tenant-A')).keyId).toBe('rzp_test_a');
+    expect(settingsReads).toBe(2);
   });
 
   it('throws when RAZORPAY_KEY_ID is missing', async () => {

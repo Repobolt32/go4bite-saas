@@ -12,6 +12,27 @@ import {
   resolveRazorpayCredentials,
   resetRazorpayTenantCache,
 } from '@/lib/razorpayCredentials';
+import { resolveAuthTenant } from '@/lib/authTenant';
+
+/**
+ * Payment settings belong to the tenant whose admin surface is open, resolved
+ * from the path via the proxy-set tenant header (apex falls back to the
+ * deployment bridge). Never silently writes another tenant's keys.
+ */
+async function resolvePaymentSettingsTenant(): Promise<
+  { ok: true; tenantId: string } | { ok: false; error: string }
+> {
+  const resolved = await resolveAuthTenant();
+  if (!resolved.ok) return { ok: false, error: resolved.error };
+  if (!resolved.tenant) {
+    return {
+      ok: false,
+      error:
+        'Restaurant is not configured. Open this page from the restaurant URL or run docs/clone-config.sql step 3.',
+    };
+  }
+  return { ok: true, tenantId: resolved.tenant.id };
+}
 
 function maskKeyId(keyId: string): string {
   if (keyId.length < 14) return '****';
@@ -43,13 +64,9 @@ export async function getPaymentSettings() {
   if (!auth.success) return { success: false, error: auth.error };
 
   try {
-    const tenantId = await getDeploymentTenantId();
-    if (!tenantId) {
-      return {
-        success: false,
-        error: 'Restaurant is not configured. Run docs/clone-config.sql step 3 first.',
-      };
-    }
+    const tenant = await resolvePaymentSettingsTenant();
+    if (!tenant.ok) return { success: false, error: tenant.error };
+    const tenantId = tenant.tenantId;
 
     const { data, error } = await supabaseAdmin
       .from('restaurant_payment_settings')
@@ -65,8 +82,17 @@ export async function getPaymentSettings() {
       return { success: false, error: error.message };
     }
 
+    // Environment keys are the deployment tenant's fallback only; never show
+    // them to another tenant as if they were configured.
+    let isDeploymentTenant = false;
+    try {
+      isDeploymentTenant = (await getDeploymentTenantId()) === tenantId;
+    } catch {
+      isDeploymentTenant = false;
+    }
+
     const dbKeyId = data?.razorpay_key_id ?? null;
-    const envKeyId = process.env.RAZORPAY_KEY_ID ?? null;
+    const envKeyId = isDeploymentTenant ? process.env.RAZORPAY_KEY_ID ?? null : null;
     const activeKeyId = dbKeyId ?? envKeyId;
 
     return {
@@ -77,7 +103,9 @@ export async function getPaymentSettings() {
           | 'dashboard'
           | 'environment'
           | 'none',
-        hasWebhookSecret: Boolean(data?.webhook_secret || process.env.RAZORPAY_WEBHOOK_SECRET),
+        hasWebhookSecret: Boolean(
+          data?.webhook_secret || (isDeploymentTenant && process.env.RAZORPAY_WEBHOOK_SECRET)
+        ),
         updatedAt: data?.updated_at ?? null,
       },
     };
@@ -118,13 +146,9 @@ export async function savePaymentSettings(input: {
   }
 
   try {
-    const tenantId = await getDeploymentTenantId();
-    if (!tenantId) {
-      return {
-        success: false,
-        error: 'Restaurant is not configured. Run docs/clone-config.sql step 3 first.',
-      };
-    }
+    const tenant = await resolvePaymentSettingsTenant();
+    if (!tenant.ok) return { success: false, error: tenant.error };
+    const tenantId = tenant.tenantId;
 
     const { error } = await supabaseAdmin.from('restaurant_payment_settings').upsert(
       {
@@ -161,13 +185,9 @@ export async function clearPaymentSettings() {
   if (!auth.success) return { success: false, error: auth.error };
 
   try {
-    const tenantId = await getDeploymentTenantId();
-    if (!tenantId) {
-      return {
-        success: false,
-        error: 'Restaurant is not configured. Run docs/clone-config.sql step 3 first.',
-      };
-    }
+    const tenant = await resolvePaymentSettingsTenant();
+    if (!tenant.ok) return { success: false, error: tenant.error };
+    const tenantId = tenant.tenantId;
 
     const { error } = await supabaseAdmin
       .from('restaurant_payment_settings')
@@ -216,8 +236,9 @@ export async function getPublicPaymentConfig(): Promise<{
   }
 
   try {
-    const tenantId = await getDeploymentTenantId();
-    const creds = await resolveRazorpayCredentials(tenantId);
+    const tenant = await resolvePaymentSettingsTenant();
+    if (!tenant.ok) return fallback;
+    const creds = await resolveRazorpayCredentials(tenant.tenantId);
     return { onlinePayEnabled: true, keyId: creds.keyId };
   } catch {
     return fallback;

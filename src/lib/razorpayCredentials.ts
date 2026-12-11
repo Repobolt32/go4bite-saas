@@ -17,11 +17,13 @@ const TENANT_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const CREDS_CACHE_TTL_MS = 60 * 1000;
 
 let tenantCache: { tenantId: string; expiresAt: number } | null = null;
-let credsCache: { tenantId: string; creds: RazorpayCredentials; expiresAt: number } | null = null;
+// S1-03: credentials are per tenant. A single-entry cache would thrash (and,
+// worse, risk returning tenant A's keys to tenant B), so cache by tenant id.
+const credsCache = new Map<string, { creds: RazorpayCredentials; expiresAt: number }>();
 
 export function resetRazorpayTenantCache(): void {
   tenantCache = null;
-  credsCache = null;
+  credsCache.clear();
 }
 
 export async function getDeploymentTenantId(): Promise<string | null> {
@@ -54,9 +56,11 @@ export async function getDeploymentTenantId(): Promise<string | null> {
 }
 
 /**
- * Owner-saved credentials from Admin → Settings → Payments.
+ * Owner-saved credentials for one tenant from Admin → Settings → Payments.
  * Returns null when no usable row exists or the table is unreachable
- * (e.g. migration not applied yet) so callers can fall back to env vars.
+ * (e.g. migration not applied yet). The environment webhook secret is NOT
+ * substituted here: it belongs to the deployment tenant only (see
+ * resolveRazorpayCredentials).
  */
 async function loadDbCredentials(tenantId: string): Promise<RazorpayCredentials | null> {
   try {
@@ -69,13 +73,22 @@ async function loadDbCredentials(tenantId: string): Promise<RazorpayCredentials 
     return {
       keyId: data.razorpay_key_id,
       keySecret: data.razorpay_key_secret,
-      webhookSecret: data.webhook_secret || process.env.RAZORPAY_WEBHOOK_SECRET || '',
+      webhookSecret: data.webhook_secret || '',
     };
   } catch {
     return null;
   }
 }
 
+/**
+ * Resolve Razorpay credentials for an order's tenant.
+ *
+ * S1-03: resolution is by the order tenant, never by the deployment. The
+ * owner-saved DB row wins for any tenant. Environment credentials are the
+ * fallback for the deployment tenant only — they never authorize another
+ * tenant, so a second restaurant without its own keys fails closed instead of
+ * charging into the deployment's Razorpay account.
+ */
 export async function resolveRazorpayCredentials(
   tenantId: string | null
 ): Promise<RazorpayCredentials> {
@@ -86,22 +99,31 @@ export async function resolveRazorpayCredentials(
   }
 
   const deploymentTenantId = await getDeploymentTenantId();
-  if (!deploymentTenantId || tenantId !== deploymentTenantId) {
-    throw new PaymentTenantError(
-      `Payment tenant mismatch: order tenant ${tenantId} does not match deployment tenant ${deploymentTenantId ?? 'unset'}`
-    );
+  const isDeploymentTenant = deploymentTenantId !== null && tenantId === deploymentTenantId;
+
+  const cached = credsCache.get(tenantId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.creds;
   }
 
-  if (credsCache && credsCache.tenantId === tenantId && credsCache.expiresAt > Date.now()) {
-    return credsCache.creds;
-  }
-
-  // Dashboard-saved credentials win; env vars are the fallback for
-  // deployments that still configure Razorpay via .env.
   const dbCreds = await loadDbCredentials(tenantId);
   if (dbCreds) {
-    credsCache = { tenantId, creds: dbCreds, expiresAt: Date.now() + CREDS_CACHE_TTL_MS };
+    // The deployment's env webhook secret remains a fallback for the
+    // deployment tenant, but never leaks to another tenant.
+    if (!dbCreds.webhookSecret && isDeploymentTenant) {
+      dbCreds.webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET ?? '';
+    }
+    credsCache.set(tenantId, {
+      creds: dbCreds,
+      expiresAt: Date.now() + CREDS_CACHE_TTL_MS,
+    });
     return dbCreds;
+  }
+
+  if (!isDeploymentTenant) {
+    throw new PaymentTenantError(
+      'Online payment is not configured for this restaurant. The owner must add Razorpay API keys in Admin → Settings → Payments.'
+    );
   }
 
   const keyId = process.env.RAZORPAY_KEY_ID;
@@ -122,7 +144,7 @@ export async function resolveRazorpayCredentials(
     keySecret,
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET ?? '',
   };
-  credsCache = { tenantId, creds: envCreds, expiresAt: Date.now() + CREDS_CACHE_TTL_MS };
+  credsCache.set(tenantId, { creds: envCreds, expiresAt: Date.now() + CREDS_CACHE_TTL_MS });
   return envCreds;
 }
 
@@ -138,7 +160,7 @@ export async function isRazorpayConfigured(): Promise<boolean> {
     if (!tenantId) return false;
     const dbCreds = await loadDbCredentials(tenantId);
     if (!dbCreds) return false;
-    credsCache = { tenantId, creds: dbCreds, expiresAt: Date.now() + CREDS_CACHE_TTL_MS };
+    credsCache.set(tenantId, { creds: dbCreds, expiresAt: Date.now() + CREDS_CACHE_TTL_MS });
     return true;
   } catch {
     return false;

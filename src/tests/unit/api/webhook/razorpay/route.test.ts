@@ -35,6 +35,14 @@ vi.mock('@/lib/razorpayCredentials', () => ({
   resolveRazorpayCredentials: credMocks.resolveRazorpayCredentials,
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  resolveWebhookEventTenantId: vi.fn(async (): Promise<string | null> => 'tenant-1'),
+}));
+
+vi.mock('@/lib/webhookTenant', () => ({
+  resolveWebhookEventTenantId: tenantMocks.resolveWebhookEventTenantId,
+}));
+
 vi.mock('@/lib/razorpay', () => ({
   getRazorpayClient: vi.fn(async () => ({
     payments: { fetch: mocks.mockPaymentsFetch },
@@ -84,9 +92,15 @@ describe('razorpay webhook', () => {
     orderData: { id: string; payment_status: string } | null,
     updateResult: { error: { message: string } | null; count?: number } = { error: null, count: 1 }
   ) => {
+    // S1-03: the route asserts the handler's order tenant against the tenant
+    // resolved from the event. Test fixtures default to tenant-1.
+    const withTenant =
+      orderData && !('restaurant_id' in orderData)
+        ? { ...orderData, restaurant_id: 'tenant-1' }
+        : orderData;
     const mockSingle = vi.fn().mockResolvedValue({
-      data: orderData,
-      error: orderData ? null : { message: 'Not found', code: 'PGRST116' },
+      data: withTenant,
+      error: withTenant ? null : { message: 'Not found', code: 'PGRST116' },
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     const mockSelect = vi.fn().mockReturnValue({ eq: mockEqSelect });
@@ -103,10 +117,19 @@ describe('razorpay webhook', () => {
     return { mockSingle, mockSelect, mockEqSelect, mockUpdate, mockEq, mockIn, mockNeq };
   };
 
+  const capturedEvent = () => ({
+    event: 'payment.captured',
+    payload: {
+      payment: {
+        entity: { id: 'pay_test_123', order_id: 'order-1', status: 'captured', amount: 45000 },
+      },
+    },
+  });
+
   it('should return 503 if webhook secret not configured', async () => {
     delete process.env.RAZORPAY_WEBHOOK_SECRET;
 
-    const res = await POST(createRequest({}));
+    const res = await POST(createRequest(capturedEvent(), 'valid-sig'));
     const body = await res.json();
 
     expect(res.status).toBe(503);
@@ -116,7 +139,7 @@ describe('razorpay webhook', () => {
   it('should return 503 when tenant/credential resolution fails', async () => {
     credMocks.resolveRazorpayCredentials.mockRejectedValueOnce(new Error('tenant mismatch'));
 
-    const res = await POST(createRequest({}));
+    const res = await POST(createRequest(capturedEvent(), 'valid-sig'));
     const body = await res.json();
 
     expect(res.status).toBe(503);
@@ -124,7 +147,7 @@ describe('razorpay webhook', () => {
   });
 
   it('should return 400 if signature header missing', async () => {
-    const res = await POST(createRequest({}, undefined));
+    const res = await POST(createRequest(capturedEvent(), undefined));
     const body = await res.json();
 
     expect(res.status).toBe(400);
@@ -134,9 +157,69 @@ describe('razorpay webhook', () => {
   it('should return 400 on invalid signature', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(false);
 
-    const res = await POST(createRequest({ event: 'payment.captured' }, 'bad-sig'));
+    const res = await POST(createRequest(capturedEvent(), 'bad-sig'));
     expect(res.status).toBe(400);
     expect(mocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('S1-03: verifies the signature with the order tenant\'s webhook secret', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    tenantMocks.resolveWebhookEventTenantId.mockResolvedValueOnce('tenant-B');
+    credMocks.resolveRazorpayCredentials.mockResolvedValueOnce({
+      keyId: 'rzp_test_b',
+      keySecret: 'secret_b',
+      webhookSecret: 'whsec_b',
+    });
+    setupSelectAndUpdateMocks({
+      id: 'order-1',
+      restaurant_id: 'tenant-B',
+      payment_status: 'pending',
+      total_amount: 450,
+    });
+
+    const body = capturedEvent();
+    const res = await POST(createRequest(body, 'b-sig'));
+
+    expect(res.status).toBe(200);
+    expect(credMocks.resolveRazorpayCredentials).toHaveBeenCalledWith('tenant-B');
+    expect(mocks.mockValidateWebhookSignature).toHaveBeenCalledWith(
+      JSON.stringify(body),
+      'b-sig',
+      'whsec_b'
+    );
+  });
+
+  it('S1-03: acks an unknown order without resolving credentials or touching state', async () => {
+    tenantMocks.resolveWebhookEventTenantId.mockResolvedValueOnce(null);
+
+    const res = await POST(createRequest(capturedEvent(), 'sig'));
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.ignored).toBe('unknown order');
+    expect(credMocks.resolveRazorpayCredentials).not.toHaveBeenCalled();
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it("S1-03: rejects tenant A's signature for tenant B's event and changes nothing", async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(false);
+    tenantMocks.resolveWebhookEventTenantId.mockResolvedValueOnce('tenant-B');
+    credMocks.resolveRazorpayCredentials.mockResolvedValueOnce({
+      keyId: 'rzp_test_b',
+      keySecret: 'secret_b',
+      webhookSecret: 'whsec_b',
+    });
+
+    const res = await POST(createRequest(capturedEvent(), 'a-sig'));
+
+    expect(res.status).toBe(400);
+    expect(mocks.mockValidateWebhookSignature).toHaveBeenCalledWith(
+      JSON.stringify(capturedEvent()),
+      'a-sig',
+      'whsec_b'
+    );
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
   });
 
   it('should return 429 when rate limit exceeded', async () => {
@@ -199,7 +282,7 @@ describe('razorpay webhook', () => {
     const mockUpdate = vi.fn().mockReturnValue({ eq: mockEq });
 
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'pending', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', total_amount: 450 },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -230,7 +313,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
 
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'failed', order_status: 'cancelled', cancelled_by: 'auto', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'failed', order_status: 'cancelled', cancelled_by: 'auto', total_amount: 450 },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -267,7 +350,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
 
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'failed', order_status: 'cancelled', cancelled_by: 'auto', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'failed', order_status: 'cancelled', cancelled_by: 'auto', total_amount: 450 },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -356,6 +439,7 @@ describe('razorpay webhook', () => {
     const mockSingle = vi.fn().mockResolvedValue({
       data: {
         id: 'order-1',
+        restaurant_id: 'tenant-1',
         payment_status: 'requires_refund',
         order_status: 'cancelled',
         razorpay_payment_id: null,
@@ -394,7 +478,7 @@ describe('razorpay webhook', () => {
   it('P12: acks payment.failed for a requires_refund order without touching it', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'requires_refund' },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'requires_refund' },
       error: null,
     });
     mocks.mockFrom.mockReturnValue({
@@ -436,7 +520,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     // Only set up select chain (no update expected)
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'paid' },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'paid' },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -461,7 +545,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     // Only set up select chain (no update expected)
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'paid' },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'paid' },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -512,8 +596,8 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     // First call: order is pending → should update
     const mockSingle = vi.fn()
-      .mockResolvedValueOnce({ data: { id: 'order-1', payment_status: 'pending', total_amount: 450 }, error: null })
-      .mockResolvedValueOnce({ data: { id: 'order-1', payment_status: 'paid' }, error: null });
+      .mockResolvedValueOnce({ data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', total_amount: 450 }, error: null })
+      .mockResolvedValueOnce({ data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'paid' }, error: null });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     const mockSelect = vi.fn().mockReturnValue({ eq: mockEqSelect });
     
@@ -664,7 +748,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
 
     const lookupSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'pending', order_status: 'confirmed', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', order_status: 'confirmed', total_amount: 450 },
       error: null,
     });
     const lookupSelect = vi.fn().mockReturnValue({
@@ -677,7 +761,7 @@ describe('razorpay webhook', () => {
     const paidUpdate = vi.fn().mockReturnValue({ eq: paidEq });
 
     const freshSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'pending', order_status: 'cancelled', razorpay_payment_id: null },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', order_status: 'cancelled', razorpay_payment_id: null },
       error: null,
     });
     const freshSelect = vi.fn().mockReturnValue({
@@ -712,12 +796,12 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
 
     const lookupSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'pending', order_status: 'confirmed', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', order_status: 'confirmed', total_amount: 450 },
       error: null,
     });
     const paidNeq = vi.fn().mockResolvedValue({ error: null, count: 0 });
     const freshSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'paid', order_status: 'confirmed', razorpay_payment_id: 'pay_other' },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'paid', order_status: 'confirmed', razorpay_payment_id: 'pay_other' },
       error: null,
     });
 
@@ -739,13 +823,14 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
 
     const lookupSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'pending', order_status: 'confirmed', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', order_status: 'confirmed', total_amount: 450 },
       error: null,
     });
     const paidNeq = vi.fn().mockResolvedValue({ error: null, count: 0 });
     const freshSingle = vi.fn().mockResolvedValue({
       data: {
         id: 'order-1',
+        restaurant_id: 'tenant-1',
         payment_status: 'requires_refund',
         order_status: 'cancelled',
         razorpay_payment_id: null,
@@ -785,7 +870,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
 
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'failed', order_status: 'cancelled', cancelled_by: 'owner', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'failed', order_status: 'cancelled', cancelled_by: 'owner', total_amount: 450 },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -865,7 +950,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     mocks.mockPaymentsFetch.mockResolvedValueOnce({ id: 'pay_x', status: 'authorized', amount: 45000 });
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'pending', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', total_amount: 450 },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -884,7 +969,7 @@ describe('razorpay webhook', () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     mocks.mockPaymentsFetch.mockResolvedValueOnce({ id: 'pay_x', status: 'captured', amount: 40000 });
     const mockSingle = vi.fn().mockResolvedValue({
-      data: { id: 'order-1', payment_status: 'pending', total_amount: 450 },
+      data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', total_amount: 450 },
       error: null,
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -911,7 +996,7 @@ describe('razorpay webhook', () => {
   it('returns 500 and retries when the mismatch flag update errors (F20)', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     mocks.mockPaymentsFetch.mockResolvedValueOnce({ id: 'pay_x', status: 'captured', amount: 40000 });
-    const mockSingle = vi.fn().mockResolvedValue({ data: { id: 'order-1', payment_status: 'pending', order_status: 'created', total_amount: 450 }, error: null });
+    const mockSingle = vi.fn().mockResolvedValue({ data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', order_status: 'created', total_amount: 450 }, error: null });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     const mockSelect = vi.fn().mockReturnValue({ eq: mockEqSelect });
     const mockIn = vi.fn().mockResolvedValue({ error: { message: 'db down' }, count: 0 });
@@ -934,7 +1019,7 @@ describe('razorpay webhook', () => {
   it('P12: acks when the mismatch flag update matches 0 rows (already terminal)', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
     mocks.mockPaymentsFetch.mockResolvedValueOnce({ id: 'pay_x', status: 'captured', amount: 40000 });
-    const mockSingle = vi.fn().mockResolvedValue({ data: { id: 'order-1', payment_status: 'pending', order_status: 'created', total_amount: 450 }, error: null });
+    const mockSingle = vi.fn().mockResolvedValue({ data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'pending', order_status: 'created', total_amount: 450 }, error: null });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     const mockSelect = vi.fn().mockReturnValue({ eq: mockEqSelect });
     const mockIn = vi.fn().mockResolvedValue({ error: null, count: 0 });
@@ -963,9 +1048,13 @@ describe('razorpay webhook', () => {
         }
       | null
   ) => {
+    const withTenant =
+      orderData && !('restaurant_id' in orderData)
+        ? { ...orderData, restaurant_id: 'tenant-1' }
+        : orderData;
     const mockSingle = vi.fn().mockResolvedValue({
-      data: orderData,
-      error: orderData ? null : { message: 'Not found', code: 'PGRST116' },
+      data: withTenant,
+      error: withTenant ? null : { message: 'Not found', code: 'PGRST116' },
     });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
     return { mockSingle, mockEqSelect };
@@ -1046,7 +1135,7 @@ describe('razorpay webhook', () => {
     mocks.mockPaymentsFetch.mockRejectedValueOnce(new Error('provider down'));
     mocks.mockFrom.mockReturnValue({
       select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: { id: 'order-1', payment_status: 'refund_processing', cancellation_refund_amount: 100 }, error: null }) }),
+        eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'refund_processing', cancellation_refund_amount: 100 }, error: null }) }),
       }),
     });
 
@@ -1071,7 +1160,7 @@ describe('razorpay webhook', () => {
     });
     mocks.mockFrom.mockReturnValue({
       select: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: { id: 'order-1', payment_status: 'paid', cancellation_refund_amount: 100, restaurant_id: 'tenant-1' }, error: null }) }),
+        eq: vi.fn().mockReturnValue({ single: vi.fn().mockResolvedValue({ data: { id: 'order-1', restaurant_id: 'tenant-1', payment_status: 'paid', cancellation_refund_amount: 100 }, error: null }) }),
       }),
     });
 
