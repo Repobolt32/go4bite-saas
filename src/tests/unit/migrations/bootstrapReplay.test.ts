@@ -398,6 +398,208 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
         [orderB],
       );
       expect(paymentsAfterDelete.rows[0]?.count).toBe('0');
+
+      // -------------------------------------------------------------------
+      // S2-01: rider membership and join codes.
+      // -------------------------------------------------------------------
+      const membershipRiderA = (
+        await client.query<{ id: string; token_version: number }>(
+          "INSERT INTO public.riders (username, phone, password_hash, name, is_active, is_online) VALUES ('s2ridera', '9999900101', 'hash', 'S2 Rider A', true, false) RETURNING id, token_version",
+        )
+      ).rows[0];
+      const membershipRiderB = (
+        await client.query<{ id: string }>(
+          "INSERT INTO public.riders (username, phone, password_hash, name, is_active, is_online) VALUES ('s2riderb', '9999900102', 'hash', 'S2 Rider B', true, false) RETURNING id",
+        )
+      ).rows[0].id;
+
+      const hashFor = (label: string): string => label.padEnd(64, '0').slice(0, 64);
+      const tenMinutesAhead = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const createJoinCode = (tenantId: string, hash: string, expiresAt = tenMinutesAhead) =>
+        client.query('SELECT * FROM public.create_rider_join_code($1, $2, $3, $4)', [
+          tenantId,
+          hash,
+          expiresAt,
+          'test',
+        ]);
+      const redeemJoinCode = (tenantId: string, riderId: string, hash: string) =>
+        client.query<{ outcome: string; membership_id: string | null; epoch: number | null }>(
+          'SELECT * FROM public.redeem_rider_join_code($1, $2, $3)',
+          [tenantId, riderId, hash],
+        );
+      const disconnectMembership = (tenantId: string, riderId: string) =>
+        client.query<{ outcome: string; epoch: number | null }>(
+          'SELECT * FROM public.disconnect_rider_membership($1, $2)',
+          [tenantId, riderId],
+        );
+
+      // The plaintext code has no column to live in: only the hash is stored.
+      const joinCodeColumns = await client.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'rider_join_codes'
+          ORDER BY column_name`,
+      );
+      expect(joinCodeColumns.rows.map((r) => r.column_name)).toEqual([
+        'code_hash',
+        'consumed_at',
+        'created_at',
+        'created_by',
+        'expires_at',
+        'id',
+        'restaurant_id',
+        'revoked_at',
+      ]);
+
+      // Generation keeps exactly one live code per tenant and revokes the old.
+      await createJoinCode(tA, hashFor('a1'));
+      await createJoinCode(tA, hashFor('a2'));
+      const liveCodesA = await client.query<{ code_hash: string; count: string }>(
+        `SELECT code_hash, count(*) OVER ()::text AS count
+           FROM public.rider_join_codes
+          WHERE restaurant_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL`,
+        [tA],
+      );
+      expect(liveCodesA.rows).toHaveLength(1);
+      expect(liveCodesA.rows[0]?.code_hash).toBe(hashFor('a2'));
+      const revokedA1 = await client.query<{ revoked_at: Date | null }>(
+        'SELECT revoked_at FROM public.rider_join_codes WHERE restaurant_id = $1 AND code_hash = $2',
+        [tA, hashFor('a1')],
+      );
+      expect(revokedA1.rows[0]?.revoked_at).not.toBeNull();
+
+      // A revoked code and another tenant's hash are both invalid.
+      const staleA = await redeemJoinCode(tA, membershipRiderA.id, hashFor('a1'));
+      expect(staleA.rows[0]?.outcome).toBe('invalid_code');
+
+      await createJoinCode(tB, hashFor('b1'));
+      const crossTenant = await redeemJoinCode(tA, membershipRiderA.id, hashFor('b1'));
+      expect(crossTenant.rows[0]?.outcome).toBe('invalid_code');
+
+      // Redeeming the live code joins immediately and consumes it.
+      const joinedA = await redeemJoinCode(tA, membershipRiderA.id, hashFor('a2'));
+      expect(joinedA.rows[0]?.outcome).toBe('joined');
+      expect(joinedA.rows[0]?.epoch).toBe(1);
+      const consumedA2 = await client.query<{ consumed_at: Date | null }>(
+        'SELECT consumed_at FROM public.rider_join_codes WHERE restaurant_id = $1 AND code_hash = $2',
+        [tA, hashFor('a2')],
+      );
+      expect(consumedA2.rows[0]?.consumed_at).not.toBeNull();
+
+      const activeMembershipA = await client.query<{ status: string; restaurant_id: string }>(
+        'SELECT status, restaurant_id FROM public.rider_memberships WHERE rider_id = $1',
+        [membershipRiderA.id],
+      );
+      expect(activeMembershipA.rows).toEqual([{ status: 'active', restaurant_id: tA }]);
+
+      // Re-redeeming while already a member is idempotent success.
+      const alreadyMember = await redeemJoinCode(tA, membershipRiderA.id, hashFor('a2'));
+      expect(alreadyMember.rows[0]?.outcome).toBe('already_member');
+
+      // A rider active at A is refused at B with the stable outcome.
+      await createJoinCode(tB, hashFor('b2'));
+      const refusedB = await redeemJoinCode(tB, membershipRiderA.id, hashFor('b2'));
+      expect(refusedB.rows[0]?.outcome).toBe('active_elsewhere');
+
+      // The one-active partial index is the final guard, independent of the
+      // pre-check: a direct second active row at B is rejected by the DB.
+      await expect(
+        client.query(
+          `INSERT INTO public.rider_memberships (rider_id, restaurant_id, status)
+           VALUES ($1, $2, 'active')`,
+          [membershipRiderA.id, tB],
+        ),
+      ).rejects.toThrow(/duplicate key|unique/i);
+
+      // Disconnect with no active order succeeds and bumps only the membership
+      // epoch — the global rider identity is untouched.
+      const disconnectedA = await disconnectMembership(tA, membershipRiderA.id);
+      expect(disconnectedA.rows[0]?.outcome).toBe('disconnected');
+      expect(disconnectedA.rows[0]?.epoch).toBe(2);
+      const afterDisconnect = await client.query<{
+        status: string;
+        ended_at: Date | null;
+        membership_epoch: number;
+      }>(
+        'SELECT status, ended_at, membership_epoch FROM public.rider_memberships WHERE rider_id = $1 AND restaurant_id = $2',
+        [membershipRiderA.id, tA],
+      );
+      expect(afterDisconnect.rows[0]).toMatchObject({ status: 'disconnected', membership_epoch: 2 });
+      expect(afterDisconnect.rows[0]?.ended_at).not.toBeNull();
+      const riderTokenVersion = await client.query<{ token_version: number }>(
+        'SELECT token_version FROM public.riders WHERE id = $1',
+        [membershipRiderA.id],
+      );
+      expect(riderTokenVersion.rows[0]?.token_version).toBe(membershipRiderA.token_version);
+
+      // Rejoining after disconnect works (and bumps the membership epoch).
+      await createJoinCode(tA, hashFor('a3'));
+      const rejoinedA = await redeemJoinCode(tA, membershipRiderA.id, hashFor('a3'));
+      expect(rejoinedA.rows[0]?.outcome).toBe('joined');
+      expect(rejoinedA.rows[0]?.epoch).toBe(3);
+
+      // Disconnect is refused while the rider holds an active order there.
+      await client.query(
+        `INSERT INTO public.orders
+           (customer_name, customer_phone, delivery_address, items, total_amount,
+            payment_method, payment_status, order_status, rider_id, restaurant_id)
+         VALUES ('S2 held', '9000002001', 'Addr', '[]'::jsonb, 100, 'cod', 'pending', 'ready', $1, $2)`,
+        [membershipRiderA.id, tA],
+      );
+      const blockedDisconnect = await disconnectMembership(tA, membershipRiderA.id);
+      expect(blockedDisconnect.rows[0]?.outcome).toBe('has_active_order');
+      expect(blockedDisconnect.rows[0]?.epoch).toBe(3);
+      const stillActive = await client.query<{ status: string }>(
+        'SELECT status FROM public.rider_memberships WHERE rider_id = $1 AND restaurant_id = $2',
+        [membershipRiderA.id, tA],
+      );
+      expect(stillActive.rows[0]?.status).toBe('active');
+
+      // An active order at B does not block disconnecting from A.
+      await client.query(
+        `INSERT INTO public.orders
+           (customer_name, customer_phone, delivery_address, items, total_amount,
+            payment_method, payment_status, order_status, rider_id, restaurant_id)
+         VALUES ('S2 other', '9000002002', 'Addr', '[]'::jsonb, 100, 'cod', 'pending', 'ready', $1, $2)`,
+        [membershipRiderA.id, tB],
+      );
+      const stillBlocked = await disconnectMembership(tA, membershipRiderA.id);
+      expect(stillBlocked.rows[0]?.outcome).toBe('has_active_order');
+
+      // Completing the tenant's order unlocks disconnect; only the epoch moves.
+      await client.query(
+        "UPDATE public.orders SET order_status = 'delivered' WHERE restaurant_id = $1 AND rider_id = $2",
+        [tA, membershipRiderA.id],
+      );
+      const unlockedDisconnect = await disconnectMembership(tA, membershipRiderA.id);
+      expect(unlockedDisconnect.rows[0]?.outcome).toBe('disconnected');
+      expect(unlockedDisconnect.rows[0]?.epoch).toBe(4);
+
+      // An expired code cannot be redeemed.
+      await client.query(
+        'UPDATE public.rider_join_codes SET revoked_at = now() WHERE restaurant_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL',
+        [tB],
+      );
+      await client.query(
+        `INSERT INTO public.rider_join_codes (restaurant_id, code_hash, expires_at)
+         VALUES ($1, $2, now() - interval '1 minute')`,
+        [tB, hashFor('b-expired')],
+      );
+      const expiredB = await redeemJoinCode(tB, membershipRiderB, hashFor('b-expired'));
+      expect(expiredB.rows[0]?.outcome).toBe('invalid_code');
+
+      // Rider B can then join B, and the one-live index still bites a second
+      // live row for the same tenant.
+      await createJoinCode(tB, hashFor('b3'));
+      const joinedB = await redeemJoinCode(tB, membershipRiderB, hashFor('b3'));
+      expect(joinedB.rows[0]?.outcome).toBe('joined');
+      await createJoinCode(tB, hashFor('b4'));
+      await expect(
+        client.query(
+          `INSERT INTO public.rider_join_codes (restaurant_id, code_hash, expires_at)
+           VALUES ($1, $2, now() + interval '10 minutes')`,
+          [tB, hashFor('b5')],
+        ),
+      ).rejects.toThrow(/duplicate key|unique/i);
     } finally {
       await client.end().catch(() => {});
       await pg.stop().catch(() => {});

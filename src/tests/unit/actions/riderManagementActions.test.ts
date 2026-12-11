@@ -10,6 +10,11 @@ const mocks = vi.hoisted(() => ({
   mockMaybeSingle: vi.fn(),
   mockFrom: vi.fn(),
   mockVerifyAdminSession: vi.fn(),
+  mockTenantDb: vi.fn(),
+  mockTenantSelect: vi.fn(),
+  mockTenantEq: vi.fn(),
+  mockTenantOrder: vi.fn(),
+  mockResolveAuthTenant: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -20,6 +25,14 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
   },
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: mocks.mockTenantDb,
+}));
+
+vi.mock('@/lib/authTenant', () => ({
+  resolveAuthTenant: mocks.mockResolveAuthTenant,
 }));
 
 vi.mock('next/cache', () => ({
@@ -45,6 +58,10 @@ describe('riderManagementActions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    mocks.mockResolveAuthTenant.mockResolvedValue({
+      ok: true,
+      tenant: { id: 'tenant-a', slug: 'tenant-a', name: 'Tenant A', status: 'active' },
+    });
 
     chain = {
       select: mocks.mockSelect,
@@ -64,6 +81,15 @@ describe('riderManagementActions', () => {
     mocks.mockOrder.mockReturnValue(chain);
     mocks.mockSingle.mockReturnValue(chain);
     mocks.mockMaybeSingle.mockReturnValue(chain);
+
+    const tenantChain = {
+      eq: mocks.mockTenantEq,
+      order: mocks.mockTenantOrder,
+    };
+    mocks.mockTenantDb.mockReturnValue({ select: mocks.mockTenantSelect });
+    mocks.mockTenantSelect.mockReturnValue(tenantChain);
+    mocks.mockTenantEq.mockReturnValue(tenantChain);
+    mocks.mockTenantOrder.mockResolvedValue({ data: [], error: null });
   });
 
   describe('getAllRiders', () => {
@@ -72,19 +98,75 @@ describe('riderManagementActions', () => {
       const result = await getAllRiders();
       expect(result.success).toBe(false);
       expect(result.error).toBe('Unauthorized');
+      expect(mocks.mockTenantDb).not.toHaveBeenCalled();
     });
 
-    it('should fetch riders successfully', async () => {
-      const mockRiders = [{ id: '1', name: 'John Doe' }];
-      mocks.mockOrder.mockResolvedValueOnce({ data: mockRiders, error: null });
+    it('should fail closed without a resolvable tenant', async () => {
+      mocks.mockResolveAuthTenant.mockResolvedValueOnce({ ok: false, error: 'Unknown restaurant' });
+      const result = await getAllRiders();
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Unknown restaurant');
+      expect(mocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('reads the path tenant membership list, never the global riders table', async () => {
+      mocks.mockTenantOrder.mockResolvedValueOnce({
+        data: [
+          {
+            id: 'membership-1',
+            status: 'active',
+            membership_epoch: 2,
+            joined_at: '2026-12-11T10:00:00.000Z',
+            ended_at: null,
+            riders: {
+              id: 'rider-1',
+              name: 'John Doe',
+              phone: '9000000000',
+              username: 'john',
+              is_active: true,
+              total_deliveries: 3,
+              total_earnings: 120,
+              created_at: '2026-12-01T10:00:00.000Z',
+            },
+          },
+        ],
+        error: null,
+      });
 
       const result = await getAllRiders();
+
       expect(result.success).toBe(true);
-      expect(result.data).toEqual(mockRiders);
+      expect(result.data).toEqual([
+        {
+          id: 'rider-1',
+          name: 'John Doe',
+          phone: '9000000000',
+          username: 'john',
+          is_active: true,
+          total_deliveries: 3,
+          total_earnings: 120,
+          created_at: '2026-12-01T10:00:00.000Z',
+          membership_id: 'membership-1',
+          membership_status: 'active',
+          membership_epoch: 2,
+          joined_at: '2026-12-11T10:00:00.000Z',
+          ended_at: null,
+        },
+      ]);
+      expect(mocks.mockTenantDb).toHaveBeenCalledWith('tenant-a');
+      expect(mocks.mockTenantSelect).toHaveBeenCalledWith(
+        'rider_memberships',
+        expect.stringContaining('riders(')
+      );
+      expect(mocks.mockTenantEq).toHaveBeenCalledWith('status', 'active');
+      expect(mocks.mockFrom).not.toHaveBeenCalledWith('riders');
     });
 
     it('should handle db error gracefully', async () => {
-      mocks.mockOrder.mockResolvedValueOnce({ data: null, error: { message: 'Database connection failed' } });
+      mocks.mockTenantOrder.mockResolvedValueOnce({
+        data: null,
+        error: { message: 'Database connection failed' },
+      });
 
       const result = await getAllRiders();
       expect(result.success).toBe(false);

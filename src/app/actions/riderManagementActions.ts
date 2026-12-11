@@ -3,28 +3,91 @@
 import bcrypt from 'bcryptjs';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
+import { resolveAuthTenant } from '@/lib/authTenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { revalidatePath } from 'next/cache';
 import { isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { validatePasswordPolicy } from '@/lib/passwordPolicy';
 import { checkBreachedPassword } from '@/lib/breachedPassword';
 
+interface RiderIdentityRow {
+  id: string;
+  name: string;
+  phone: string;
+  username: string;
+  is_active: boolean | null;
+  total_deliveries: number | null;
+  total_earnings: number | null;
+  created_at: string;
+}
+
+interface RiderMembershipRow {
+  id: string;
+  status: string;
+  membership_epoch: number;
+  joined_at: string;
+  ended_at: string | null;
+  riders: RiderIdentityRow | RiderIdentityRow[] | null;
+}
+
+function joinedRider(value: RiderMembershipRow['riders']): RiderIdentityRow | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value;
+}
+
+/**
+ * S2-01: the owner's rider list is the path tenant's ACTIVE membership list,
+ * never the global riders table. A rider who belongs to another restaurant is
+ * invisible here.
+ */
 export async function getAllRiders() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const resolved = await resolveAuthTenant();
+  if (!resolved.ok) return { success: false, error: resolved.error };
+  if (!resolved.tenant) {
+    return { success: false, error: 'No restaurant context for this request' };
+  }
+
   try {
-    const { data, error } = await supabaseAdmin
-      .from('riders')
-      .select('id, name, phone, username, is_active, total_deliveries, total_earnings, created_at')
-      .order('created_at', { ascending: false });
+    const { data, error } = await tenantDb(resolved.tenant.id)
+      .select(
+        'rider_memberships',
+        'id, status, membership_epoch, joined_at, ended_at, riders(id, name, phone, username, is_active, total_deliveries, total_earnings, created_at)'
+      )
+      .eq('status', 'active')
+      .order('joined_at', { ascending: false });
 
     if (error) {
       logger.error('Failed to fetch riders:', error);
       return { success: false, error: error.message };
     }
 
-    return { success: true, data };
+    const rows = ((data ?? []) as unknown as RiderMembershipRow[])
+      .map((membership) => {
+        const rider = joinedRider(membership.riders);
+        if (!rider) return null;
+        return {
+          id: rider.id,
+          name: rider.name,
+          phone: rider.phone,
+          username: rider.username,
+          is_active: rider.is_active,
+          total_deliveries: rider.total_deliveries,
+          total_earnings: rider.total_earnings,
+          created_at: rider.created_at,
+          membership_id: membership.id,
+          membership_status: membership.status,
+          membership_epoch: membership.membership_epoch,
+          joined_at: membership.joined_at,
+          ended_at: membership.ended_at,
+        };
+      })
+      .filter((row): row is NonNullable<typeof row> => row !== null);
+
+    return { success: true, data: rows };
   } catch (err) {
     const error = err as Error;
     logger.error('Unexpected error in getAllRiders:', error);
