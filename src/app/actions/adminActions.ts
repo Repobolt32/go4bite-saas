@@ -6,6 +6,7 @@ import { revalidatePath, revalidateTag } from 'next/cache';
 import { isValidUUID, isValidMenuItemId } from '@/lib/validation';
 import { requireTenant, TenantResolutionError } from '@/lib/tenant';
 import type { Tenant } from '@/lib/tenant';
+import { getRequestTenant } from '@/lib/requestTenant';
 import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { calculateRiderPayout } from '@/lib/riderPayout';
@@ -973,16 +974,36 @@ export async function uploadDishImage(formData: FormData) {
   }
 }
 
+/** Path tenant for admin reads: slug tenant, null on apex, fail closed on a bad slug. */
+async function adminReadTenant(): Promise<
+  { ok: true; tenantId: string | null } | { ok: false }
+> {
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') return { ok: false };
+  return {
+    ok: true,
+    tenantId: requestTenant.kind === 'path' ? requestTenant.tenant.id : null,
+  };
+}
+
 export async function getAdminOrderById(orderId: string): Promise<OrderRecord | null> {
   const auth = await verifyAdminSession();
   if (!auth.success) return null;
   if (!isValidUUID(orderId)) return null;
 
-  const { data, error } = await supabaseAdmin
+  const scope = await adminReadTenant();
+  if (!scope.ok) return null;
+
+  let queryBuilder = supabaseAdmin
     .from('orders')
     .select('*')
-    .eq('id', orderId)
-    .single();
+    .eq('id', orderId);
+
+  if (scope.tenantId) {
+    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
+  }
+
+  const { data, error } = await queryBuilder.single();
 
   if (error || !data) return null;
   return toOrderRecord(data as OrderRow);
@@ -992,15 +1013,23 @@ export async function getTodayCancelledOrders(): Promise<OrderRow[]> {
   const auth = await verifyAdminSession();
   if (!auth.success) return [];
 
+  const scope = await adminReadTenant();
+  if (!scope.ok) return [];
+
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
-  const { data, error } = await supabaseAdmin
+  let queryBuilder = supabaseAdmin
     .from('orders')
     .select('id, friendly_id, customer_name, customer_phone, order_status, cancelled_by, cancel_reason, customer_help_message, created_at')
     .eq('order_status', 'cancelled')
-    .gte('created_at', startOfToday.toISOString())
-    .order('created_at', { ascending: false });
+    .gte('created_at', startOfToday.toISOString());
+
+  if (scope.tenantId) {
+    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
+  }
+
+  const { data, error } = await queryBuilder.order('created_at', { ascending: false });
 
   if (error || !data) return [];
   return data as OrderRow[];

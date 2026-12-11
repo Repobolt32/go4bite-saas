@@ -5,6 +5,8 @@ import { verifyAdminSession } from '@/lib/auth';
 import { revalidatePath } from 'next/cache';
 import { logger } from '@/lib/logger';
 import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
+import { getRequestTenant } from '@/lib/requestTenant';
+import { tenantDb } from '@/lib/tenantDb';
 import { headers } from 'next/headers';
 import { getClientIp } from '@/lib/clientIp';
 import { rateLimit } from '@/lib/rateLimit';
@@ -231,22 +233,33 @@ export async function getPublicCheckoutConfig(): Promise<{
     if (!rateLimit(`checkout_config_${ip}`, 30).allowed) {
       return { success: false, error: 'Too many requests — slow down.' };
     }
-    const tenantId = await getDeploymentTenantId();
+
+    // A slug-routed storefront must show its own restaurant's tax profile. A
+    // slug that cannot be resolved fails closed to the safe defaults instead
+    // of borrowing the deployment tenant's profile.
+    const requestTenant = await getRequestTenant();
+    if (requestTenant.kind === 'invalid') {
+      return { success: true, data: fallback };
+    }
+    const tenantId =
+      requestTenant.kind === 'path'
+        ? requestTenant.tenant.id
+        : await getDeploymentTenantId();
     if (!tenantId) return { success: true, data: fallback };
-    const { data, error } = await supabaseAdmin
-      .from('restaurant_profile')
-      .select('tax_enabled, gst_rate')
-      .eq('restaurant_id', tenantId)
+
+    const { data, error } = await tenantDb(tenantId)
+      .select('restaurant_profile', 'tax_enabled, gst_rate')
       .maybeSingle();
     if (error) {
       logger.error('getPublicCheckoutConfig read failed:', error);
       return { success: true, data: fallback };
     }
+    const profile = data as { tax_enabled?: boolean | null; gst_rate?: number | string | null } | null;
     return {
       success: true,
       data: {
-        taxEnabled: data?.tax_enabled ?? false,
-        gstRate: Number(data?.gst_rate ?? 5),
+        taxEnabled: profile?.tax_enabled ?? false,
+        gstRate: Number(profile?.gst_rate ?? 5),
       },
     };
   } catch (err) {

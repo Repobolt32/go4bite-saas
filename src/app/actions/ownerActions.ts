@@ -34,7 +34,26 @@ import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
+import { getRequestTenant } from '@/lib/requestTenant';
 import { tenantDb, type TenantInsert } from '@/lib/tenantDb';
+
+/**
+ * Path-tenant filter for owner reads: the slug tenant when the request is
+ * slug-routed, null on apex (deployment bridge), and a failure when a slug was
+ * present but could not be resolved.
+ */
+async function ownerReadTenant(): Promise<
+  { ok: true; tenantId: string | null } | { ok: false; error: string }
+> {
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { ok: false, error: 'Unknown restaurant' };
+  }
+  return {
+    ok: true,
+    tenantId: requestTenant.kind === 'path' ? requestTenant.tenant.id : null,
+  };
+}
 
 async function resolveAdminTenant(): Promise<
   { ok: true; tenant: Tenant } | { ok: false; error: string }
@@ -1158,12 +1177,20 @@ export async function getAutoCompletedOrders(): Promise<AutoCompletedOrder[]> {
   try {
     const auth = await verifyAdminSession();
     if (!auth.success) return [];
+    const scope = await ownerReadTenant();
+    if (!scope.ok) return [];
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await supabaseAdmin
+    let queryBuilder = supabaseAdmin
       .from('orders')
       .select('id, auto_completed_at')
       .not('auto_completed_at', 'is', null)
-      .gte('auto_completed_at', since)
+      .gte('auto_completed_at', since);
+
+    if (scope.tenantId) {
+      queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
+    }
+
+    const { data, error } = await queryBuilder
       .order('auto_completed_at', { ascending: false })
       .limit(10);
 
@@ -1554,12 +1581,20 @@ export async function getOrdersForOwner(statusFilter?: string, query?: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const scope = await ownerReadTenant();
+  if (!scope.ok) return { success: false, error: scope.error };
+
   let queryBuilder = supabaseAdmin
     .from('orders')
     .select('*')
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .limit(50);
+
+  // Owner lists are per tenant: B's orders never appear in A's dashboard.
+  if (scope.tenantId) {
+    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
+  }
 
   if (statusFilter) {
     queryBuilder = queryBuilder.eq('order_status', statusFilter);
@@ -1587,15 +1622,23 @@ export async function getConfirmedOrders() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const scope = await ownerReadTenant();
+  if (!scope.ok) return { success: false, error: scope.error };
+
   // Demo: 30-second grace period filter for confirmed orders (can be changed to 15s/30s later)
   const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString();
-  const { data } = await supabaseAdmin
+  let queryBuilder = supabaseAdmin
     .from('orders')
     .select('*')
     .is('deleted_at', null)
     .eq('order_status', 'confirmed')
-    .lte('created_at', thirtySecondsAgo)
-    .order('created_at', { ascending: true });
+    .lte('created_at', thirtySecondsAgo);
+
+  if (scope.tenantId) {
+    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
+  }
+
+  const { data } = await queryBuilder.order('created_at', { ascending: true });
 
   return { success: true, data: data || [] };
 }

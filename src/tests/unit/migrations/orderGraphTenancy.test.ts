@@ -19,9 +19,12 @@ const FORBIDDEN_BRAND_LITERALS = [
 ];
 
 describe('S1-01 — tenant-owned order graph migration', () => {
-  it('is the newest migration and restaurant-neutral', () => {
+  it('is applied after the bootstrap migrations, directly before S1-02, and is restaurant-neutral', () => {
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
-    expect(files[files.length - 1]).toBe(FILE);
+    const index = files.indexOf(FILE);
+    expect(index).toBeGreaterThan(0);
+    // S1-02 adds the additive paid_at migration immediately after this one.
+    expect(files.slice(index + 1)).toEqual(['20261210000001_orders_paid_at.sql']);
     expect(executableSql).not.toMatch(
       /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
     );
