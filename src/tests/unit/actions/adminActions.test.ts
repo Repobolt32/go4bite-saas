@@ -429,25 +429,29 @@ describe('adminActions', () => {
       expect(mocks.mockUpdate).not.toHaveBeenCalledWith({ payment_status: 'paid' });
     });
 
-    it('allows out_for_delivery -> cancelled (stage-3 return flow)', async () => {
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'out_for_delivery', payment_status: 'paid', payment_method: 'online', total_amount: 240, items: [{ price: 200, quantity: 1 }], delivery_fee: 40, discount_amount: 0, rider_id: null, restaurant_id: 'tenant-1' }, error: null }) }) }) })
-        .mockReturnValueOnce(profileStub())
-        .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'paid' }, error: null }) }) }) }) }) });
-      const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
-      expect(result.success).toBe(true);
-      expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, expect.any(Number));
-    });
+    it.each(['preparing', 'ready', 'out_for_delivery'])(
+      'S1-06 regression guard: refuses a raw post-accept cancel from %s',
+      async (status) => {
+        mocks.mockFrom.mockReturnValueOnce({
+          select: () => ({
+            eq: () => ({
+              single: () =>
+                Promise.resolve({
+                  data: { order_status: status, payment_status: 'paid', payment_method: 'online', rider_id: 'r1' },
+                  error: null,
+                }),
+            }),
+          }),
+        });
 
-    it('never refunds a COD out_for_delivery cancel (no money was collected)', async () => {
-      mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'out_for_delivery', payment_status: 'pending', payment_method: 'cod', total_amount: 240, rider_id: null, restaurant_id: 'tenant-1' }, error: null }) }) }) })
-        .mockReturnValueOnce(profileStub())
-        .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }) }) }) }) }) });
-      const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
-      expect(result.success).toBe(true);
-      expect(ownerMocks.mockInitiateRefund).not.toHaveBeenCalled();
-    });
+        const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('Cannot transition');
+        expect(mocks.mockFrom).toHaveBeenCalledTimes(1);
+        expect(ownerMocks.mockInitiateRefund).not.toHaveBeenCalled();
+      }
+    );
 
     it('should reject delivered -> preparing (backwards from terminal)', async () => {
       mocks.mockFrom.mockReturnValueOnce({
@@ -470,7 +474,7 @@ describe('adminActions', () => {
     it('should restore batch survivor to solo earning when admin cancels a batched order', async () => {
       let capturedSurvivorUpdate: Record<string, unknown> | null = null;
       mocks.mockFrom
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'ready', payment_status: 'pending', batch_id: 'batch-1', restaurant_id: 'tenant-1' }, error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'pending', batch_id: 'batch-1', restaurant_id: 'tenant-1' }, error: null }) }) }) })
         .mockReturnValueOnce(profileStub())
         .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }) }) }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', distance_km: 2.5, order_status: 'ready' }], error: null }) }) }) })

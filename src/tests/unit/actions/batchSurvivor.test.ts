@@ -72,7 +72,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             single: () =>
               Promise.resolve({
-                data: { order_status: 'ready', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
+                data: { order_status: 'confirmed', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
                 error: null,
               }),
           }),
@@ -174,7 +174,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             single: () =>
               Promise.resolve({
-                data: { order_status: 'ready', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
+                data: { order_status: 'confirmed', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
                 error: null,
               }),
           }),
@@ -227,7 +227,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             single: () =>
               Promise.resolve({
-                data: { order_status: 'ready', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
+                data: { order_status: 'confirmed', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
                 error: null,
               }),
           }),
@@ -276,7 +276,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             single: () =>
               Promise.resolve({
-                data: { order_status: 'ready', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
+                data: { order_status: 'confirmed', payment_status: 'pending', batch_id: BATCH_ID, restaurant_id: 'tenant-1' },
                 error: null,
               }),
           }),

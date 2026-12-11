@@ -11,6 +11,7 @@ import PickupCodePanel from './PickupCodePanel';
 import ReturnControl from './ReturnControl';
 import ReturnOtpPanel from './ReturnOtpPanel';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { UNABLE_TO_FULFIL_REASONS } from '@/lib/orderBell';
 import RapidoDispatch from './RapidoDispatch';
 
 
@@ -27,6 +28,9 @@ interface OrderCardProps {
   onConfirmDeliveryOverride?: (orderId: string) => void;
   onBookRapido?: (orderId: string) => void;
   onUnbookRapido?: (orderId: string) => void;
+  // S1-06: audited post-accept exit. Secondary and confirm-twice; only offered
+  // on preparing/ready orders with no rider.
+  onUnableToFulfil?: (orderId: string, reason: string) => void | Promise<void>;
   recommendation?: BatchRecommendationResult | null;
   anchorFriendlyId?: string;
   onCombine?: (orderAId: string, orderBId: string) => void;
@@ -105,6 +109,7 @@ function OrderCardInner({
   onConfirmDeliveryOverride,
   onBookRapido,
   onUnbookRapido,
+  onUnableToFulfil,
   recommendation,
   anchorFriendlyId,
   onCombine,
@@ -120,6 +125,11 @@ function OrderCardInner({
 }: OrderCardProps) {
   const [recDismissed, setRecDismissed] = useState(false);
   const [mergeDismissed, setMergeDismissed] = useState(false);
+  // S1-06: Unable to Fulfil is never one tap — opening it and confirming are
+  // two deliberate actions, with a reason required in between.
+  const [utfOpen, setUtfOpen] = useState(false);
+  const [utfReason, setUtfReason] = useState('');
+  const [utfSubmitting, setUtfSubmitting] = useState(false);
   // Rider presence, reported up by RiderPanel (null = unknown → fail open).
   const [riderOnline, setRiderOnline] = useState<boolean | null>(null);
   const riderOffline = riderOnline === false;
@@ -144,6 +154,18 @@ function OrderCardInner({
     onMerge &&
     !mergeDismissed &&
     !order.batch_id;
+
+  const handleConfirmUnableToFulfil = async () => {
+    if (!onUnableToFulfil || !utfReason || utfSubmitting) return;
+    setUtfSubmitting(true);
+    try {
+      await onUnableToFulfil(order.id, utfReason);
+      setUtfOpen(false);
+      setUtfReason('');
+    } finally {
+      setUtfSubmitting(false);
+    }
+  };
   return (
     <motion.div
       layout="position"
@@ -473,6 +495,65 @@ function OrderCardInner({
             </>
           )}
         </div>
+
+        {/* S1-06: secondary, confirm-twice post-accept exit */}
+        {(order.order_status === 'preparing' || order.order_status === 'ready') &&
+          !order.rider_id &&
+          onUnableToFulfil && (
+            <div className="rounded-2xl border border-red-100 bg-red-50/50 p-3">
+              {!utfOpen ? (
+                <button
+                  type="button"
+                  onClick={() => setUtfOpen(true)}
+                  disabled={updating}
+                  className="w-full py-2 text-[10px] font-semibold uppercase tracking-wide text-red-600 hover:text-red-700 disabled:opacity-50"
+                >
+                  Unable to fulfil&hellip;
+                </button>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <p className="text-[10px] font-semibold text-red-700">
+                    This cancels the order and refunds the customer in full. Declare it only if the order cannot be fulfilled.
+                  </p>
+                  <select
+                    aria-label="Unable to fulfil reason"
+                    value={utfReason}
+                    onChange={(e) => setUtfReason(e.target.value)}
+                    disabled={utfSubmitting}
+                    className="h-10 w-full rounded-xl border border-red-200 bg-white px-2 text-[11px] font-semibold text-slate-700 disabled:opacity-60"
+                  >
+                    <option value="">Choose a reason&hellip;</option>
+                    {UNABLE_TO_FULFIL_REASONS.map((reason) => (
+                      <option key={reason} value={reason}>
+                        {reason}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUtfOpen(false);
+                        setUtfReason('');
+                      }}
+                      disabled={utfSubmitting}
+                      className="flex-1 rounded-xl border border-slate-200 bg-white py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-600 disabled:opacity-50"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmUnableToFulfil}
+                      disabled={!utfReason || utfSubmitting || updating}
+                      className="flex-1 rounded-xl bg-red-600 py-2 text-[10px] font-semibold uppercase tracking-wide text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {utfSubmitting ? 'Cancelling…' : 'Confirm unable to fulfil'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
         {(order.order_status === 'preparing' || order.order_status === 'ready') && (
           <PickupCodePanel orderId={order.id} />

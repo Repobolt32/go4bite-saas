@@ -54,6 +54,36 @@ export function isRejectionReason(value: string): value is RejectionReason {
   return (REJECTION_REASONS as readonly string[]).includes(value);
 }
 
+/**
+ * Reasons for the audited post-accept Unable-to-Fulfil exit (S1-06). This is a
+ * deliberate owner-caused cancellation, never a one-tap action, so the reason
+ * is structured the same way as a bell Reject.
+ */
+export const UNABLE_TO_FULFIL_REASONS = [
+  'Out of stock',
+  'Kitchen equipment failure',
+  'Too busy to fulfil',
+  'Ingredient unavailable',
+  'Other',
+] as const;
+
+export type UnableToFulfilReason = (typeof UNABLE_TO_FULFIL_REASONS)[number];
+
+export function isUnableToFulfilReason(value: string): value is UnableToFulfilReason {
+  return (UNABLE_TO_FULFIL_REASONS as readonly string[]).includes(value);
+}
+
+export const UTF_MESSAGES = {
+  beforeAccept:
+    'Unable to Fulfil is only available after Accept. Use Reject at the bell for an unaccepted order.',
+  withRider:
+    'Unable to Fulfil is not available once a rider is assigned or the order has been dispatched.',
+  notAvailable: 'Unable to Fulfil is only available on an accepted preparing or ready order with no rider.',
+  reasonRequired: 'Choose a reason before declaring this order unable to fulfil.',
+  notFound: 'Order not found',
+  stateChanged: 'Order state changed — refresh and try again',
+} as const;
+
 function emptyBell(phase: BellPhase): BellState {
   return { phase, anchorIso: null, releaseAtIso: null, bellEndsAtIso: null };
 }

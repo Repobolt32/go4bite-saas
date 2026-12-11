@@ -4,7 +4,7 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, toggleOnlineStatus, getOrdersForOwner, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, ownerUnableToFulfil, toggleOnlineStatus, getOrdersForOwner, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds } from '@/app/actions/ownerActions';
 import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
@@ -203,6 +203,25 @@ export default function OwnerDashboardClient({
     try {
       const result = await markFoodReady(orderId);
       if (!result.success) push('Failed: ' + result.error, 'error');
+    } finally {
+      pendingOrderIdsRef.current.delete(orderId);
+      setUpdating(null);
+    }
+  }, [push]);
+
+  // S1-06: audited post-accept exit. The order card enforces the confirm-twice
+  // step; this handler runs the server action and removes the order on success.
+  const handleUnableToFulfil = useCallback(async (orderId: string, reason: string) => {
+    pendingOrderIdsRef.current.add(orderId);
+    setUpdating(orderId);
+    try {
+      const result = await ownerUnableToFulfil(orderId, reason);
+      if (!result.success) {
+        push('Failed to declare unable to fulfil: ' + result.error, 'error');
+      } else {
+        setOrders((prev) => prev.filter((o) => o.id !== orderId));
+        push('Order cancelled — customer refunded in full', 'success');
+      }
     } finally {
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
@@ -550,6 +569,7 @@ export default function OwnerDashboardClient({
                 onMerge={handleMerge}
                 onBookRapido={handleBookRapido}
                 onUnbookRapido={handleUnbookRapido}
+                onUnableToFulfil={handleUnableToFulfil}
                 dispatchError={dispatchErrors.get(order.id) ?? null}
                 onPrintBill={printReady ? handlePrintBill : undefined}
                 onPrintKot={printReady ? handlePrintKot : undefined}
