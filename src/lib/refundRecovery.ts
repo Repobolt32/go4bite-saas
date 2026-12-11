@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
 import { loadRazorpayClient } from '@/lib/refundExecution';
-import { resolveStageRefundAmountPaise } from '@/lib/refundAmount';
+import { resolveRefundAmountPaise } from '@/lib/refundAmount';
 
 /** Orders flagged requires_refund younger than this are left for the owner UI to act on. */
 const REQUIRES_REFUND_GRACE_MINUTES = 30;
@@ -80,14 +80,10 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
       // `resolveRefundAmountPaise` subtraction.
       const amountRefundedPaise = Number(payment.amount_refunded ?? 0);
       const paymentAmountPaise = Number(payment.amount);
-      const rawFee = Number((payment as { fee?: number | null }).fee ?? 0);
-      const providerFeePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
-      const entitlementPaise = resolveStageRefundAmountPaise({
+      const entitlementPaise = resolveRefundAmountPaise({
         storedRefundRupees: order.cancellation_refund_amount,
         paymentAmountPaise: Number.isFinite(paymentAmountPaise) ? paymentAmountPaise : 0,
         alreadyRefundedPaise: 0,
-        cancellationStage: (order as { cancellation_stage?: number | null }).cancellation_stage ?? null,
-        providerFeePaise,
       });
       if (amountRefundedPaise > 0 && amountRefundedPaise >= entitlementPaise) {
         const recoveredRes = await supabaseAdmin
@@ -205,15 +201,10 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           throw new Error('Invalid captured amount from Razorpay');
         }
 
-        const rawFee = Number((payment as { fee?: number | null }).fee ?? 0);
-        const providerFeePaise = Number.isFinite(rawFee) && rawFee > 0 ? Math.round(rawFee) : 0;
-
-        refundAmount = resolveStageRefundAmountPaise({
+        refundAmount = resolveRefundAmountPaise({
           storedRefundRupees: order.cancellation_refund_amount,
           paymentAmountPaise,
           alreadyRefundedPaise,
-          cancellationStage: (order as { cancellation_stage?: number | null }).cancellation_stage ?? null,
-          providerFeePaise,
         });
 
         if (refundAmount <= 0) {

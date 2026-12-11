@@ -1405,7 +1405,7 @@ authMocks.verifyCustomerSession.mockReset();
       expect(result.error).toMatch(/contact the restaurant/i);
     });
 
-    it('allows customer self-cancel after the free window with a stage-1 partial refund', async () => {
+    it('allows customer self-cancel after Accept with a stage-1 partial refund', async () => {
       const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
       mocks.mockSingle
         .mockResolvedValueOnce({
@@ -1418,6 +1418,7 @@ authMocks.verifyCustomerSession.mockReset();
             total_amount: 240,
             rider_id: null,
             created_at: tenMinutesAgo,
+            accepted_at: tenMinutesAgo,
           },
           error: null,
         })

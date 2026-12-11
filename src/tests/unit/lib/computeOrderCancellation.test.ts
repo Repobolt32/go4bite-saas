@@ -14,7 +14,7 @@ describe('computeOrderCancellation', () => {
       ...base,
       orderStatus: 'confirmed',
       riderId: null,
-      createdAt: new Date().toISOString(),
+      acceptedAt: null,
       taxEnabled: true,
       gstRate: 5,
     });
@@ -28,7 +28,7 @@ describe('computeOrderCancellation', () => {
       ...base,
       orderStatus: 'ready',
       riderId: 'rider-1',
-      createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      acceptedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
       taxEnabled: true,
       gstRate: 5,
     });
@@ -42,7 +42,7 @@ describe('computeOrderCancellation', () => {
       ...base,
       orderStatus: 'out_for_delivery',
       riderId: 'rider-1',
-      createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      acceptedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
       taxEnabled: true,
       gstRate: 5,
     });
@@ -56,7 +56,7 @@ describe('computeOrderCancellation', () => {
       ...base,
       orderStatus: 'preparing',
       riderId: 'rider-1',
-      createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      acceptedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
       taxEnabled: true,
       gstRate: 5,
       fee: 30,

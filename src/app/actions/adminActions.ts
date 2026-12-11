@@ -118,7 +118,7 @@ export async function updateOrderStatus(
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate')
+    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, accepted_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate')
     .eq('id', orderId)
     .single();
 
@@ -220,7 +220,7 @@ export async function updateOrderStatus(
     const cancellation = computeOrderCancellation({
       orderStatus: currentStatus,
       riderId: (order as { rider_id?: string | null }).rider_id ?? null,
-      createdAt: (order as { created_at?: string | null }).created_at ?? null,
+      acceptedAt: (order as { accepted_at?: string | null }).accepted_at ?? null,
       items: ((order as { items?: Array<{ price?: number; quantity?: number }> }).items) ?? [],
       discountAmount: Number((order as { discount_amount?: number | null }).discount_amount ?? 0),
       deliveryFee: Number((order as { delivery_fee?: number | null }).delivery_fee ?? 0),
