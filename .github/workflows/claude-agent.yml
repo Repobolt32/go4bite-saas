@@ -108,6 +108,9 @@ jobs:
           trigger_phrase: "@claude"
           # The action checks this label internally; it must match the job gate.
           label_trigger: ready-for-agent
+          # Self-chaining re-labels the next ticket as the `claude` App bot.
+          # Without this, the action rejects the run as a non-human actor.
+          allowed_bots: "claude"
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash
             --effort xhigh
