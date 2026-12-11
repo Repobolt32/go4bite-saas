@@ -47,6 +47,11 @@ import { dispatchOrder } from '@/app/actions/ownerActions';
 const ORDER_ID = '11111111-2222-3333-4444-555555555555';
 const SIBLING_ID = '22222222-3333-4444-5555-666666666666';
 const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const TENANT_ID = 'tenant-1';
+
+vi.mock('@/lib/requestTenant', () => ({
+  resolveOrderTenant: vi.fn(async () => ({ tenantId: TENANT_ID, source: 'path' })),
+}));
 
 describe('BUG-046 atomic dispatch', () => {
   beforeEach(() => {
@@ -81,7 +86,7 @@ describe('BUG-046 atomic dispatch', () => {
                     order_status: 'ready',
                     rider_id: RIDER_ID,
                     batch_id: opts.batched ? 'batch-1' : null,
-                    restaurant_id: 'rest-1',
+                    restaurant_id: TENANT_ID,
                   },
                   error: null,
                 }),
@@ -95,7 +100,7 @@ describe('BUG-046 atomic dispatch', () => {
               eq: () => ({
                 neq: () => ({
                   single: () => Promise.resolve({
-                    data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'rest-1' },
+                    data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: TENANT_ID },
                     error: null,
                   }),
                 }),
@@ -133,6 +138,7 @@ describe('BUG-046 atomic dispatch', () => {
     expect(result.dispatchedVia).toBe('rider');
     expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
     expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_ids: [ORDER_ID, SIBLING_ID],
       p_dispatched_by: 'owner',
     });
@@ -167,6 +173,7 @@ describe('BUG-046 atomic dispatch', () => {
     expect(result.dispatchedVia).toBe('rider');
     expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
     expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_ids: [ORDER_ID],
       p_dispatched_by: 'owner',
     });

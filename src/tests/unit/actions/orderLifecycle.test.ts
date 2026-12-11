@@ -72,6 +72,14 @@ vi.mock('@/lib/tenant', () => ({
   })),
 }));
 
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => ({ kind: 'apex' })),
+  resolveOrderTenant: vi.fn(async () => ({
+    tenantId: '11111111-1111-4111-8111-111111111111',
+    source: 'path',
+  })),
+}));
+
 vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
 }));
@@ -1053,7 +1061,7 @@ describe('Order Lifecycle State Machine Tests', () => {
             select: () => ({
               eq: () => ({
                 single: () => Promise.resolve({
-                  data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: null, restaurant_id: 'rest-1' },
+                  data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: null, restaurant_id: '11111111-1111-4111-8111-111111111111' },
                   error: null,
                 }),
               }),
@@ -1081,6 +1089,7 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('rider');
       expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+        p_restaurant_id: '11111111-1111-4111-8111-111111111111',
         p_order_ids: [VALID_ORDER_ID],
         p_dispatched_by: 'owner',
       });
@@ -1088,7 +1097,7 @@ describe('Order Lifecycle State Machine Tests', () => {
 
     it('should reject if not ready', async () => {
       mocks.mockSingle.mockResolvedValueOnce({
-        data: { id: VALID_ORDER_ID, order_status: 'preparing', rider_id: VALID_RIDER_ID },
+        data: { id: VALID_ORDER_ID, order_status: 'preparing', rider_id: VALID_RIDER_ID, restaurant_id: '11111111-1111-4111-8111-111111111111' },
         error: null,
       });
 
@@ -1104,7 +1113,7 @@ describe('Order Lifecycle State Machine Tests', () => {
             select: () => ({
               eq: () => ({
                 single: () => Promise.resolve({
-                  data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'rest-1' },
+                  data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: '11111111-1111-4111-8111-111111111111' },
                   error: null,
                 }),
               }),
@@ -1159,10 +1168,10 @@ describe('Order Lifecycle State Machine Tests', () => {
         if (table === 'orders') {
           ordersCall++;
           if (ordersCall === 1) {
-            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: 'rest-1' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
           }
           if (ordersCall === 2) {
-            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: 'rest-1' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
           }
         }
         if (table === 'order_pickup_codes') {
@@ -1189,6 +1198,7 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('rider');
       expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+        p_restaurant_id: '11111111-1111-4111-8111-111111111111',
         p_order_ids: [VALID_ORDER_ID, SIBLING_ID],
         p_dispatched_by: 'owner',
       });
@@ -1204,10 +1214,10 @@ describe('Order Lifecycle State Machine Tests', () => {
         if (table === 'orders') {
           ordersCall++;
           if (ordersCall === 1) {
-            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: 'rest-1' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
           }
           if (ordersCall === 2) {
-            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIB_ID, order_status: 'ready', restaurant_id: 'rest-1' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIB_ID, order_status: 'ready', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
           }
         }
         if (table === 'order_pickup_codes') {
@@ -1242,10 +1252,10 @@ describe('Order Lifecycle State Machine Tests', () => {
         if (table === 'orders') {
           ordersCall++;
           if (ordersCall === 1) {
-            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: 'rest-1' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
           }
           if (ordersCall === 2) {
-            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIB_ID, order_status: 'ready', restaurant_id: 'rest-1' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIB_ID, order_status: 'ready', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
           }
         }
         if (table === 'order_pickup_codes') {
@@ -1275,9 +1285,9 @@ describe('Order Lifecycle State Machine Tests', () => {
 
     it('should block batch dispatch when the sibling stop is not ready', async () => {
       mocks.mockSingle
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1' }, error: null })
+        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null })
         .mockResolvedValueOnce({ data: { is_online: true, is_active: true }, error: null })
-        .mockResolvedValueOnce({ data: { id: 'sibling', order_status: 'preparing' }, error: null });
+        .mockResolvedValueOnce({ data: { id: 'sibling', order_status: 'preparing', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(false);
@@ -1287,7 +1297,7 @@ describe('Order Lifecycle State Machine Tests', () => {
 
     it('should block batch dispatch when the rider is offline', async () => {
       mocks.mockSingle
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1' }, error: null })
+        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null })
         .mockResolvedValueOnce({ data: { is_online: false, is_active: true }, error: null });
 
       const result = await dispatchOrder(VALID_ORDER_ID);

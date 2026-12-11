@@ -4,6 +4,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const ORDER_A = '11111111-2222-3333-4444-555555555555';
 const ORDER_B = '22222222-3333-4444-5555-666666666666';
 const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const TENANT_ID = 'tenant-1';
+
+vi.mock('@/lib/requestTenant', () => ({
+  resolveOrderTenant: vi.fn(async () => ({ tenantId: TENANT_ID, source: 'path' })),
+}));
 
 const mocks = vi.hoisted(() => ({
   mockVerifyAdminSession: vi.fn(),
@@ -85,7 +90,7 @@ function buildFromMock(opts: {
             eq: () => ({
               single: () =>
                 Promise.resolve({
-                  data: { id: ORDER_A, order_status: 'ready', rider_id: opts.riderId, batch_id: opts.batchId, restaurant_id: 'rest-1' },
+                  data: { id: ORDER_A, order_status: 'ready', rider_id: opts.riderId, batch_id: opts.batchId, restaurant_id: TENANT_ID },
                   error: null,
                 }),
             }),
@@ -99,7 +104,7 @@ function buildFromMock(opts: {
             eq: () => ({
               neq: () => ({
                 single: () =>
-                  Promise.resolve({ data: { id: opts.siblingId ?? ORDER_B, order_status: 'ready', restaurant_id: 'rest-1' }, error: null }),
+                  Promise.resolve({ data: { id: opts.siblingId ?? ORDER_B, order_status: 'ready', restaurant_id: TENANT_ID }, error: null }),
               }),
             }),
           }),
@@ -156,6 +161,7 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
     expect(res.success).toBe(true);
 
     expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_ids: [ORDER_A],
       p_dispatched_by: 'owner',
     });
@@ -170,6 +176,7 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
     expect((res as { dispatchedVia?: string }).dispatchedVia).toBe('owner');
 
     expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_ids: [ORDER_A],
       p_dispatched_by: 'owner',
     });
@@ -221,5 +228,61 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
     const rpcCall = mocks.mockRpc.mock.calls[0];
     expect(rpcCall[0]).toBe('dispatch_pickup_order');
     expect(rpcCall[1].p_order_ids).toEqual(expect.arrayContaining([ORDER_A, ORDER_B]));
+  });
+
+  it('is idempotent on retry once the order is already out for delivery', async () => {
+    mocks.mockFrom.mockImplementation((table: string) => {
+      if (table !== 'orders') throw new Error(`unexpected table: ${table}`);
+      return {
+        select: () => ({
+          eq: () => ({
+            single: () =>
+              Promise.resolve({
+                data: {
+                  id: ORDER_A,
+                  order_status: 'out_for_delivery',
+                  rider_id: RIDER_ID,
+                  batch_id: null,
+                  restaurant_id: TENANT_ID,
+                },
+                error: null,
+              }),
+          }),
+        }),
+      } as never;
+    });
+
+    const res = await dispatchOrder(ORDER_A);
+    expect(res.success).toBe(true);
+    expect((res as { alreadyDispatched?: boolean }).alreadyDispatched).toBe(true);
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('refuses an order that belongs to another tenant', async () => {
+    mocks.mockFrom.mockImplementation((table: string) => {
+      if (table !== 'orders') throw new Error(`unexpected table: ${table}`);
+      return {
+        select: () => ({
+          eq: () => ({
+            single: () =>
+              Promise.resolve({
+                data: {
+                  id: ORDER_A,
+                  order_status: 'ready',
+                  rider_id: RIDER_ID,
+                  batch_id: null,
+                  restaurant_id: 'other-tenant',
+                },
+                error: null,
+              }),
+          }),
+        }),
+      } as never;
+    });
+
+    const res = await dispatchOrder(ORDER_A);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/not found/i);
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
   });
 });

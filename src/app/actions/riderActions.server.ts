@@ -31,7 +31,7 @@ import {
 } from '@/lib/riderMembership';
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
-import { pickupOtpMatches } from '@/lib/pickupOtp';
+import { pickupOtpMatches, hashPickupOtp } from '@/lib/pickupOtp';
 import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
@@ -554,6 +554,18 @@ export async function verifyRiderPickupCode(
     return { success: false, error: 'Unauthorized: rider session does not match' };
   }
 
+  // S2-04: the tenant comes from the rider's active membership, never from the
+  // request. A rider without an active restaurant cannot dispatch any order.
+  const riderCheck = await verifyRiderExists(riderId, sessionToken);
+  if (!riderCheck.success) {
+    return { success: false, error: riderCheck.error ?? 'Unauthorized' };
+  }
+  const membership = riderCheck.membership;
+  if (!membership) {
+    return { success: false, error: RIDER_NOT_MEMBER_ERROR };
+  }
+  const tenantId = membership.restaurantId;
+
   const orderLimit = rateLimit(`pickup_code_order_${orderId}`, 10);
   const riderLimit = rateLimit(`pickup_code_rider_${riderId}`, 10);
   if (!orderLimit.allowed || !riderLimit.allowed) {
@@ -563,11 +575,18 @@ export async function verifyRiderPickupCode(
   try {
     const { data: order, error: orderErr } = await supabaseAdmin
       .from('orders')
-      .select('id, rider_id, order_status, pickup_otp_verified_at')
+      .select('id, rider_id, order_status, pickup_otp_verified_at, restaurant_id')
       .eq('id', orderId)
       .single();
 
-    if (orderErr || !order) return { success: false, error: 'Order not found' };
+    // A cross-tenant id is indistinguishable from a missing one.
+    if (
+      orderErr ||
+      !order ||
+      (order as { restaurant_id?: string | null }).restaurant_id !== tenantId
+    ) {
+      return { success: false, error: 'Order not found' };
+    }
     if (order.rider_id !== riderId) return { success: false, error: 'Not your order' };
 
     if (order.order_status === 'out_for_delivery' && order.pickup_otp_verified_at) {
@@ -603,6 +622,7 @@ export async function verifyRiderPickupCode(
       const { data: failure, error: failErr } = await supabaseAdmin.rpc(
         'record_pickup_code_failure',
         {
+          p_restaurant_id: tenantId,
           p_order_id: orderId,
           p_max_attempts: PICKUP_CODE_MAX_ATTEMPTS,
           p_lockout_seconds: PICKUP_CODE_LOCKOUT_SECONDS,
@@ -627,9 +647,17 @@ export async function verifyRiderPickupCode(
       };
     }
 
+    // The hash is verified again inside the RPC, in the same transaction that
+    // moves the order and closes the code. Never send the plaintext code.
+    const submittedHash = hashPickupOtp(normalized, orderId);
     const { data: dispatched, error: verifyErr } = await supabaseAdmin.rpc(
       'verify_pickup_code',
-      { p_order_id: orderId, p_rider_id: riderId },
+      {
+        p_restaurant_id: tenantId,
+        p_order_id: orderId,
+        p_rider_id: riderId,
+        p_code_hash: submittedHash,
+      },
     );
 
     if (verifyErr) {

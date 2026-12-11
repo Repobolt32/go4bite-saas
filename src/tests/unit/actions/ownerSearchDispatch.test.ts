@@ -6,6 +6,13 @@ const mocks = vi.hoisted(() => ({
   mockVerifyAdminSession: vi.fn(),
 }));
 
+const TENANT_ID = 'tenant-1';
+
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => ({ kind: 'apex' })),
+  resolveOrderTenant: vi.fn(async () => ({ tenantId: TENANT_ID, source: 'path' })),
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.mockVerifyAdminSession,
 }));
@@ -135,7 +142,7 @@ describe('dispatchOrder offline refusal', () => {
 
   it('should refuse a batched trip for an offline rider with code RIDER_OFFLINE', async () => {
     mockOrderAndRider(
-      { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: BATCH_ID },
+      { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: BATCH_ID, restaurant_id: TENANT_ID },
       { name: 'Rider X', is_online: false, is_active: true },
     );
 
@@ -149,7 +156,7 @@ describe('dispatchOrder offline refusal', () => {
 
   it('should refuse a batched trip for an inactive rider with code RIDER_OFFLINE', async () => {
     mockOrderAndRider(
-      { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: BATCH_ID },
+      { id: ORDER_ID, order_status: 'ready', rider_id: RIDER_ID, batch_id: BATCH_ID, restaurant_id: TENANT_ID },
       { name: 'Rider Y', is_online: true, is_active: false },
     );
 
@@ -172,7 +179,7 @@ describe('dispatchOrder offline refusal', () => {
                     order_status: 'ready',
                     rider_id: RIDER_ID,
                     batch_id: null,
-                    restaurant_id: 'rest-1',
+                    restaurant_id: TENANT_ID,
                   },
                   error: null,
                 }),
@@ -207,6 +214,7 @@ describe('dispatchOrder offline refusal', () => {
     expect(result.dispatchedVia).toBe('rider');
     expect((result as { code?: string }).code).toBeUndefined();
     expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_ids: [ORDER_ID],
       p_dispatched_by: 'owner',
     });
