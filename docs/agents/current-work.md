@@ -20,7 +20,8 @@ Read this before exploring or continuing implementation. It is the cached answer
   `ready-for-agent` tickets (or trusted `@claude` follow-ups) in CI. It only fires from `master`;
   the guard skips parent/spec issues and tickets with open native blockers. It needs the Claude
   GitHub App plus the existing `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the gateway
-  header is hardcoded. The workflow is not yet committed.
+  header is hardcoded. Live on `master`; connectivity verified 2026-12-11 via issue #57 on both
+  the comment and `ready-for-agent` label paths (no PR or branch created).
 
 ## Landed on master
 
