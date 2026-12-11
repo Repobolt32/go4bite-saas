@@ -15,8 +15,6 @@ import { RazorpayPaymentCallback, VerifyPaymentResult } from '@/types/payment';
 import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from '@/lib/distanceRoutes';
 import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
-import { calculateRiderPayout } from '@/lib/riderPayout';
-import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
 import { closePickupCode } from '@/lib/pickupCode';
 import { customerSessionAllowsOrder } from '@/lib/customerSession';
@@ -1368,6 +1366,15 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
     };
+    // S2-06 (ADR-0003/0005): a dispatched cancel pays the rider the order's
+    // delivery fee once. `rider_earning` is the settlement line the weekly
+    // payout reads, so persist the same stored fee checkout charged. Only
+    // overwrite it when a real delivery fee exists, so a legacy row keeps its
+    // known earning. Stage 2 pays the rider nothing.
+    const deliveryFeeRupees = Number(order.delivery_fee);
+    if (stage === 3 && order.rider_id && Number.isFinite(deliveryFeeRupees)) {
+      updatePayload.rider_earning = deliveryFeeRupees;
+    }
     // BUG-4/BUG-5: one atomic decision for the money state, folded into the
     // primary write. `requires_refund` only when a refund is actually owed
     // (refundAmount > 0) — a ₹0-entitlement order stays in its current
@@ -1436,20 +1443,14 @@ export async function cancelOrder(orderId: string, reason?: string) {
     let returnLegFailed = false;
     let returnFailureMessage = '';
     if (deferRefund && order.rider_id) {
-      const distanceKm = Number(order.distance_km ?? 0);
-      const payoutConfig = await getRiderPayoutConfig();
-      let returnLegEarning = 0;
-      try {
-        returnLegEarning = calculateRiderPayout(distanceKm, payoutConfig);
-      } catch {
-        returnLegEarning = 0;
-      }
       const { error: returnError } = await supabaseAdmin.from('order_returns').insert({
         order_id: orderId,
         rider_id: order.rider_id,
         batch_id: order.batch_id ?? null,
         status: 'pending',
-        return_leg_earning: returnLegEarning,
+        // ADR-0003/0005: the delivery fee is paid once; a return leg is never
+        // paid, so the return carries no extra earning.
+        return_leg_earning: 0,
         restaurant_id: order.restaurant_id ?? null,
       });
       if (returnError && returnError.code !== '23505') {

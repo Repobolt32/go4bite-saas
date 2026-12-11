@@ -220,9 +220,12 @@ export function computeCancellationRefund(input: CancellationRefundInput): Cance
   if (input.stage === 1 || input.stage === 2) {
     return { refundAmount: afterFee, keptDeliveryFee: 0, foodGst, cancellationFee: appliedFee };
   }
+  // ADR-0012: at stage 3 the only deductions are the cancellation fee and the
+  // delivery fee (paid once to the rider). Food GST is never subtracted, in
+  // either tax mode — `foodGst` is reported for display only.
   const keptDeliveryFee = round2(Math.min(delivery, afterFee));
   return {
-    refundAmount: Math.max(0, round2(afterFee - keptDeliveryFee - foodGst)),
+    refundAmount: Math.max(0, round2(afterFee - keptDeliveryFee)),
     keptDeliveryFee,
     foodGst,
     cancellationFee: appliedFee,

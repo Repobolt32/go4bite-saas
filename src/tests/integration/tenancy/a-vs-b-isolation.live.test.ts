@@ -15,6 +15,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { createHmac, randomUUID } from 'node:crypto';
+import bcrypt from 'bcryptjs';
 import pg from 'pg';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { NextRequest } from 'next/server';
@@ -27,6 +28,7 @@ import {
   ownerUnableToFulfil,
   initiateRefund,
   recoverStuckRefunds,
+  confirmFoodReturn,
   updateOperatingHours,
   updatePrepTime,
 } from '@/app/actions/ownerActions';
@@ -46,6 +48,7 @@ const provider = vi.hoisted(() => {
     orderIds: [] as string[],
     paymentAmounts: new Map<string, number>(),
     refunded: new Map<string, number>(),
+    refundEntries: new Map<string, Array<{ status: string; amount: number }>>(),
     secrets: new Map<string, string>(),
     refundCalls: [] as Array<{ tenantId: string; paymentId: string; amount: number }>,
   };
@@ -65,9 +68,17 @@ const provider = vi.hoisted(() => {
             amount_refunded: state.refunded.get(paymentId) ?? 0,
           };
         },
+        // Issue #41: executeRefund reads the provider's refund list before
+        // retrying, so the fake must expose a reconcilable list.
+        fetchMultipleRefund: async (paymentId: string) => ({
+          items: state.refundEntries.get(paymentId) ?? [],
+        }),
         refund: async (paymentId: string, opts: { amount: number; speed?: string }) => {
           state.refundCalls.push({ tenantId, paymentId, amount: opts.amount });
           state.refunded.set(paymentId, (state.refunded.get(paymentId) ?? 0) + opts.amount);
+          const entries = state.refundEntries.get(paymentId) ?? [];
+          entries.push({ status: 'processed', amount: opts.amount });
+          state.refundEntries.set(paymentId, entries);
           return { id: `rfnd_${paymentId}`, status: 'processed', amount: opts.amount };
         },
       },
@@ -159,6 +170,43 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
   let tenantB: string;
   let sqlClient: pg.Client;
   const seededOrderIds: string[] = [];
+  const seededRiderIds: string[] = [];
+
+  /** A real rider row: orders.rider_id is a RESTRICT FK, so the id must exist. */
+  async function seedRider(suffix: string): Promise<string> {
+    const unique = `${tag}-${suffix}`;
+    const riderPhone = `RIDER-${unique}`;
+    const { data, error } = await admin
+      .from('riders')
+      .insert({
+        name: riderPhone,
+        phone: riderPhone,
+        username: unique.toLowerCase(),
+        password_hash: await bcrypt.hash('avb-rider-pass', 10),
+        is_active: true,
+        is_online: true,
+        total_deliveries: 0,
+        total_earnings: 0,
+      })
+      .select('id')
+      .single();
+    if (error || !data) throw new Error(`seedRider failed: ${error?.message}`);
+    seededRiderIds.push(data.id as string);
+    return data.id as string;
+  }
+
+  async function riderTotals(riderId: string) {
+    const { data, error } = await admin
+      .from('riders')
+      .select('total_deliveries, total_earnings')
+      .eq('id', riderId)
+      .single();
+    if (error || !data) throw new Error(`riderTotals failed: ${error?.message}`);
+    return {
+      deliveries: Number(data.total_deliveries),
+      earnings: Number(data.total_earnings),
+    };
+  }
 
   function orderPatch(tenantId: string, patch: Record<string, unknown> = {}) {
     return {
@@ -259,11 +307,16 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       await admin.from('order_returns').delete().in('order_id', seededOrderIds);
       await admin.from('orders').delete().in('id', seededOrderIds);
     }
+    // orders.rider_id is ON DELETE RESTRICT: riders go after their orders.
+    if (seededRiderIds.length > 0) {
+      await admin.from('riders').delete().in('id', seededRiderIds);
+    }
     await admin.from('restaurant_settings_v2').delete().in('restaurant_id', [tenantA, tenantB]);
     await admin.from('offers').delete().in('restaurant_id', [tenantA, tenantB]);
     await admin.from('restaurants').delete().in('id', [tenantA, tenantB]);
     provider.state.paymentAmounts.clear();
     provider.state.refunded.clear();
+    provider.state.refundEntries.clear();
     provider.state.refundCalls.length = 0;
     delete process.env.NEXT_PUBLIC_ENABLE_COD;
     delete process.env.E2E_MODE;
@@ -548,6 +601,187 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(refund.success).toBe(true);
       expect(lastRefund()).toMatchObject({ tenantId: tenantB, amount: 22000 });
       asTenantPath(slugA);
+    }, 30000);
+  });
+
+  describe('S2-06 stage-2/3 cancellation money and return creation', () => {
+    it('stage 2: fee applies, delivery fee is refunded, rider unpaid, no return record', async () => {
+      asTenantPath(slugA);
+      const paymentId = `pay_a_s2_${tag}`;
+      const riderId = await seedRider('s2');
+      const orderId = await seedOrder(tenantA, {
+        order_status: 'ready',
+        accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+        rider_id: riderId,
+        rider_earning: 40,
+        razorpay_payment_id: paymentId,
+      });
+      asCustomer(phone, orderId);
+      const before = await riderTotals(riderId);
+      const callsBefore = provider.state.refundCalls.length;
+
+      // Tenant A's policy is a flat ₹30; stage 2 refunds the delivery fee too.
+      const preview = await getCancelPreview(orderId);
+      expect(preview.success && preview.data).toMatchObject({
+        stage: 2,
+        cancellationFee: 30,
+        keptDeliveryFee: 0,
+        refundAmount: 310,
+      });
+
+      const cancel = await cancelOrder(orderId, 'Changed my mind');
+      expect(cancel.success).toBe(true);
+
+      const stored = await readOrder(orderId);
+      expect(stored).toMatchObject({
+        order_status: 'cancelled',
+        cancelled_by: 'customer',
+        cancellation_stage: 2,
+      });
+      expect(Number(stored.cancellation_fee_amount)).toBe(30);
+      expect(Number(stored.cancellation_refund_amount)).toBe(310);
+      // refund = paid - fee; the delivery fee is included, not retained.
+      expect(Number(stored.cancellation_refund_amount)).toBe(Number(stored.total_amount) - 30);
+
+      // No return obligation and no return code is created at stage 2.
+      const { data: returns } = await admin
+        .from('order_returns')
+        .select('id')
+        .eq('order_id', orderId);
+      expect(returns ?? []).toHaveLength(0);
+      const { data: otps } = await admin
+        .from('order_return_otps')
+        .select('order_id')
+        .eq('order_id', orderId);
+      expect(otps ?? []).toHaveLength(0);
+
+      // The rider is paid nothing: no aggregate credit.
+      expect(await riderTotals(riderId)).toEqual(before);
+
+      // Preview and provider refund agree with the stored amount.
+      expect(provider.state.refundCalls.length).toBe(callsBefore + 1);
+      expect(lastRefund()).toMatchObject({ tenantId: tenantA, paymentId, amount: 31000 });
+    }, 30000);
+
+    it('stage 3: refund = paid - fee - delivery (no GST), held until the return resolves', async () => {
+      asTenantPath(slugA);
+      const paymentId = `pay_a_s3_${tag}`;
+      const riderId = await seedRider('s3');
+      // Tax-exclusive order: ₹300 food + ₹45 delivery + ₹15 GST = ₹360 paid.
+      // The ₹15 GST must be refunded, never subtracted (ADR-0012).
+      const orderId = await seedOrder(tenantA, {
+        order_status: 'out_for_delivery',
+        accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+        rider_id: riderId,
+        rider_earning: 45,
+        delivery_fee: 45,
+        total_amount: 360,
+        tax_amount: 15,
+        tax_rate: 5,
+        restaurant_id: tenantA,
+        razorpay_payment_id: paymentId,
+      });
+      asCustomer(phone, orderId);
+
+      // Another tenant cannot preview (or cancel) this order.
+      asTenantPath(slugB);
+      const cross = await getCancelPreview(orderId);
+      expect(cross).toEqual({ success: false, error: 'Order not found' });
+      asTenantPath(slugA);
+
+      const preview = await getCancelPreview(orderId);
+      expect(preview.success && preview.data).toMatchObject({
+        stage: 3,
+        cancellationFee: 30,
+        keptDeliveryFee: 45,
+        foodGst: 15,
+        refundAmount: 285,
+      });
+
+      const callsBefore = provider.state.refundCalls.length;
+      const cancel = await cancelOrder(orderId, 'Rider too far');
+      expect(cancel.success).toBe(true);
+
+      const stored = await readOrder(orderId);
+      expect(stored).toMatchObject({
+        order_status: 'cancelled',
+        cancellation_stage: 3,
+        payment_status: 'requires_refund',
+      });
+      expect(Number(stored.cancellation_fee_amount)).toBe(30);
+      expect(Number(stored.cancellation_refund_amount)).toBe(285);
+      // The delivery fee is the rider's settlement line, paid once.
+      expect(Number(stored.rider_earning)).toBe(45);
+
+      // The refund is held: no provider call before the food comes back.
+      expect(provider.state.refundCalls.length).toBe(callsBefore);
+
+      const { data: ret } = await admin
+        .from('order_returns')
+        .select('status, rider_id, return_leg_earning')
+        .eq('order_id', orderId)
+        .single();
+      expect(ret?.status).toBe('pending');
+      expect(ret?.rider_id).toBe(riderId);
+      // No return-leg pay exists.
+      expect(Number(ret?.return_leg_earning)).toBe(0);
+
+      const { data: otp } = await admin
+        .from('order_return_otps')
+        .select('otp_code, otp_code_enc')
+        .eq('order_id', orderId)
+        .single();
+      expect(otp?.otp_code).toMatch(/^[0-9a-f]{64}$/);
+      expect(otp?.otp_code_enc).toMatch(/^v1\./);
+
+      // Resolving the return releases exactly the held amount.
+      const confirmed = await confirmFoodReturn(orderId);
+      expect(confirmed.success).toBe(true);
+
+      const { data: resolved } = await admin
+        .from('order_returns')
+        .select('status')
+        .eq('order_id', orderId)
+        .single();
+      expect(resolved?.status).toBe('returned');
+      expect(lastRefund()).toMatchObject({ tenantId: tenantA, paymentId, amount: 28500 });
+      expect((await readOrder(orderId)).payment_status).toBe('refunded');
+    }, 30000);
+
+    it('COD stage 3: no fee, no refund, but the return obligation is created', async () => {
+      asTenantPath(slugA);
+      const riderId = await seedRider('cod');
+      const orderId = await seedOrder(tenantA, {
+        order_status: 'out_for_delivery',
+        accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+        rider_id: riderId,
+        rider_earning: 45,
+        delivery_fee: 45,
+        payment_method: 'cod',
+        payment_status: 'pending',
+        razorpay_payment_id: null,
+      });
+      asCustomer(phone, orderId);
+
+      const callsBefore = provider.state.refundCalls.length;
+      const cancel = await cancelOrder(orderId, 'Rider too far');
+      expect(cancel.success).toBe(true);
+
+      const stored = await readOrder(orderId);
+      expect(stored.order_status).toBe('cancelled');
+      expect(stored.cancellation_stage).toBe(3);
+      expect(Number(stored.cancellation_fee_amount)).toBe(0);
+      expect(Number(stored.cancellation_refund_amount)).toBe(0);
+      expect(provider.state.refundCalls.length).toBe(callsBefore);
+
+      const { data: ret } = await admin
+        .from('order_returns')
+        .select('status, rider_id, return_leg_earning')
+        .eq('order_id', orderId)
+        .single();
+      expect(ret?.status).toBe('pending');
+      expect(ret?.rider_id).toBe(riderId);
+      expect(Number(ret?.return_leg_earning)).toBe(0);
     }, 30000);
   });
 

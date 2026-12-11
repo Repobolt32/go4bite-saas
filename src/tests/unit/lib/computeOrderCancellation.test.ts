@@ -37,7 +37,7 @@ describe('computeOrderCancellation', () => {
     expect(result.refundAmount).toBe(240);
   });
 
-  it('returns total minus delivery fee and food GST for stage 3', () => {
+  it('returns total minus delivery fee for stage 3 (no food-GST subtraction)', () => {
     const result = computeOrderCancellation({
       ...base,
       orderStatus: 'out_for_delivery',
@@ -48,7 +48,8 @@ describe('computeOrderCancellation', () => {
     });
 
     expect(result.stage).toBe(3);
-    expect(result.refundAmount).toBe(190.48);
+    // 240 paid - 40 delivery; the embedded GST is refunded.
+    expect(result.refundAmount).toBe(200);
   });
 
   it('passes the caller fee through to the ladder (stage 2 minus fee)', () => {

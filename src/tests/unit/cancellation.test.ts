@@ -41,9 +41,10 @@ describe('computeCancellationRefund exclusive', () => {
     expect(r.foodGst).toBe(10);
     expect(r.cancellationFee).toBe(0);
   });
-  it('stage 3 keeps delivery fee and food GST (exclusive)', () => {
+  it('stage 3 keeps the delivery fee and never subtracts food GST (exclusive)', () => {
     const r = computeCancellationRefund({ ...exclusiveBase, stage: 3 });
-    expect(r.refundAmount).toBe(200);
+    // paid 250 - delivery 40; the ₹10 food GST is part of the refund, not a deduction.
+    expect(r.refundAmount).toBe(210);
     expect(r.keptDeliveryFee).toBe(40);
     expect(r.foodGst).toBe(10);
     expect(r.cancellationFee).toBe(0);
@@ -67,11 +68,12 @@ describe('computeCancellationRefund legacy inclusive', () => {
   it('stage 2 refunds full total when fee is 0 (inclusive)', () => {
     expect(computeCancellationRefund({ ...legacyBase, stage: 2 }).refundAmount).toBe(240);
   });
-  it('stage 3 keeps delivery fee and food GST (inclusive)', () => {
-    expect(computeCancellationRefund({ ...legacyBase, stage: 3 }).refundAmount).toBe(190.48);
+  it('stage 3 keeps the delivery fee and never subtracts food GST (inclusive)', () => {
+    // paid 240 - delivery 40; GST is embedded in the total and is refunded.
+    expect(computeCancellationRefund({ ...legacyBase, stage: 3 }).refundAmount).toBe(200);
   });
   it('explicit taxMode inclusive matches default', () => {
-    expect(computeCancellationRefund({ ...legacyBase, stage: 3, taxMode: 'inclusive' }).refundAmount).toBe(190.48);
+    expect(computeCancellationRefund({ ...legacyBase, stage: 3, taxMode: 'inclusive' }).refundAmount).toBe(200);
   });
   it('tax disabled: zero tax in inclusive mode', () => {
     const base = { itemsSubtotal: 200, discountAmount: 0, deliveryFee: 40, totalAmount: 240, taxEnabled: false, gstRate: 5 };
@@ -88,10 +90,10 @@ describe('cancellation refund matrix (locked)', () => {
     expect(refund(0)).toBe(130);
     expect(refund(1, 20)).toBe(110);
     expect(refund(2)).toBe(130);
-    expect(refund(3)).toBe(95.24);
+    expect(refund(3)).toBe(100);
   });
 
-  it('stage 2 keeps nothing; stage 3 keeps the delivery fee and food GST', () => {
+  it('stage 2 keeps nothing; stage 3 keeps only the delivery fee (never food GST)', () => {
     const base = { itemsSubtotal: 100, discountAmount: 0, deliveryFee: 30, totalAmount: 130, taxEnabled: true, gstRate: 5 };
     const s2 = computeCancellationRefund({ ...base, stage: 2 });
     expect(s2.keptDeliveryFee).toBe(0);
@@ -99,7 +101,8 @@ describe('cancellation refund matrix (locked)', () => {
     const s3 = computeCancellationRefund({ ...base, stage: 3 });
     expect(s3.keptDeliveryFee).toBe(30);
     expect(s3.foodGst).toBe(4.76);
-    expect(s3.refundAmount).toBe(95.24);
+    // paid 130 - delivery 30 = 100; the ₹4.76 GST is refunded, not subtracted.
+    expect(s3.refundAmount).toBe(100);
   });
 
   it('retains the configured flat fee at stages 1-3 and reports it', () => {
@@ -111,7 +114,67 @@ describe('cancellation refund matrix (locked)', () => {
     const s2 = computeCancellationRefund({ ...base, stage: 2, fee: 30 });
     expect(s2).toMatchObject({ refundAmount: 210, keptDeliveryFee: 0, cancellationFee: 30 });
     const s3 = computeCancellationRefund({ ...base, stage: 3, fee: 30 });
-    expect(s3).toMatchObject({ refundAmount: 160.48, keptDeliveryFee: 40, cancellationFee: 30 });
+    expect(s3).toMatchObject({ refundAmount: 170, keptDeliveryFee: 40, cancellationFee: 30 });
+  });
+});
+
+describe('S2-06 stage-3 refund: paid - fee - delivery, no food-GST subtraction', () => {
+  it.each([
+    ['inclusive', 545, 45, 23.81],
+    ['exclusive', 570, 45, 25],
+  ] as const)(
+    'the %s tax mode refunds exactly paid - fee - delivery',
+    (taxMode, totalAmount, deliveryFee, foodGst) => {
+      const r = computeCancellationRefund({
+        stage: 3,
+        itemsSubtotal: 500,
+        discountAmount: 0,
+        deliveryFee,
+        totalAmount,
+        taxEnabled: true,
+        gstRate: 5,
+        taxMode,
+        policy: { type: 'flat', value: 30 },
+        cancelledBy: 'customer',
+      });
+      expect(r.foodGst).toBe(foodGst);
+      expect(r.cancellationFee).toBe(30);
+      expect(r.keptDeliveryFee).toBe(deliveryFee);
+      expect(r.refundAmount).toBe(totalAmount - 30 - deliveryFee);
+    },
+  );
+
+  it('preview and applied refund are the same computation', () => {
+    const input = {
+      stage: 3 as const,
+      itemsSubtotal: 310,
+      discountAmount: 10,
+      deliveryFee: 40,
+      totalAmount: 355,
+      taxEnabled: true,
+      gstRate: 5,
+      taxMode: 'inclusive' as const,
+      policy: { type: 'percentage' as const, value: 40 },
+      cancelledBy: 'customer' as const,
+    };
+    const preview = computeCancellationRefund(input);
+    const applied = computeOrderCancellation({
+      orderStatus: 'out_for_delivery',
+      riderId: 'rider-1',
+      acceptedAt: '2026-12-11T09:00:00Z',
+      items: [{ price: 310, quantity: 1 }],
+      discountAmount: 10,
+      deliveryFee: 40,
+      totalAmount: 355,
+      taxEnabled: true,
+      gstRate: 5,
+      taxMode: 'inclusive',
+      policy: { type: 'percentage', value: 40 },
+      cancelledBy: 'customer',
+    });
+    expect(applied.stage).toBe(3);
+    expect(applied.refundAmount).toBe(preview.refundAmount);
+    expect(applied.cancellationFee).toBe(preview.cancellationFee);
   });
 });
 

@@ -324,20 +324,13 @@ export async function updateOrderStatus(
     // rider to bring the food back. Create the return record so the rider is
     // blocked from new offers until the owner confirms the handback.
     if (cancelStage === 3 && (order as { rider_id?: string | null }).rider_id) {
-      const distanceKm = Number((order as { distance_km?: number | null }).distance_km ?? 0);
-      const payoutConfig = await getRiderPayoutConfig();
-      let returnLegEarning = 0;
-      try {
-        returnLegEarning = calculateRiderPayout(distanceKm, payoutConfig);
-      } catch {
-        returnLegEarning = 0;
-      }
       const { error: returnError } = await supabaseAdmin.from('order_returns').insert({
         order_id: orderId,
         rider_id: (order as { rider_id: string }).rider_id,
         batch_id: (order as { batch_id?: string | null }).batch_id ?? null,
         status: 'pending',
-        return_leg_earning: returnLegEarning,
+        // ADR-0003/0005: no return-leg pay, ever. The delivery fee is paid once.
+        return_leg_earning: 0,
         restaurant_id: (order as { restaurant_id?: string | null }).restaurant_id ?? null,
       });
       if (returnError && returnError.code !== '23505') {
