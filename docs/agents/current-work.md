@@ -7,9 +7,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `feat/s1-09-isolation-suite` (off `master` at `9a511e8a`) — #10 (S1-09 A-vs-B
-  isolation + money matrix) code complete, gates green, PR being opened and squash-merged.
-- **Next step:** merge #10, then branch off updated `master` for #11 (S1-10 verification/handoff).
+- **Branch:** `feat/s1-10-verification-handoff` (off `master` at `f9003b01`) — #11 (S1-10
+  verification/handoff) code complete. Gates green locally; the live DB suite and demo need a clean
+  throwaway Supabase (the currently configured project is behind the S1 migrations), documented in
+  `docs/agents/s1-verification.md`.
+- **Next step:** merge #11, then the S1 slice is landed; run `/code-review`. The clean-DB demo run is
+  the one remaining operational step (`npm run demo:s1 -- --confirm-throwaway`).
 
 ## Landed on master
 
@@ -22,13 +25,14 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #7 S1-06 post-accept exits / Unable-to-Fulfil | #36 | `f2ef21d4` |
 | #8 S1-07 cancellation money | #37 | `ecf9ab00` |
 | #9 S1-08 auto-cancel (bell anchor) | #38 | `9a511e8a` |
-| #10 S1-09 A-vs-B isolation + money matrix | this PR | — |
+| #10 S1-09 A-vs-B isolation + money matrix | #39 | `f9003b01` |
+| #11 S1-10 verification/handoff | this PR | — |
 
 ## Ticket frontier
 
-- **Open issues:** #11 (S1-10 verification/handoff) only.
-- **Unblocked:** #11 — its blockers #2–#10 are landed, #10 lands here.
-- **Blocked:** none after #11 lands for this slice.
+- **Open issues:** #11 (S1-10) closes with this PR; no S1 tickets remain.
+- **Next slice:** S2 (`rider-dispatch`) — no tickets exist yet. S1 clean-DB demo is the one
+  operational step left (see `docs/agents/s1-verification.md`).
 - **S2–S6:** no tickets exist. S2 spec only: `.scratch/rider-dispatch/spec.md`. S3–S6 are scope bullets in the slice docs.
 
 ## Decisions / notes
