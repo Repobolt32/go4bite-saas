@@ -17,7 +17,7 @@ Multi-tenant restaurant SaaS: one codebase, one Supabase database. Tenants are s
 
 ### Issue tracker
 
-GitHub Issues are the ticket tracker; design specs live in `.scratch/<feature-slug>/spec.md`. See `docs/agents/issue-tracker.md`.
+Local markdown under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
