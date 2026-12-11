@@ -7,9 +7,9 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `feat/s1-07-cancellation-money` (off `master` at `f2ef21d4`) — #8 (S1-07 cancellation
-  money) code complete, gates green, PR being opened and squash-merged.
-- **Next step:** merge #8, then branch off updated `master` for #9 (S1-08 auto-cancel).
+- **Branch:** `feat/s1-08-auto-cancel` (off `master` at `ecf9ab00`) — #9 (S1-08 auto-cancel) code
+  complete, gates green, PR being opened and squash-merged.
+- **Next step:** merge #9, then branch off updated `master` for #10 (S1-09 A-vs-B isolation suite).
 
 ## Landed on master
 
@@ -20,17 +20,24 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #4 S1-03 per-tenant payment capture | #34 | `53fa3ed2` |
 | #5 S1-04 owner bell (accept window + reject) | #35 | `2ac15ea9` |
 | #7 S1-06 post-accept exits / Unable-to-Fulfil | #36 | `f2ef21d4` |
-| #8 S1-07 cancellation money | this PR | — |
+| #8 S1-07 cancellation money | #37 | `ecf9ab00` |
+| #9 S1-08 auto-cancel (bell anchor) | this PR | — |
 
 ## Ticket frontier
 
-- **Open issues:** #9–#11 (`ready-for-agent`).
-- **Unblocked:** #9 (S1-08 auto-cancel) — its blocker #8 is landed by this PR.
-- **Blocked:** #10→#2–#9 · #11→#2–#10.
+- **Open issues:** #10–#11 (`ready-for-agent`).
+- **Unblocked:** #10 (S1-09 A-vs-B isolation suite) — its blockers #2–#8 are landed, #9 lands here.
+- **Blocked:** #11→#2–#10.
 - **S2–S6:** no tickets exist. S2 spec only: `.scratch/rider-dispatch/spec.md`. S3–S6 are scope bullets in the slice docs.
 
 ## Decisions / notes
 
+- **S1-08 auto-cancel anchor (2026-12-11):** `auto_reject_expired_orders()` now cancels unaccepted
+  `confirmed` orders at `COALESCE(paid_at, created_at) + 30 s + 5 min` and skips any row with
+  `accepted_at` set. The window is fixed; `auto_reject_minutes` is no longer read at runtime (column
+  and default stay for a future setting), and the owner UI/action for it are removed. Abandoned
+  unpaid online `created` orders clean up at a fixed five minutes. The late-capture revive path is
+  unchanged — the `paid_at` trigger restamps the release anchor when a revived order becomes paid.
 - **S1-07 cancellation money (2026-12-11):** the gateway fee is absorbed by the merchant and is
   never netted from a customer refund — `resolveStageRefundAmountPaise` and the provider-fee lookup
   are deleted; every refund path (`executeRefund`, both `runRefundRecovery` paths, the webhook handler)

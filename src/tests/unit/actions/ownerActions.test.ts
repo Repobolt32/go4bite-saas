@@ -97,7 +97,7 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateAutoRejectMinutes, updateCancellationPolicy, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { calculateRiderPayout, DEFAULT_RIDER_PAYOUT } from '@/lib/riderPayout';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
@@ -1702,34 +1702,6 @@ describe('ownerActions', () => {
       mocks.mockLimit.mockResolvedValueOnce({ data: mockData, error: null });
       const result = await getAutoCompletedOrders();
       expect(result).toEqual(mockData);
-    });
-  });
-
-  describe('updateAutoRejectMinutes (P3)', () => {
-    it('rejects unauthorized callers without touching settings', async () => {
-      mocks.mockVerifyAdminSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
-      const result = await updateAutoRejectMinutes(10);
-      expect(result).toEqual({ success: false, error: 'Unauthorized' });
-      expect(mocks.mockFrom).not.toHaveBeenCalled();
-    });
-
-    it('rejects non-integer and out-of-range windows', async () => {
-      await expect(updateAutoRejectMinutes(1.5)).resolves.toMatchObject({ success: false });
-      await expect(updateAutoRejectMinutes(0)).resolves.toMatchObject({ success: false });
-      await expect(updateAutoRejectMinutes(5)).resolves.toMatchObject({ success: false });
-      await expect(updateAutoRejectMinutes(121)).resolves.toMatchObject({ success: false });
-      expect(mocks.mockFrom).not.toHaveBeenCalled();
-    });
-
-    it('persists a valid window on restaurant_settings_v2 for the current tenant', async () => {
-      const result = await updateAutoRejectMinutes(15);
-      expect(result).toEqual({ success: true });
-      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
-      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
-        'restaurant_settings_v2',
-        expect.objectContaining({ restaurant_id: 'tenant-1', auto_reject_minutes: 15 }),
-        'restaurant_id',
-      );
     });
   });
 
