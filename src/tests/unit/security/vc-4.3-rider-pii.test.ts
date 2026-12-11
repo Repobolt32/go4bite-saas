@@ -72,7 +72,18 @@ describe('VC-4.3: Rider PII Over-collection in getOffersForRider', () => {
           select: () => ({
             eq: () => ({
               single: () => Promise.resolve({
-                data: { is_online: true, is_active: true, token_version: 0 },
+                data: {
+                  is_online: true,
+                  is_active: true,
+                  token_version: 0,
+                  rider_memberships: [
+                    {
+                      id: 'membership-a',
+                      restaurant_id: '11111111-1111-4111-8111-111111111111',
+                      status: 'active',
+                    },
+                  ],
+                },
                 error: null,
               }),
             }),

@@ -28,6 +28,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 
 const RIDER_ID = '22222222-2222-4222-8222-222222222222';
 const ORDER_ID = '33333333-3333-4333-8333-333333333333';
+const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const in30min = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 const nowIso = new Date().toISOString();
 
@@ -56,6 +57,9 @@ function programDb(opts: { pendingReturns: ReturnRow[]; ordersSeq?: QueryFinal[]
           phone: '9999999999',
           is_online: true,
           is_active: true,
+          rider_memberships: [
+            { id: 'membership-a', restaurant_id: TENANT_ID, status: 'active' },
+          ],
           order_returns: opts.pendingReturns.map((r) => ({ id: r.id, status: 'pending' })),
         },
         error: null,
@@ -82,7 +86,7 @@ describe('rider pending-return gate (Part C)', () => {
     programDb({
       pendingReturns: [{ id: 'ret1', order_id: ORDER_ID, created_at: nowIso }],
       ordersSeq: [
-        { data: { rider_id: null, rapido_booked_at: null }, error: null },
+        { data: { rider_id: null, rapido_booked_at: null, restaurant_id: TENANT_ID }, error: null },
         {
           data: {
             distance_km: 3, duration_seconds: 600, lat: 24.81, lng: 79.36,

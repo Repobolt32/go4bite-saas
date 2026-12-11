@@ -34,8 +34,11 @@ describe('no per-pair Google loops (BUG-061)', () => {
     expect(ownerAlertsBody).toMatch(/resolveBatchGate\(/);
   });
 
-  it('rider advisory sweep routes through resolveBatchGate (expected fail until B5)', () => {
-    expect(riderOffersBody).toMatch(/resolveBatchGate\(/);
+  it('rider feed is solo-only: batching and pairwise routing live on the owner path', () => {
+    // S2-03 removes the rider-side batch advisory sweep. Only the owner may
+    // combine a second order, so the rider feed never routes a pair.
+    expect(riderOffersBody).not.toMatch(/resolveBatchGate\(/);
+    expect(riderOffersBody).not.toMatch(/getGoogleMapsRouteData\s*\(/);
   });
 
   it('combine/instant-dispatch paths intentionally keep authoritative Google validation (fail-closed money path)', () => {

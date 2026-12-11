@@ -100,12 +100,19 @@ describe('Order Lifecycle State Machine Tests', () => {
   const VALID_RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const VALID_ORDER_ID = '11111111-2222-3333-4444-555555555555';
   const CUSTOMER_PHONE = '9999999999';
+  const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 
   const mockRiderQuery = {
     select: () => ({
       eq: () => ({
         eq: () => ({
-          single: () => Promise.resolve({ data: { id: VALID_RIDER_ID }, error: null })
+          single: () => Promise.resolve({
+            data: {
+              id: VALID_RIDER_ID,
+              rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_ID, status: 'active' }],
+            },
+            error: null,
+          })
         })
       })
     })
@@ -1289,17 +1296,19 @@ describe('Order Lifecycle State Machine Tests', () => {
 
       mocks.mockFrom
         .mockReturnValueOnce(mockRiderQuery) // verifyRiderExists
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null }, error: null }) }) }) }) // early rider_id check
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null, restaurant_id: TENANT_ID }, error: null }) }) }) }) // early tenant check
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) }) // order details
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) }) // rider phone
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: null, error: null }) }) }) }) }) // active orders check
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: null, error: null }) }) }) }) }) }) // active orders check
         .mockReturnValueOnce({ // FCFS update
           update: () => ({
             eq: () => ({
               is: () => ({
                 is: () => ({
                   in: () => ({
-                    select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                    eq: () => ({
+                      select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                    }),
                   }),
                 }),
               }),
@@ -1316,7 +1325,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     it('should reject if order already taken (no rows updated)', async () => {
       mocks.mockFrom
         .mockReturnValueOnce(mockRiderQuery) // verifyRiderExists
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: 'other-rider' }, error: null }) }) }) }); // early check: taken
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: 'other-rider', restaurant_id: TENANT_ID }, error: null }) }) }) }); // early check: taken
 
       const result = await riderAcceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
       expect(result.success).toBe(false);
@@ -1342,14 +1351,20 @@ describe('Order Lifecycle State Machine Tests', () => {
         select: () => ({
           eq: () => ({
             eq: () => ({
-              single: () => Promise.resolve({ data: { id: RIDER_2_ID }, error: null }),
+              single: () => Promise.resolve({
+                data: {
+                  id: RIDER_2_ID,
+                  rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_ID, status: 'active' }],
+                },
+                error: null,
+              }),
             }),
           }),
         }),
       };
       mocks.mockFrom
         .mockReturnValueOnce(mockRider2Query) // verifyRiderExists for RIDER_2
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: VALID_RIDER_ID }, error: null }) }) }) }); // early check: order already has rider_id
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: VALID_RIDER_ID, restaurant_id: TENANT_ID }, error: null }) }) }) }); // early check: order already has rider_id
 
       const result = await riderAcceptOrder('mock-token-2', VALID_ORDER_ID, RIDER_2_ID);
       expect(result.success).toBe(false);

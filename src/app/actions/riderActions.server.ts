@@ -4,7 +4,6 @@ import bcrypt from 'bcryptjs';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { rateLimit } from '@/lib/rateLimit';
 import { revalidatePath } from 'next/cache';
-import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
 import { cookies, headers } from 'next/headers';
 import { getClientIp } from '@/lib/clientIp';
 import {
@@ -23,7 +22,13 @@ import { calculateRiderPayout, computeSettlementBreakdown, type RiderPayoutConfi
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { getRestoCoordinates, isValidUUID, isValidLatLng } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { estimateRoadRoute, estimateTripRoute, isDelayBatchable, prepRemainingMinutes, PROMISE_BUFFER_MIN, suggestStops, haversineKm } from '@/lib/batch';
+import { estimateRoadRoute, haversineKm } from '@/lib/batch';
+import {
+  RIDER_ACTIVE_ORDER_LIMIT_ERROR,
+  RIDER_NOT_MEMBER_ERROR,
+  pickActiveRiderMembership,
+  type ActiveRiderMembership,
+} from '@/lib/riderMembership';
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { pickupOtpMatches } from '@/lib/pickupOtp';
@@ -48,7 +53,10 @@ const DELIVERY_ARRIVAL_TOLERANCE_KM = 0.2;
 const DELIVERY_LOCATION_MAX_AGE_MS = 60_000;
 
 
-export async function verifyRiderExists(riderId: string, sessionToken?: string): Promise<{ success: boolean; error?: string }> {
+export async function verifyRiderExists(
+  riderId: string,
+  sessionToken?: string
+): Promise<{ success: boolean; error?: string; membership?: ActiveRiderMembership | null }> {
   try {
     const adminAuth = await verifyAdminSession();
     if (!adminAuth.success) {
@@ -64,12 +72,15 @@ export async function verifyRiderExists(riderId: string, sessionToken?: string):
   if (!isValidUUID(riderId)) return { success: false, error: 'Invalid rider ID' };
   const { data, error } = await supabaseAdmin
     .from('riders')
-    .select('id')
+    .select('id, rider_memberships(id, restaurant_id, status)')
     .eq('id', riderId)
     .eq('is_active', true)
     .single();
   if (error || !data) return { success: false, error: 'Rider not found' };
-  return { success: true };
+  const membership = pickActiveRiderMembership(
+    (data as { rider_memberships?: unknown }).rider_memberships
+  );
+  return { success: true, membership };
 }
 
 /**
@@ -327,14 +338,28 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
 
-  // Early race condition check: fetch order first to verify rider_id is null and not booked for Rapido
+  // S2-03: the tenant comes from the rider's active membership, never from the
+  // request. A rider with no active restaurant cannot take any order.
+  const membership = riderCheck.membership;
+  if (!membership) {
+    return { success: false, error: RIDER_NOT_MEMBER_ERROR };
+  }
+  const tenantId = membership.restaurantId;
+
+  // Early race condition check: fetch order first to verify rider_id is null,
+  // not booked for Rapido, and owned by the rider's tenant. A cross-tenant id
+  // is indistinguishable from a missing one.
   const { data: existingOrder, error: existingError } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, rapido_booked_at')
+    .select('rider_id, rapido_booked_at, restaurant_id')
     .eq('id', orderId)
     .single();
 
-  if (existingError || !existingOrder) {
+  if (
+    existingError ||
+    !existingOrder ||
+    (existingOrder as { restaurant_id?: string | null }).restaurant_id !== tenantId
+  ) {
     return { success: false, error: 'Order not found' };
   }
   if (
@@ -407,119 +432,22 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     return { success: false, error: 'Returning an order - finish the handback first' };
   }
 
-  // Solo-only FCFS: enforce the 2-active-order cap. No batch creation here —
-  // batching is owner-decided (combineAndDispatch, Phase 2).
-  const { data: activeOrders } = await supabaseAdmin
+  // Solo-only FCFS: a rider holds at most one active order. Only the owner's
+  // combine path may attach a second order; the rider feed no longer offers
+  // batching candidates.
+  const { data: activeOrders, error: activeError } = await supabaseAdmin
     .from('orders')
-    .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status')
+    .select('id')
     .eq('rider_id', riderId)
-    .not('order_status', 'in', '("delivered","cancelled")');
+    .eq('restaurant_id', tenantId)
+    .not('order_status', 'in', '("delivered","cancelled")')
+    .limit(1);
 
-  const activeCount = activeOrders?.length || 0;
-
-  if (activeCount >= 2) {
-    return { success: false, error: 'Rider already has 2 active orders. Complete one first.' };
+  if (activeError) {
+    return { success: false, error: 'Order temporarily unavailable. Try again.' };
   }
-
-  if (activeCount === 1) {
-    const existingActive = activeOrders![0] as {
-      id: string;
-      lat: number | null;
-      lng: number | null;
-      distance_km: number | null;
-      duration_seconds: number | null;
-      prep_deadline: string | null;
-      order_status: string | null;
-    };
-
-    if (existingActive.order_status === 'out_for_delivery') {
-      return { success: false, error: 'Finish your current delivery first — new orders unlock right after' };
-    }
-
-    const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
-    const resto = { lat: restoLat, lng: restoLng };
-
-    let distA: number | null = existingActive.distance_km;
-    let soloSecA: number | null = existingActive.duration_seconds;
-    if ((distA == null || soloSecA == null) && existingActive.lat != null && existingActive.lng != null) {
-      const estA = estimateRoadRoute(resto, { lat: existingActive.lat, lng: existingActive.lng });
-      if (distA == null) distA = estA.distanceKm;
-      if (soloSecA == null) soloSecA = estA.durationSeconds;
-    }
-
-    let distB: number | null = (order?.distance_km as number | null) ?? distanceKm;
-    if (distB == null && order?.lat != null && order?.lng != null) {
-      const estB = estimateRoadRoute(resto, { lat: order.lat, lng: order.lng });
-      distB = estB.distanceKm;
-      distanceKm = estB.distanceKm;
-      durationSeconds = estB.durationSeconds;
-    }
-
-    if (distA == null || distB == null || !Number.isFinite(distA) || !Number.isFinite(distB)) {
-      return { success: false, error: 'Order too far to batch with your current order' };
-    }
-
-    if (existingActive.lat == null || existingActive.lng == null || order?.lat == null || order?.lng == null) {
-      return { success: false, error: 'Order too far to batch with your current order' };
-    }
-
-    const stubA = {
-      id: existingActive.id,
-      order_status: existingActive.order_status,
-      rider_id: riderId,
-      batch_id: null as string | null,
-      lat: existingActive.lat,
-      lng: existingActive.lng,
-      distance_km: distA,
-    };
-    const stubB = {
-      id: orderId,
-      order_status: ((order as unknown as { order_status?: string | null })?.order_status as string | null) ?? 'preparing',
-      rider_id: null as string | null,
-      batch_id: null as string | null,
-      lat: (order as unknown as { lat: number | null }).lat as number | null,
-      lng: (order as unknown as { lng: number | null }).lng as number | null,
-      distance_km: distB,
-    };
-
-    const [firstId] = suggestStops(stubA, stubB, resto);
-    const firstIsA = firstId === stubA.id;
-    const stopLat = firstIsA ? existingActive.lat : order.lat;
-    const stopLng = firstIsA ? existingActive.lng : order.lng;
-    const destLat = firstIsA ? order.lat : existingActive.lat;
-    const destLng = firstIsA ? order.lng : existingActive.lng;
-
-    const est = estimateTripRoute(
-      resto,
-      { lat: stopLat as number, lng: stopLng as number },
-      { lat: destLat as number, lng: destLng as number }
-    );
-    const trip = {
-      distanceKm: est.distanceKm,
-      durationSeconds: est.durationSeconds,
-    };
-
-    const soloSecSecond = firstIsA
-      ? ((order?.duration_seconds as number | null) ?? durationSeconds)
-      : soloSecA;
-    let resolvedSoloSecSecond: number | null = soloSecSecond;
-    if (resolvedSoloSecSecond == null || !Number.isFinite(resolvedSoloSecSecond)) {
-      resolvedSoloSecSecond = estimateRoadRoute(
-        resto,
-        { lat: destLat as number, lng: destLng as number }
-      ).durationSeconds;
-    }
-    const secondRowForPrep = firstIsA
-      ? { prep_deadline: (order?.prep_deadline as string | null) ?? null, order_status: ((order as unknown as { order_status?: string | null })?.order_status as string | null) ?? 'preparing' }
-      : { prep_deadline: existingActive.prep_deadline, order_status: existingActive.order_status };
-    const prepRemMin = prepRemainingMinutes(secondRowForPrep.prep_deadline, secondRowForPrep.order_status);
-    if (!isDelayBatchable(
-      trip.durationSeconds / 60,
-      resolvedSoloSecSecond / 60,
-      prepRemMin + resolvedSoloSecSecond / 60 + PROMISE_BUFFER_MIN,
-    )) {
-      return { success: false, error: 'Order too far to batch with your current order' };
-    }
+  if ((activeOrders?.length ?? 0) > 0) {
+    return { success: false, error: RIDER_ACTIVE_ORDER_LIMIT_ERROR };
   }
 
   const updateData: {
@@ -547,7 +475,8 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     updateData.rider_earning = earning;
   }
 
-  // Final FCFS update with double-gate
+  // Final FCFS update: tenant + membership eligibility + order state in one
+  // conditional write. Exactly one concurrent rider can match all predicates.
   const { data: updatedRows, error } = await supabaseAdmin
     .from('orders')
     .update(updateData)
@@ -555,6 +484,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     .is('rider_id', null)
     .is('rapido_booked_at', null)
     .in('order_status', ['preparing', 'ready'])
+    .eq('restaurant_id', tenantId)
     .select();
 
   if (error) return { success: false, error: error.message };
@@ -1108,13 +1038,14 @@ async function computeRiderStats(riderId: string) {
 }
 
 const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
   'friendly_id',
   'order_status',
   'customer_name',
+  'customer_phone',
   'delivery_address',
   'distance_km',
   'rider_earning',
@@ -1297,20 +1228,24 @@ export async function getOffersForRider(
 
     const { data: riderRow, error: riderErr } = await (supabaseAdmin as unknown as {
       from: (t: string) => {
-        select: (cols: string) => { eq: (c: string, v: string) => { single: () => Promise<{ data: { is_online?: boolean | null; order_returns?: { status?: string | null }[] | null } | null; error: unknown }> } };
+        select: (cols: string) => { eq: (c: string, v: string) => { single: () => Promise<{ data: {
+          is_online?: boolean | null;
+          order_returns?: { status?: string | null }[] | null;
+          rider_memberships?: { id?: unknown; restaurant_id?: unknown; status?: unknown }[] | null;
+        } | null; error: unknown }> } };
       };
     })
       .from('riders')
-      .select('is_online, order_returns(id, status)')
+      .select('is_online, order_returns(id, status), rider_memberships(id, restaurant_id, status)')
       .eq('id', riderId)
       .single();
 
-    if (riderErr) {
+    if (riderErr || !riderRow) {
       logger.error('getOffersForRider rider fetch failed:', riderErr);
       return { success: false, error: 'Invalid session' };
     }
 
-    if (riderRow && (riderRow as { is_online?: boolean | null }).is_online === false) {
+    if (riderRow.is_online === false) {
       return { success: true, data: [] };
     }
 
@@ -1319,31 +1254,37 @@ export async function getOffersForRider(
       return { success: true, data: [] };
     }
 
+    // S2-03: offers are scoped to the rider's active membership tenant. No
+    // membership means no safe tenant, so the feed is empty.
+    const membership = pickActiveRiderMembership(riderRow.rider_memberships);
+    if (!membership) {
+      return { success: true, data: [] };
+    }
+    const tenantId = membership.restaurantId;
+
+    // Solo accept: while the rider holds an order they get no new offers.
+    // Only an owner-combined second order may be attached.
     const { data: activeOrders, error: activeErr } = await supabaseAdmin
       .from('orders')
-      .select('id, lat, lng, distance_km, duration_seconds, order_status, prep_deadline, created_at')
+      .select('id')
       .eq('rider_id', riderId)
+      .eq('restaurant_id', tenantId)
       .not('order_status', 'in', '("delivered","cancelled")')
-      .limit(2);
+      .limit(1);
 
     if (activeErr) {
       logger.error('getOffersForRider active orders failed:', activeErr);
       return { success: false, error: activeErr.message };
     }
 
-    const active = (activeOrders as unknown as { id: string; lat: number | null; lng: number | null; distance_km: number | null; duration_seconds: number | null; prep_deadline: string | null; order_status: string | null }[] | null) || [];
-
-    if (active.length >= 2) {
-      return { success: true, data: [] };
-    }
-
-    if (active.length === 1 && active[0].order_status === 'out_for_delivery') {
+    if ((activeOrders?.length ?? 0) > 0) {
       return { success: true, data: [] };
     }
 
     const { data: candidatesRaw, error: candErr } = await supabaseAdmin
       .from('orders')
       .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at')
+      .eq('restaurant_id', tenantId)
       .is('rider_id', null)
       .is('rapido_booked_at', null)
       .in('order_status', ['preparing', 'ready'])
@@ -1398,61 +1339,12 @@ export async function getOffersForRider(
       }
     }
 
-    if (active.length === 0) {
-      return { success: true, data: candidates.map(c => projectOfferForRider(c as unknown as Record<string, unknown>)) as unknown as OrderRecord[] };
-    }
-
-    const orderA = active[0];
-    const { lat: restoLat, lng: restoLng } = getRestoCoordinates();
-    const resto = { lat: restoLat, lng: restoLng };
-
-    if (orderA.lat == null || orderA.lng == null) {
-      return { success: true, data: [] };
-    }
-
-    const pairs: GatePair[] = [];
-    for (const b of candidates) {
-      const row = b as {
-        id: string; lat: number | null; lng: number | null;
-        distance_km: number | null; duration_seconds: number | null;
-        prep_deadline: string | null; order_status: string;
-      };
-      if (row.lat == null || row.lng == null) continue;
-      pairs.push({
-        key: `${orderA.id}:${row.id}`,
-        orderA: {
-          id: orderA.id,
-          lat: orderA.lat,
-          lng: orderA.lng,
-          distance_km: orderA.distance_km,
-          duration_seconds: orderA.duration_seconds,
-          prep_deadline: orderA.prep_deadline,
-          order_status: orderA.order_status,
-        },
-        orderB: {
-          id: row.id,
-          lat: row.lat,
-          lng: row.lng,
-          distance_km: row.distance_km,
-          duration_seconds: row.duration_seconds,
-          prep_deadline: row.prep_deadline,
-          order_status: row.order_status,
-        },
-      });
-    }
-
-    const verdicts = await resolveBatchGate(
-      `rider:${riderId}`,
-      resto,
-      pairs,
-      estimateOnlyMatrixFetch,
-      { includeFirstPrep: false }
-    );
-
-    const batchable = candidates.filter(
-      (c) => verdicts.get(`${orderA.id}:${c.id}`)?.feasible === true
-    );
-    return { success: true, data: batchable.map(c => projectOfferForRider(c as unknown as Record<string, unknown>)) as unknown as OrderRecord[] };
+    return {
+      success: true,
+      data: candidates.map((c) =>
+        projectOfferForRider(c as unknown as Record<string, unknown>)
+      ) as unknown as OrderRecord[],
+    };
   } catch (err) {
     logger.error('getOffersForRider unexpected error:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Failed to fetch offers' };

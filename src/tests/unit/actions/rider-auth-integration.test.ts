@@ -98,6 +98,7 @@ import bcrypt from 'bcryptjs';
 describe('BUG-14 FIX: Real token round-trip — loginRider → acceptOrder', () => {
   const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const ORDER_ID = '11111111-2222-3333-4444-555555555555';
+  const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -114,6 +115,7 @@ describe('BUG-14 FIX: Real token round-trip — loginRider → acceptOrder', () 
       update: mocks.mockUpdate,
       insert: mocks.mockInsert,
       maybeSingle: mocks.mockMaybeSingle,
+      limit: vi.fn().mockResolvedValue({ data: [], error: null }),
     };
     mocks.mockFrom.mockReturnValue(defaultChain);
     mocks.mockSelect.mockReturnValue(defaultChain);
@@ -145,8 +147,14 @@ describe('BUG-14 FIX: Real token round-trip — loginRider → acceptOrder', () 
 
     // acceptOrder: verifyRiderToken reads token
     mocks.mockSingle
-      .mockResolvedValueOnce({ data: { id: RIDER_ID }, error: null })       // verifyRiderExists
-      .mockResolvedValueOnce({ data: { rider_id: null }, error: null })     // early race check
+      .mockResolvedValueOnce({
+        data: {
+          id: RIDER_ID,
+          rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_ID, status: 'active' }],
+        },
+        error: null,
+      }) // verifyRiderExists + active membership
+      .mockResolvedValueOnce({ data: { rider_id: null, restaurant_id: TENANT_ID }, error: null })     // early race/tenant check
       .mockResolvedValueOnce({ data: { distance_km: 3, duration_seconds: 300, lat: 24.80, lng: 85.02, delivery_fee: 36 }, error: null }) // order details
       .mockResolvedValueOnce({ data: { phone: '9999999999' }, error: null }); // rider phone
 
@@ -157,7 +165,9 @@ describe('BUG-14 FIX: Real token round-trip — loginRider → acceptOrder', () 
         is: vi.fn().mockReturnValue({
           is: vi.fn().mockReturnValue({
             in: vi.fn().mockReturnValue({
-              select: vi.fn().mockResolvedValue({ data: [{ id: ORDER_ID }], error: null }),
+              eq: vi.fn().mockReturnValue({
+                select: vi.fn().mockResolvedValue({ data: [{ id: ORDER_ID }], error: null }),
+              }),
             }),
           }),
         }),

@@ -49,6 +49,7 @@ interface ActiveOrder {
   friendly_id: string | null;
   order_status: string | null;
   customer_name: string;
+  customer_phone?: string | null;
   delivery_address: string;
   distance_km: number | null;
   rider_earning: number | null;
