@@ -83,6 +83,11 @@ describe('loadCancellationPolicy (fail-open)', () => {
     await expect(loadCancellationPolicy(TENANT_ID)).resolves.toEqual(DEFAULT_CANCELLATION_POLICY);
   });
 
+  it('defaults to percentage 40 when the stored fee value is NULL', async () => {
+    stubRow({ cancellation_fee_type: 'flat', cancellation_fee: null });
+    await expect(loadCancellationPolicy(TENANT_ID)).resolves.toEqual(DEFAULT_CANCELLATION_POLICY);
+  });
+
   it('defaults to percentage 40 for a negative or non-numeric value', async () => {
     stubRow({ cancellation_fee_type: 'flat', cancellation_fee: -10 });
     await expect(loadCancellationPolicy(TENANT_ID)).resolves.toEqual(DEFAULT_CANCELLATION_POLICY);

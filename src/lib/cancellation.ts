@@ -43,6 +43,11 @@ export function normalizeCancellationPolicy(input: unknown): CancellationPolicy 
   if (!isCancellationFeeType(type)) {
     return { ...DEFAULT_CANCELLATION_POLICY };
   }
+  // The column is nullable: `Number(null) === 0` would silently undercharge a
+  // NULL row to a zero fee instead of failing open to the policy default.
+  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
+    return { ...DEFAULT_CANCELLATION_POLICY };
+  }
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed < 0) {
     return { ...DEFAULT_CANCELLATION_POLICY };

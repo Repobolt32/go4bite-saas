@@ -1340,9 +1340,11 @@ export async function cancelOrder(orderId: string, reason?: string) {
       stage,
       taxMode,
     });
-    const refundAmount = cancellation.refundAmount;
-    // COD captures no money, so no fee is collectible (ADR-0012 / S1-07).
-    const cancellationFeeAmount = order.payment_method === 'cod' ? 0 : cancellation.cancellationFee;
+    // COD captures no money, so neither a fee nor a refund is collectible
+    // (ADR-0012 / S1-07). Store 0 for both audit fields so they agree.
+    const isCod = order.payment_method === 'cod';
+    const refundAmount = isCod ? 0 : cancellation.refundAmount;
+    const cancellationFeeAmount = isCod ? 0 : cancellation.cancellationFee;
 
     logger.log(`[cancelOrder] Updating DB: Marking order ${orderId} as cancelled by customer (stage ${stage}, refund ₹${refundAmount}).`);
     const updatePayload: Record<string, unknown> = {
