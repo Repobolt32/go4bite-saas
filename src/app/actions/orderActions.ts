@@ -1241,7 +1241,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     const { data: order, error: fetchError } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
+      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, accepted_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
 
@@ -1296,7 +1296,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
     const stage = resolveCancelStage({
       orderStatus: order.order_status,
       riderId: order.rider_id ?? null,
-      createdAt: order.created_at ?? null,
+      acceptedAt: order.accepted_at ?? null,
     });
 
     const cancellationPolicy =
@@ -1329,7 +1329,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
     const cancellation = computeOrderCancellation({
       orderStatus: order.order_status,
       riderId: order.rider_id ?? null,
-      createdAt: order.created_at ?? null,
+      acceptedAt: order.accepted_at ?? null,
       items: (order.items as Array<{ price?: number; quantity?: number }> | null) ?? [],
       discountAmount: Number(order.discount_amount ?? 0),
       deliveryFee: Number(order.delivery_fee ?? 0),

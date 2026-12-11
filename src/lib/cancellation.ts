@@ -99,17 +99,23 @@ export function computeCancellationFee(input: CancellationFeeInput): number {
 export interface CancelStageInput {
   orderStatus: string | null;
   riderId: string | null;
-  createdAt: string | null;
+  /** Server-recorded acceptance time. Null means the order was never accepted. */
+  acceptedAt: string | null;
 }
 
-export function resolveCancelStage(o: CancelStageInput, nowMs: number = Date.now()): CancelStage {
+/**
+ * S1-07: the stage follows the server-recorded acceptance time, not a
+ * client-visible grace window.
+ *   0 — not accepted (before / at the bell)
+ *   1 — accepted, no rider
+ *   2 — rider assigned, not picked up (dormant in S1)
+ *   3 — out for delivery (dormant in S1)
+ */
+export function resolveCancelStage(o: CancelStageInput): CancelStage {
   if (o.orderStatus === 'out_for_delivery') return 3;
-  if (o.createdAt) {
-    const t = new Date(o.createdAt).getTime();
-    if (!Number.isNaN(t) && nowMs - t <= CANCEL_FREE_WINDOW_SECONDS * 1000) return 0;
-  }
   if (o.riderId) return 2;
-  return 1;
+  if (o.acceptedAt) return 1;
+  return 0;
 }
 
 export interface CancellationRefundInput {
@@ -226,7 +232,7 @@ export function computeCancellationRefund(input: CancellationRefundInput): Cance
 export interface OrderCancellationInput {
   orderStatus: string | null;
   riderId: string | null;
-  createdAt: string | null;
+  acceptedAt: string | null;
   items: Array<{ price?: number | null; quantity?: number | null }> | null | undefined;
   discountAmount?: number | null;
   deliveryFee?: number | null;
@@ -252,7 +258,7 @@ export function computeOrderCancellation(input: OrderCancellationInput): OrderCa
   const stage = input.stage ?? resolveCancelStage({
     orderStatus: input.orderStatus,
     riderId: input.riderId,
-    createdAt: input.createdAt,
+    acceptedAt: input.acceptedAt,
   });
 
   const itemsSubtotal = round2(

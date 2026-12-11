@@ -94,21 +94,16 @@ async function readTenantScope(): Promise<
  * shown before confirming is the amount the server will actually queue.
  */
 async function buildCancelPreview(
-  order: OrderRecord,
-  nowIso: string
+  order: OrderRecord
 ): Promise<CancelRefundPreview | null> {
   if (!CANCELLABLE_STATUSES.includes(order.order_status ?? '')) return null;
   if (order.payment_method !== 'online') return null;
 
-  const nowMs = new Date(nowIso).getTime();
-  const stage = resolveCancelStage(
-    {
-      orderStatus: order.order_status,
-      riderId: order.rider_id ?? null,
-      createdAt: order.created_at ?? null,
-    },
-    Number.isFinite(nowMs) ? nowMs : Date.now()
-  );
+  const stage = resolveCancelStage({
+    orderStatus: order.order_status,
+    riderId: order.rider_id ?? null,
+    acceptedAt: order.accepted_at ?? null,
+  });
 
   const cancellationPolicy =
     stage >= 1 ? await loadCancellationPolicy(order.restaurant_id) : undefined;
@@ -190,7 +185,7 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
   try {
     const { data: orderRow, error } = await supabaseAdmin
       .from('orders')
-      .select('id, items, total_amount, payment_method, payment_status, order_status, rider_id, created_at, delivery_fee, discount_amount, restaurant_id, tax_amount, tax_rate')
+      .select('id, items, total_amount, payment_method, payment_status, order_status, rider_id, created_at, accepted_at, delivery_fee, discount_amount, restaurant_id, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
     if (error || !orderRow) return { success: false, error: 'Order not found' };
@@ -198,7 +193,7 @@ export async function getCancelPreview(orderId: string): Promise<CancelPreviewRe
       return { success: false, error: 'Order not found' };
     }
 
-    const preview = await buildCancelPreview(toOrderRecord(orderRow as OrderRow), new Date().toISOString());
+    const preview = await buildCancelPreview(toOrderRecord(orderRow as OrderRow));
     return { success: true, data: preview };
   } catch (err) {
     logger.error('[getCancelPreview] failed:', err);

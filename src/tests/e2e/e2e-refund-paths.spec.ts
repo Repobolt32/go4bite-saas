@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { mintAdminToken } from './authTokens';
-import { resolveStageRefundAmountPaise } from '../../lib/refundAmount';
+import { resolveRefundAmountPaise } from '../../lib/refundAmount';
 import { toPaise } from '../../lib/billMath';
 
 /**
@@ -177,7 +177,7 @@ test.describe.serial('e2e refund paths', () => {
     expect((await readOrder(onlineGapOrderId))?.payment_status).toBe('pending');
   });
 
-  test('C-REFUND-02 stored stage refunds match resolveStageRefundAmountPaise incl. provider fee', async () => {
+  test('C-REFUND-02 stored refunds match resolveRefundAmountPaise (gateway fee never netted)', async () => {
     test.skip(!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET, 'requires RAZORPAY_* test keys');
 
     const { data } = await supabase
@@ -207,12 +207,10 @@ test.describe.serial('e2e refund paths', () => {
         fee?: number;
         amount_refunded?: number;
       }>(`/payments/${row.razorpay_payment_id}`);
-      const expectedPaise = resolveStageRefundAmountPaise({
+      const expectedPaise = resolveRefundAmountPaise({
         storedRefundRupees: row.cancellation_refund_amount,
         paymentAmountPaise: payment.amount,
         alreadyRefundedPaise: 0,
-        providerFeePaise: payment.fee ?? 0,
-        cancellationStage: row.cancellation_stage,
       });
       expect(expectedPaise, `order ${row.id} stage ${row.cancellation_stage}`).toBe(
         Math.round(Number(row.refunded_amount) * 100),

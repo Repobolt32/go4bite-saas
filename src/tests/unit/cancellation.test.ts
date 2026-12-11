@@ -9,18 +9,20 @@ import {
 } from '@/lib/cancellation';
 
 describe('resolveCancelStage', () => {
-  const now = Date.parse('2026-10-18T10:00:00Z');
-  it('stage 0 inside the free window', () => {
-    expect(resolveCancelStage({ orderStatus: 'confirmed', riderId: null, createdAt: '2026-10-18T09:59:45Z' }, now)).toBe(0);
+  it('stage 0 while the order has never been accepted', () => {
+    expect(resolveCancelStage({ orderStatus: 'confirmed', riderId: null, acceptedAt: null })).toBe(0);
   });
-  it('stage 1 after the window, no rider', () => {
-    expect(resolveCancelStage({ orderStatus: 'preparing', riderId: null, createdAt: '2026-10-18T09:00:00Z' }, now)).toBe(1);
+  it('stage 0 stays 0 no matter how old the order is before Accept', () => {
+    expect(resolveCancelStage({ orderStatus: 'preparing', riderId: null, acceptedAt: null })).toBe(0);
+  });
+  it('stage 1 once the server recorded acceptance, no rider', () => {
+    expect(resolveCancelStage({ orderStatus: 'preparing', riderId: null, acceptedAt: '2026-10-18T09:00:00Z' })).toBe(1);
   });
   it('stage 2 rider assigned pre-pickup', () => {
-    expect(resolveCancelStage({ orderStatus: 'ready', riderId: 'r1', createdAt: '2026-10-18T09:00:00Z' }, now)).toBe(2);
+    expect(resolveCancelStage({ orderStatus: 'ready', riderId: 'r1', acceptedAt: '2026-10-18T09:00:00Z' })).toBe(2);
   });
   it('stage 3 picked up', () => {
-    expect(resolveCancelStage({ orderStatus: 'out_for_delivery', riderId: 'r1', createdAt: '2026-10-18T09:00:00Z' }, now)).toBe(3);
+    expect(resolveCancelStage({ orderStatus: 'out_for_delivery', riderId: 'r1', acceptedAt: '2026-10-18T09:00:00Z' })).toBe(3);
   });
 });
 
@@ -283,7 +285,7 @@ describe('S1-05 cancellation policy', () => {
     const result = computeOrderCancellation({
       orderStatus: 'preparing',
       riderId: null,
-      createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      acceptedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
       items: [{ price: 200, quantity: 1 }],
       discountAmount: 20,
       deliveryFee: 40,

@@ -296,7 +296,7 @@ export async function ownerRejectOrder(orderId: string, reason: string) {
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select(
-      'id, order_status, payment_method, payment_status, paid_at, created_at, total_amount, restaurant_id, razorpay_payment_id'
+      'id, order_status, payment_method, payment_status, paid_at, created_at, total_amount, refunded_amount, restaurant_id, razorpay_payment_id'
     )
     .eq('id', orderId)
     .eq('restaurant_id', tenantId)
@@ -325,7 +325,9 @@ export async function ownerRejectOrder(orderId: string, reason: string) {
     (order.payment_status === 'paid' ||
       order.payment_status === 'requires_refund' ||
       (order.payment_status === 'pending' && !!order.razorpay_payment_id));
-  const refundAmount = moneyCaptured ? Math.max(0, Number(order.total_amount ?? 0)) : 0;
+  const refundAmount = moneyCaptured
+    ? Math.max(0, Number(order.total_amount ?? 0) - Number(order.refunded_amount ?? 0))
+    : 0;
 
   const { data: updated, error: updateError } = await supabaseAdmin
     .from('orders')

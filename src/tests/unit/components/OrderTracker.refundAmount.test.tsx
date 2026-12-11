@@ -238,7 +238,7 @@ describe('OrderTracker — exact cancellation refund amounts', () => {
     expect(screen.getByText(/₹117\.50 of ₹500 refunded — the remainder is queued and will retry/i)).toBeDefined();
   });
 
-  it('stage-3 preview lists the retained fee, delivery fee, and gateway charges', () => {
+  it('stage-3 preview lists the retained fees and never mentions gateway charges', () => {
     render(
       <OrderTracker
         orderId="order-1"
@@ -258,7 +258,7 @@ describe('OrderTracker — exact cancellation refund amounts', () => {
       />
     );
     expect(screen.getByText(/₹45 cancellation fee and ₹45 delivery fee are retained/i)).toBeInTheDocument();
-    expect(screen.getByText(/payment gateway charges/i)).toBeInTheDocument();
+    expect(screen.queryByText(/payment gateway charges/i)).not.toBeInTheDocument();
   });
 
   it('stage-2 preview with a configured fee mentions only the cancellation fee', () => {

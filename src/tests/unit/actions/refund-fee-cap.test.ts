@@ -315,7 +315,7 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
     expect(recoveredUpdate).toHaveProperty('refunded_amount', 635);
   });
 
-  it('stage-3 stored refund nets the Razorpay fee before payout', async () => {
+  it('stage-3 stored refund is paid in full — the gateway fee is never netted', async () => {
     const updates: Record<string, unknown>[] = [];
     stubDb({ ...orderRow, cancellation_stage: 3 }, updates);
 
@@ -325,7 +325,7 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
     const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
 
     expect(result.success).toBe(true);
-    expect(razorpayPkg.refund).toHaveBeenCalledWith('pay_cap', expect.objectContaining({ amount: 62002 }));
+    expect(razorpayPkg.refund).toHaveBeenCalledWith('pay_cap', expect.objectContaining({ amount: 63500 }));
   });
 });
 

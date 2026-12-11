@@ -434,43 +434,26 @@ describe('NEW-D — .is(rider_id, <uuid>) breaks every stage-2/3 customer cancel
   });
 });
 
-describe('NEW-E — UI free-window countdown must come from the server env, not a hardcoded 30s', () => {
-  it('with CANCEL_FREE_WINDOW_SECONDS=60, server full-refunds at t=45s and the UI window is env-driven (FIXED)', async () => {
-    process.env.CANCEL_FREE_WINDOW_SECONDS = '60';
-    vi.resetModules();
+describe('S1-07 — cancellation stage follows the server-recorded acceptance time', () => {
+  it('stays stage 0 until the order is accepted, regardless of elapsed time', async () => {
     const { resolveCancelStage } = await import('@/lib/cancellation');
+    const longAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
-    const createdAt = new Date(Date.now() - 45_000).toISOString();
-    // Server (source of truth): t=45s with a 60s window → stage 0 → FULL refund.
-    const serverStage = resolveCancelStage({ orderStatus: 'confirmed', riderId: null, createdAt });
-    expect(serverStage).toBe(0);
+    // The old model flipped to stage 1 after a wall-clock window even when the
+    // owner had not accepted. acceptedAt null is the source of truth now.
+    expect(resolveCancelStage({ orderStatus: 'confirmed', riderId: null, acceptedAt: null })).toBe(0);
+    expect(resolveCancelStage({ orderStatus: 'preparing', riderId: null, acceptedAt: null })).toBe(0);
+    expect(resolveCancelStage({ orderStatus: 'confirmed', riderId: null, acceptedAt: longAgo })).toBe(1);
+  });
 
-    // FIXED CONTRACT: the UI countdown uses the server-provided window
-    // (60s → 15s left at t=45s), matching the server stage — no drift.
-    const elapsed = Date.now() - new Date(createdAt).getTime();
-    const uiTimeLeft = Math.max(0, Math.ceil((60_000 - elapsed) / 1000));
-    expect(uiTimeLeft).toBe(15);
-
-    const fs = await import('node:fs');
-    const path = await import('path');
-    const src = fs.readFileSync(
-      path.resolve(__dirname, '../../../components/OrderTracker.tsx'),
-      'utf-8',
-    );
-    expect(src).not.toMatch(/\(30000 - elapsed\)/);
-    expect(src).toMatch(/freeWindowSeconds/);
-    // The server passes the env-derived window through the tracking payload.
-    const trackSrc = fs.readFileSync(
-      path.resolve(__dirname, '../../../app/actions/trackActions.ts'),
-      'utf-8',
-    );
-    expect(trackSrc).toMatch(/freeWindowSeconds/);
-    const pageSrc = fs.readFileSync(
-      path.resolve(__dirname, '../../../app/track/order/[id]/page.tsx'),
-      'utf-8',
-    );
-    expect(pageSrc).toMatch(/freeWindowSeconds/);
-    delete process.env.CANCEL_FREE_WINDOW_SECONDS;
-    vi.resetModules();
+  it('becomes stage 1 once accepted with no rider', async () => {
+    const { resolveCancelStage } = await import('@/lib/cancellation');
+    expect(
+      resolveCancelStage({
+        orderStatus: 'preparing',
+        riderId: null,
+        acceptedAt: new Date().toISOString(),
+      }),
+    ).toBe(1);
   });
 });

@@ -2883,7 +2883,7 @@ describe('ownerActions', () => {
       expect(razorpayMocks.payments.refund).not.toHaveBeenCalled();
     });
 
-    it('nets payment.fee from a returned stage-3 order refund in runRefundRecovery', async () => {
+    it('pays the stored stage-3 refund in full — the gateway fee is not netted', async () => {
       const returnedOrder = {
         id: 'c3333333-3333-4333-8333-333333333333',
         razorpay_payment_id: 'pay_ret_3',
@@ -2946,7 +2946,7 @@ describe('ownerActions', () => {
       expect(result.success).toBe(true);
       expect(result.autoRefunded).toBe(1);
       expect(razorpayMocks.payments.refund).toHaveBeenCalledWith('pay_ret_3', {
-        amount: 19434,
+        amount: 20000,
         speed: 'normal',
       });
     });
@@ -3014,7 +3014,7 @@ describe('ownerActions', () => {
       expect(result.success).toBe(true);
       expect(result.autoRefunded).toBe(1);
       expect(razorpayMocks.payments.refund).toHaveBeenCalledWith('pay_ret_4', {
-        amount: 19434,
+        amount: 20000,
         speed: 'normal',
       });
     });
