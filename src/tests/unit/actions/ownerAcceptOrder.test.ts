@@ -20,6 +20,18 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: vi.fn() },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  TenantResolutionError: class TenantResolutionError extends Error {},
+  requireTenant: vi.fn(async () => ({
+    id: 'tenant-1',
+    slug: 'demo',
+    name: 'Demo',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  })),
+}));
+
 vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(async () => null),
   getGoogleMapsTripRouteData: vi.fn(async () => null),
@@ -49,9 +61,18 @@ function makeQuery(outcome: Outcome, onUpdate?: (payload: Record<string, unknown
       return q;
     }),
     single: vi.fn(async () => outcome),
+    maybeSingle: vi.fn(async () => outcome),
   };
   return q;
 }
+
+const RELEASED_COD = {
+  restaurant_id: 'tenant-1',
+  payment_method: 'cod',
+  payment_status: 'pending',
+  paid_at: null,
+  created_at: new Date(Date.now() - 60_000).toISOString(),
+};
 
 const fromMock = vi.mocked(supabaseAdmin.from);
 
@@ -84,6 +105,7 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
         total_amount: 350,
         distance_km: 2.9,
         duration_seconds: 480,
+        ...RELEASED_COD,
       },
       error: null,
     };
@@ -119,6 +141,7 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
         total_amount: 350,
         distance_km: null,
         duration_seconds: null,
+        ...RELEASED_COD,
       },
       error: null,
     };

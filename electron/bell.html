@@ -95,6 +95,39 @@
 
     /* Accepted state */
     .accept-btn.accepted { background: #16a34a; }
+
+    /* Reject row — S1-04: reason from a short list, then Reject */
+    .reject-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .reject-reason {
+      flex: 1;
+      height: 40px;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 0 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      background: #fff;
+      cursor: pointer;
+    }
+    .reject-btn {
+      height: 40px;
+      padding: 0 16px;
+      background: #dc2626;
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .reject-btn:not(:disabled):hover { background: #b91c1c; }
+    .reject-btn:disabled { background: #fca5a5; cursor: default; }
   </style>
 </head>
 <body>
@@ -103,8 +136,19 @@
   <div class="customer" id="customer">--</div>
   <div class="items" id="items">--</div>
   <div class="total" id="total">--</div>
-  <div class="countdown green" id="countdown">Auto-reject in 5:00</div>
+  <div class="countdown green" id="countdown">Auto-cancel in 5:00</div>
   <button class="accept-btn" id="acceptBtn">Accept Order</button>
+  <div class="reject-row">
+    <select id="rejectReason" class="reject-reason" aria-label="Reject reason">
+      <option value="">Reject reason&hellip;</option>
+      <option>Too busy right now</option>
+      <option>Out of stock</option>
+      <option>Closing soon</option>
+      <option>Cannot deliver to this address</option>
+      <option>Other</option>
+    </select>
+    <button class="reject-btn" id="rejectBtn" disabled>Reject</button>
+  </div>
 
   <script>
     const TOTAL_SECONDS = 5 * 60;
@@ -112,10 +156,14 @@
     let countdownInterval = null;
     let ringInterval = null;
     let accepted = false;
+    let rejected = false;
     let acceptResultTimeout = null;
+    let rejectResultTimeout = null;
 
     const countdownEl = document.getElementById('countdown');
     const acceptBtn = document.getElementById('acceptBtn');
+    const rejectBtn = document.getElementById('rejectBtn');
+    const rejectReasonEl = document.getElementById('rejectReason');
     const dismissBtn = document.getElementById('dismiss');
 
     let currentOrderId = null;
@@ -167,7 +215,7 @@
       remaining--;
       if (remaining < 0) remaining = 0;
 
-      countdownEl.textContent = 'Auto-reject in ' + formatTime(remaining);
+      countdownEl.textContent = 'Auto-cancel in ' + formatTime(remaining);
 
       // Urgency color transitions
       if (remaining <= 60) {
@@ -182,11 +230,13 @@
       if (remaining <= 0) {
         clearInterval(countdownInterval);
         stopRinging();
-        countdownEl.textContent = 'AUTO-REJECTED';
+        countdownEl.textContent = 'AUTO-CANCELLED';
         countdownEl.className = 'countdown rejected';
         acceptBtn.disabled = true;
-        acceptBtn.textContent = 'Rejected';
+        acceptBtn.textContent = 'Expired';
         acceptBtn.style.background = '#94a3b8';
+        rejectBtn.disabled = true;
+        rejectReasonEl.disabled = true;
         // Notify dashboard of auto-reject and hide window after 3 seconds
         if (window.electronAPI && currentOrderId) {
           window.electronAPI.dismissOrder({ id: currentOrderId });
@@ -200,12 +250,18 @@
     function startCountdown() {
       remaining = TOTAL_SECONDS;
       accepted = false;
+      rejected = false;
       if (acceptResultTimeout) { clearTimeout(acceptResultTimeout); acceptResultTimeout = null; }
-      countdownEl.textContent = 'Auto-reject in 5:00';
+      if (rejectResultTimeout) { clearTimeout(rejectResultTimeout); rejectResultTimeout = null; }
+      countdownEl.textContent = 'Auto-cancel in 5:00';
       countdownEl.className = 'countdown green';
       acceptBtn.disabled = false;
       acceptBtn.textContent = 'Accept Order';
       acceptBtn.style.background = '';
+      rejectReasonEl.value = '';
+      rejectReasonEl.disabled = false;
+      rejectBtn.disabled = true;
+      rejectBtn.textContent = 'Reject';
       if (countdownInterval) clearInterval(countdownInterval);
       countdownInterval = setInterval(updateCountdown, 1000);
       startRinging();
@@ -216,6 +272,8 @@
       acceptBtn.classList.add('accepted');
       countdownEl.textContent = 'Order accepted';
       countdownEl.className = 'countdown green';
+      rejectBtn.disabled = true;
+      rejectReasonEl.disabled = true;
       setTimeout(() => {
         if (window.electronAPI) window.electronAPI.hideBellWindow();
       }, 1200);
@@ -226,6 +284,7 @@
       acceptBtn.textContent = 'Retry Accept';
       acceptBtn.disabled = false;
       acceptBtn.style.background = '#dc2626';
+      rejectBtn.disabled = !rejectReasonEl.value;
       countdownEl.textContent = message || 'Accept failed — tap to retry';
       countdownEl.className = 'countdown red';
     }
@@ -278,6 +337,63 @@
           handleAcceptSuccess();
         } else {
           handleAcceptFailure(result.error || 'Accept failed — tap to retry');
+        }
+      });
+    }
+
+    // S1-04: Reject requires a reason from the short list. The button stays
+    // disabled until one is chosen, so Reject is never a one-tap accident.
+    rejectReasonEl.addEventListener('change', () => {
+      rejectBtn.disabled = !rejectReasonEl.value || accepted || rejected;
+    });
+
+    function handleRejectFailure(message) {
+      rejected = false;
+      acceptBtn.disabled = false;
+      acceptBtn.textContent = 'Accept Order';
+      rejectBtn.disabled = !rejectReasonEl.value;
+      rejectReasonEl.disabled = false;
+      countdownEl.textContent = message || 'Reject failed — tap to retry';
+      countdownEl.className = 'countdown red';
+    }
+
+    rejectBtn.addEventListener('click', () => {
+      if (rejected || accepted || !rejectReasonEl.value) return;
+      rejected = true;
+      clearInterval(countdownInterval);
+      stopRinging();
+      acceptBtn.disabled = true;
+      rejectBtn.disabled = true;
+      rejectReasonEl.disabled = true;
+      countdownEl.textContent = 'Rejecting…';
+      countdownEl.className = 'countdown amber';
+
+      if (window.electronAPI && currentOrderId) {
+        window.electronAPI.rejectOrder({ id: currentOrderId, reason: rejectReasonEl.value });
+      }
+
+      if (rejectResultTimeout) clearTimeout(rejectResultTimeout);
+      rejectResultTimeout = setTimeout(() => {
+        handleRejectFailure('No confirmation received — check the dashboard');
+      }, 15000);
+    });
+
+    if (window.electronAPI && window.electronAPI.onRejectOrderResult) {
+      window.electronAPI.onRejectOrderResult((result) => {
+        if (!result || result.id !== currentOrderId || !rejected) return;
+        if (rejectResultTimeout) {
+          clearTimeout(rejectResultTimeout);
+          rejectResultTimeout = null;
+        }
+        if (result.success) {
+          rejected = true;
+          countdownEl.textContent = 'Order rejected — refund in progress';
+          countdownEl.className = 'countdown rejected';
+          setTimeout(() => {
+            if (window.electronAPI) window.electronAPI.hideBellWindow();
+          }, 1200);
+        } else {
+          handleRejectFailure(result.error || 'Reject failed — tap to retry');
         }
       });
     }

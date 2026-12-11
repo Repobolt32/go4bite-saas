@@ -46,9 +46,14 @@ interface Row {
   customer_phone: string;
   total_amount: number;
   created_at: string;
+  payment_method: string;
+  payment_status: string;
+  paid_at: string | null;
   items: unknown;
   friendly_id: string;
 }
+
+const RELEASED_AT = new Date(Date.now() - 60_000).toISOString();
 
 const ROWS: Row[] = [
   {
@@ -58,7 +63,10 @@ const ROWS: Row[] = [
     customer_name: 'A Customer',
     customer_phone: '9876543210',
     total_amount: 200,
-    created_at: '2026-01-01T00:00:00.000Z',
+    created_at: RELEASED_AT,
+    payment_method: 'cod',
+    payment_status: 'pending',
+    paid_at: null,
     items: [],
     friendly_id: 'A-1',
   },
@@ -69,7 +77,10 @@ const ROWS: Row[] = [
     customer_name: 'B Customer',
     customer_phone: '9876543210',
     total_amount: 300,
-    created_at: '2026-01-02T00:00:00.000Z',
+    created_at: RELEASED_AT,
+    payment_method: 'cod',
+    payment_status: 'pending',
+    paid_at: null,
     items: [],
     friendly_id: 'B-1',
   },

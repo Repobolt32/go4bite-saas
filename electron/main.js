@@ -332,6 +332,16 @@ ipcMain.on('accept-order-result', (event, result) => {
   bellWindow?.webContents.send('accept-order-result-from-main', result);
 });
 
+// S1-04: Reject is a bell action. Forward it (with its reason) to the dashboard,
+// which calls ownerRejectOrder, and round-trip the real result back.
+ipcMain.on('reject-order', (event, orderData) => {
+  mainWindow?.webContents.send('reject-order-from-bell', orderData);
+});
+
+ipcMain.on('reject-order-result', (event, result) => {
+  bellWindow?.webContents.send('reject-order-result-from-main', result);
+});
+
 const printerService = require('./printer/printReceipt');
 
 ipcMain.handle('print-receipt', async (_event, kind, dto) => {

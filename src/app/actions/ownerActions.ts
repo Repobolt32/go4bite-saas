@@ -22,6 +22,7 @@ import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
 import { RETURN_FORCE_CLOSE_MINUTES, isCancellationFeeType, type CancellationFeeType } from '@/lib/cancellation';
+import { BELL_MESSAGES, isRejectionReason, resolveBellState } from '@/lib/orderBell';
 import { envInt } from '@/lib/envNumber';
 import { executeRefund } from '@/lib/refundExecution';
 import { runRefundRecovery } from '@/lib/refundRecovery';
@@ -162,16 +163,36 @@ export async function acceptOrder(orderId: string) {
     return { success: false, error: 'Invalid order ID' };
   }
 
-  // Fetch order
+  // S1-04: the owner acts only on the tenant in the request path.
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+
+  // Fetch order — tenant-scoped, so another tenant's id reads as not found.
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('id, order_status, lat, lng, total_amount, distance_km, duration_seconds, restaurant_id')
+    .select(
+      'id, order_status, lat, lng, total_amount, distance_km, duration_seconds, restaurant_id, payment_method, payment_status, paid_at, created_at'
+    )
     .eq('id', orderId)
-    .single();
+    .eq('restaurant_id', tenantId)
+    .maybeSingle();
 
-  if (fetchError || !order) return { success: false, error: 'Order not found' };
+  if (fetchError || !order) return { success: false, error: BELL_MESSAGES.notFound };
   if (order.order_status !== 'confirmed') {
-    return { success: false, error: 'Can only accept confirmed orders' };
+    return { success: false, error: BELL_MESSAGES.notConfirmed };
+  }
+
+  // Accept is refused inside the 30-second release window and after the bell.
+  const bell = resolveBellState(order);
+  if (bell.phase === 'pre_release') {
+    return { success: false, error: BELL_MESSAGES.releaseWindow };
+  }
+  if (bell.phase === 'expired') {
+    return { success: false, error: BELL_MESSAGES.afterBell };
+  }
+  if (bell.phase === 'invalid') {
+    return { success: false, error: BELL_MESSAGES.notConfirmed };
   }
 
   // Fetch prep time setting
@@ -215,12 +236,13 @@ export async function acceptOrder(orderId: string) {
       eta_minutes: durationSeconds ? calculateETA(durationSeconds, prepTimeMinutes) : null,
     })
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .eq('order_status', 'confirmed')
     .select()
     .single();
 
   if (updateError) return { success: false, error: updateError.message };
-  if (!updated) return { success: false, error: 'Order state changed — refresh and try again' };
+  if (!updated) return { success: false, error: BELL_MESSAGES.stateChanged };
 
   try {
     const mintRes = await mintPickupCode(
@@ -238,6 +260,104 @@ export async function acceptOrder(orderId: string) {
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
   void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+  return { success: true, data: updated };
+}
+
+/**
+ * S1-04: Reject at the bell. Available only on a released `confirmed` order,
+ * never inside the 30-second release window and never after the five-minute
+ * bell. Requires a reason from the short list, records owner attribution,
+ * cancels the order, and refunds an online payment in full. COD has nothing
+ * to refund.
+ */
+export async function ownerRejectOrder(orderId: string, reason: string) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+
+  if (!isValidUUID(orderId)) {
+    return { success: false, error: 'Invalid order ID' };
+  }
+
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  if (!trimmedReason || !isRejectionReason(trimmedReason)) {
+    return { success: false, error: BELL_MESSAGES.reasonRequired };
+  }
+
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+
+  const { data: order, error: fetchError } = await supabaseAdmin
+    .from('orders')
+    .select(
+      'id, order_status, payment_method, payment_status, paid_at, created_at, total_amount, restaurant_id, razorpay_payment_id'
+    )
+    .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
+    .maybeSingle();
+
+  if (fetchError || !order) return { success: false, error: BELL_MESSAGES.notFound };
+  if (order.order_status !== 'confirmed') {
+    return { success: false, error: BELL_MESSAGES.notConfirmed };
+  }
+
+  const bell = resolveBellState(order);
+  if (bell.phase === 'pre_release') {
+    return { success: false, error: BELL_MESSAGES.releaseWindow };
+  }
+  if (bell.phase === 'expired') {
+    return { success: false, error: BELL_MESSAGES.afterBell };
+  }
+  if (bell.phase === 'invalid') {
+    return { success: false, error: BELL_MESSAGES.notConfirmed };
+  }
+
+  // Owner rejection is a full refund; the customer never pays a fee here.
+  const isCod = order.payment_method === 'cod';
+  const moneyCaptured =
+    !isCod &&
+    (order.payment_status === 'paid' ||
+      order.payment_status === 'requires_refund' ||
+      (order.payment_status === 'pending' && !!order.razorpay_payment_id));
+  const refundAmount = moneyCaptured ? Math.max(0, Number(order.total_amount ?? 0)) : 0;
+
+  const { data: updated, error: updateError } = await supabaseAdmin
+    .from('orders')
+    .update({
+      order_status: 'cancelled',
+      cancelled_by: 'owner',
+      cancel_reason: trimmedReason,
+      delivered_at: null,
+      cancellation_stage: 0,
+      cancellation_fee_amount: 0,
+      cancellation_refund_amount: refundAmount,
+      ...(refundAmount > 0 ? { payment_status: 'requires_refund' } : {}),
+    })
+    .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
+    .eq('order_status', 'confirmed')
+    .select('id, payment_status')
+    .single();
+
+  if (updateError) return { success: false, error: updateError.message };
+  if (!updated) return { success: false, error: BELL_MESSAGES.stateChanged };
+
+  if (refundAmount > 0) {
+    try {
+      const refund = await executeRefund(orderId, refundAmount);
+      if (!refund.success) {
+        // The order is cancelled and flagged `requires_refund`; the cron retries
+        // with the stored amount, so this is never a failed rejection.
+        logger.error(`[ownerRejectOrder] Immediate refund failed for order ${orderId}:`, refund.error);
+      }
+    } catch (err) {
+      logger.error(`[ownerRejectOrder] Immediate refund threw for order ${orderId}:`, err);
+    }
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin/reports');
+  revalidatePath(`/track/order/${orderId}`);
   return { success: true, data: updated };
 }
 
@@ -1671,14 +1791,11 @@ export async function getConfirmedOrders() {
   const scope = await ownerReadTenant();
   if (!scope.ok) return { success: false, error: scope.error };
 
-  // Demo: 30-second grace period filter for confirmed orders (can be changed to 15s/30s later)
-  const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString();
   let queryBuilder = supabaseAdmin
     .from('orders')
     .select('*')
     .is('deleted_at', null)
-    .eq('order_status', 'confirmed')
-    .lte('created_at', thirtySecondsAgo);
+    .eq('order_status', 'confirmed');
 
   if (scope.tenantId) {
     queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
@@ -1686,7 +1803,31 @@ export async function getConfirmedOrders() {
 
   const { data } = await queryBuilder.order('created_at', { ascending: true });
 
-  return { success: true, data: data || [] };
+  // S1-04: only released orders ring, anchored on COALESCE(paid_at, created_at)
+  // for online orders and created_at for COD. Expired orders are left to
+  // auto-cancel and stop ringing.
+  const now = Date.now();
+  const ringing = (data ?? []).filter((order) => {
+    const row = order as {
+      payment_method?: string | null;
+      payment_status?: string | null;
+      paid_at?: string | null;
+      created_at?: string | null;
+    };
+    return (
+      resolveBellState(
+        {
+          payment_method: row.payment_method ?? null,
+          payment_status: row.payment_status ?? null,
+          paid_at: row.paid_at ?? null,
+          created_at: row.created_at ?? null,
+        },
+        now
+      ).phase === 'released'
+    );
+  });
+
+  return { success: true, data: ringing };
 }
 
 export async function getWeeklyRiderPayouts() {

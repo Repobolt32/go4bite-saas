@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   playNotificationSound: () => ipcRenderer.send('play-notification-sound'),
   acceptOrder: (orderData) => ipcRenderer.send('accept-order', orderData),
   reportAcceptResult: (result) => ipcRenderer.send('accept-order-result', result),
+  rejectOrder: (orderData) => ipcRenderer.send('reject-order', orderData),
+  reportRejectResult: (result) => ipcRenderer.send('reject-order-result', result),
   dismissOrder: (orderData) => ipcRenderer.send('dismiss-order', orderData),
   printReceipt: (kind, dto) => ipcRenderer.invoke('print-receipt', kind, dto),
   testPrint: (config) => ipcRenderer.invoke('test-print', config),
@@ -27,6 +29,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (event, data) => callback(data);
     ipcRenderer.on('accept-order-result-from-main', handler);
     return () => ipcRenderer.removeListener('accept-order-result-from-main', handler);
+  },
+  onRejectOrderFromBell: (callback) => {
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on('reject-order-from-bell', handler);
+    return () => ipcRenderer.removeListener('reject-order-from-bell', handler);
+  },
+  onRejectOrderResult: (callback) => {
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on('reject-order-result-from-main', handler);
+    return () => ipcRenderer.removeListener('reject-order-result-from-main', handler);
   },
   onDismissOrderFromBell: (callback) => {
     const handler = (event, data) => callback(data);

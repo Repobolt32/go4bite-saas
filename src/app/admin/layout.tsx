@@ -331,6 +331,37 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     }
   }, [push]);
 
+  // S1-04: Reject from the Electron bell popup, with the same server action.
+  useEffect(() => {
+    if (!getIsElectron()) return;
+    const api = getElectronAPI();
+    if (api && api.onRejectOrderFromBell) {
+      const unsubscribe = api.onRejectOrderFromBell(
+        async (orderData: { id: string; reason?: string }) => {
+          if (!orderData || !orderData.id) return;
+          try {
+            const { ownerRejectOrder } = await import('@/app/actions/ownerActions');
+            const result = await ownerRejectOrder(orderData.id, orderData.reason ?? '');
+            if (result.success) {
+              setConfirmedOrders(prev => prev.filter(o => o.id !== orderData.id));
+              notifiedOrderIdsRef.current.delete(orderData.id);
+              api.reportRejectResult?.({ id: orderData.id, success: true });
+            } else {
+              push('Failed to reject: ' + result.error, 'error');
+              api.reportRejectResult?.({ id: orderData.id, success: false, error: result.error });
+            }
+          } catch (err) {
+            const message =
+              err instanceof Error ? err.message : 'Network error — check connection and try again';
+            push('Failed to reject: ' + message, 'error');
+            api.reportRejectResult?.({ id: orderData.id, success: false, error: message });
+          }
+        }
+      );
+      return unsubscribe;
+    }
+  }, [push]);
+
   const handleAcceptFromBell = async (orderId: string) => {
     try {
       const { acceptOrder } = await import('@/app/actions/ownerActions');
@@ -344,6 +375,23 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Network error — check connection and try again';
       push('Failed to accept: ' + message, 'error');
+    }
+  };
+
+  // S1-04: Reject is a bell action (reason required, full refund online).
+  const handleRejectFromBell = async (orderId: string, reason: string) => {
+    try {
+      const { ownerRejectOrder } = await import('@/app/actions/ownerActions');
+      const result = await ownerRejectOrder(orderId, reason);
+      if (result.success) {
+        setConfirmedOrders(prev => prev.filter(o => o.id !== orderId));
+        notifiedOrderIdsRef.current.delete(orderId);
+      } else {
+        push('Failed to reject: ' + result.error, 'error');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Network error — check connection and try again';
+      push('Failed to reject: ' + message, 'error');
     }
   };
 
@@ -664,7 +712,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
         </section>
       </main>
-      <BellNotification orders={confirmedOrders} onAccept={handleAcceptFromBell} />
+      <BellNotification
+        orders={confirmedOrders}
+        onAccept={handleAcceptFromBell}
+        onReject={handleRejectFromBell}
+      />
     </div>
   );
 }

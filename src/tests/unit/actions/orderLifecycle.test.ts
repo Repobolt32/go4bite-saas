@@ -60,6 +60,18 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/tenant', () => ({
+  TenantResolutionError: class TenantResolutionError extends Error {},
+  requireTenant: vi.fn(async () => ({
+    id: '11111111-1111-4111-8111-111111111111',
+    slug: 'test',
+    name: 'Test',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  })),
+}));
+
 vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
 }));
@@ -892,9 +904,21 @@ describe('Order Lifecycle State Machine Tests', () => {
 
   // ─── 2. ownerAcceptOrder transitions ──────────────────────────────
   describe('ownerAcceptOrder', () => {
+    const releasedOrder = {
+      id: VALID_ORDER_ID,
+      order_status: 'confirmed',
+      payment_method: 'cod',
+      payment_status: 'pending',
+      paid_at: null,
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+    };
+
     it('should transition confirmed → preparing', async () => {
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: { ...releasedOrder, lat: 24.79, lng: 85.01, total_amount: 400 },
+        error: null,
+      });
       mocks.mockSingle
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'confirmed', lat: 24.79, lng: 85.01, total_amount: 400 }, error: null }) // SELECT lookup
         .mockResolvedValueOnce({ data: { prep_time_minutes: 20 }, error: null }) // settings lookup
         .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'preparing' }, error: null }); // UPDATE result
 
@@ -906,18 +930,18 @@ describe('Order Lifecycle State Machine Tests', () => {
     });
 
     it('should reject if not confirmed', async () => {
-      mocks.mockSingle.mockResolvedValueOnce({
-        data: { id: VALID_ORDER_ID, order_status: 'created', lat: null, lng: null, total_amount: 400 },
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: { ...releasedOrder, order_status: 'created', lat: null, lng: null, total_amount: 400 },
         error: null,
       });
 
       const result = await ownerAcceptOrder(VALID_ORDER_ID);
       expect(result.success).toBe(false);
-      expect(result.error).toBe('Can only accept confirmed orders');
+      expect(result.error).toBe('Only confirmed orders can be accepted or rejected.');
     });
 
     it('should reject if order not found', async () => {
-      mocks.mockSingle.mockResolvedValueOnce({ data: null, error: { message: 'Not found' } });
+      mocks.mockMaybeSingle.mockResolvedValueOnce({ data: null, error: { message: 'Not found' } });
 
       const result = await ownerAcceptOrder(VALID_ORDER_ID);
       expect(result.success).toBe(false);
@@ -933,19 +957,18 @@ describe('Order Lifecycle State Machine Tests', () => {
     });
 
     it('BUG-031/BUG-060: missing stored distance accepts via haversine estimate — zero Google calls', async () => {
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: {
+          ...releasedOrder,
+          lat: 24.79,
+          lng: 85.01,
+          total_amount: 400,
+          distance_km: null,
+          duration_seconds: null,
+        },
+        error: null,
+      });
       mocks.mockSingle
-        .mockResolvedValueOnce({
-          data: {
-            id: VALID_ORDER_ID,
-            order_status: 'confirmed',
-            lat: 24.79,
-            lng: 85.01,
-            total_amount: 400,
-            distance_km: null,
-            duration_seconds: null,
-          },
-          error: null,
-        }) // SELECT lookup
         .mockResolvedValueOnce({ data: { prep_time_minutes: 20 }, error: null }) // settings lookup
         .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'preparing' }, error: null }); // UPDATE result
 
