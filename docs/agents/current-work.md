@@ -7,12 +7,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `fix/s1-review-money` (off `master` at `2b2026aa`) — post-S1 `/code-review` money fixes.
-  All gates green locally; PR pending. The live DB suite and demo still need a clean throwaway
+- **Branch:** `master` at `75d9cc4e` (PR #43, the post-S1 `/code-review` money fixes) — clean.
+  All gates green locally and in CI. The live A-vs-B suite and demo still need a clean throwaway
   Supabase (the configured project is behind the S1 migrations), documented in
   `docs/agents/s1-verification.md`.
-- **Next step:** open/merge this PR, then close #11 once a clean-DB
-  `npm run demo:s1 -- --confirm-throwaway` transcript exists.
+- **Next step:** close #11 once a clean-DB `npm run demo:s1 -- --confirm-throwaway` transcript
+  exists; #41 and #42 are the remaining review debt.
 
 ## Landed on master
 
