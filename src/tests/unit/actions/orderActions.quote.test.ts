@@ -203,15 +203,17 @@ describe('quoteOrder (price preview — no DB write)', () => {
     if (!result.success) expect(result.error).toBe('Invalid menu items: Pizza');
   });
 
-  it('VC-1: a custom app_settings fee row overrides the default slabs', async () => {
+  it('S2-02: the tenant delivery_rate_per_km prices the quote (4 km -> 80 at ₹20/km)', async () => {
     const row = {
-      delivery_enabled: true, max_delivery_radius: 50,
-      delivery_fee_upto_2_km: '40', delivery_fee_upto_3_km: '50', delivery_fee_upto_5_km: '60',
-      delivery_fee_after_5_base: '20', delivery_fee_after_5_per_km: '9',
+      delivery_enabled: true,
+      max_delivery_radius: 50,
+      delivery_rate_per_km: '20',
     };
     svc.from.mockImplementation((table: string) => {
+      if (table === 'restaurant_settings_v2')
+        return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) };
       if (table === 'app_settings')
-        return { select: () => ({ eq: () => ({ single: async () => ({ data: row, error: null }) }) }) };
+        return { select: () => ({ eq: () => ({ single: async () => ({ data: { delivery_enabled: true, max_delivery_radius: 50 }, error: null }) }) }) };
       return chainFor(table);
     });
     dist.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 4, durationSeconds: 600 });
@@ -219,7 +221,28 @@ describe('quoteOrder (price preview — no DB write)', () => {
     expect(result.success).toBe(true);
     if (result.success) {
       expect(result.data.distance_km).toBe(4);
-      expect(result.data.delivery_fee).toBe(60);
+      expect(result.data.delivery_fee).toBe(80);
+    }
+  });
+
+  it('S2-02: the retired global slab columns cannot change the fee', async () => {
+    const globalRow = {
+      delivery_enabled: true,
+      max_delivery_radius: 50,
+      delivery_fee_upto_2_km: '999', delivery_fee_upto_3_km: '999',
+      delivery_fee_upto_5_km: '999', delivery_fee_after_5_base: '999',
+      delivery_fee_after_5_per_km: '999',
+    };
+    svc.from.mockImplementation((table: string) => {
+      if (table === 'app_settings')
+        return { select: () => ({ eq: () => ({ single: async () => ({ data: globalRow, error: null }) }) }) };
+      return chainFor(table);
+    });
+    dist.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 4, durationSeconds: 600 });
+    const result = await quoteOrder(validInput);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.delivery_fee).toBe(calculateDeliveryFee(4));
     }
   });
 });

@@ -461,7 +461,7 @@ authMocks.verifyCustomerSession.mockReset();
       expect(rpcCall.p_order.discount_amount).toBe(200);
     });
 
-    it('should apply free_delivery offer when order meets threshold', async () => {
+    it('S2-02: ignores a free_delivery offer and keeps the tenant fee', async () => {
       mocks.mockEq.mockImplementation(() => {
         if (currentTable === 'offers') {
           return Promise.resolve({
@@ -476,10 +476,11 @@ authMocks.verifyCustomerSession.mockReset();
       expect(result.success).toBe(true);
 
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
-      expect(rpcCall.p_order.delivery_fee).toBe(0);
+      // 2.5 km at the default ₹12/started-km => 3 × 12 = 36; never zeroed.
+      expect(rpcCall.p_order.delivery_fee).toBe(36);
     });
 
-    it('should not apply free_delivery when order below threshold', async () => {
+    it('S2-02: drops any legacy free_delivery offer regardless of threshold', async () => {
       mocks.mockEq.mockImplementation(() => {
         if (currentTable === 'offers') {
           return Promise.resolve({
@@ -494,8 +495,7 @@ authMocks.verifyCustomerSession.mockReset();
       expect(result.success).toBe(true);
 
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
-      // 2.5km â†’ delivery fee = 35 (UPTO_3KM slab)
-      expect(rpcCall.p_order.delivery_fee).toBe(35);
+      expect(rpcCall.p_order.delivery_fee).toBe(36);
     });
 
     it('should not apply expired offers', async () => {
@@ -530,11 +530,11 @@ authMocks.verifyCustomerSession.mockReset();
 
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
       expect(rpcCall.p_order.discount_amount).toBe(0);
-      expect(rpcCall.p_order.delivery_fee).toBe(35);
+      expect(rpcCall.p_order.delivery_fee).toBe(36);
       expect(rpcCall.p_order.applied_offers).toBeNull();
     });
 
-    it('should apply both discount and free_delivery simultaneously', async () => {
+    it('applies the discount but never the free_delivery offer', async () => {
       mocks.mockEq.mockImplementation(() => {
         if (currentTable === 'offers') {
           return Promise.resolve({
@@ -553,8 +553,8 @@ authMocks.verifyCustomerSession.mockReset();
 
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
       expect(rpcCall.p_order.discount_amount).toBe(40);
-      expect(rpcCall.p_order.delivery_fee).toBe(0);
-      expect(rpcCall.p_order.applied_offers).toHaveLength(2);
+      expect(rpcCall.p_order.delivery_fee).toBe(36);
+      expect(rpcCall.p_order.applied_offers).toHaveLength(1);
     });
 
     it('passes the deployment tenant as p_restaurant_id (VC-5: env resolves)', async () => {
@@ -1282,7 +1282,7 @@ authMocks.verifyCustomerSession.mockReset();
 
       expect(result.success).toBe(true);
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
-      expect(rpcCall.p_order.total_amount).toBe(435); // 400 items + 35 delivery fee (2.5km mock)
+      expect(rpcCall.p_order.total_amount).toBe(436); // 400 items + 36 delivery fee (2.5 km at ₹12)
     });
 
     it('should reject order with zero quantity item', async () => {

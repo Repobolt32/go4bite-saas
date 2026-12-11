@@ -362,20 +362,15 @@ describe('offerActions.updateOffer label regen (BUG-029)', () => {
     );
   });
 
-  it('regenerates label when only type changes', async () => {
+  it('refuses to change an offer to free_delivery (S2-02 disabled)', async () => {
     const existing = { type: 'discount_percent', config: { percent: 10 }, active: false };
-    mocks.mockSingle
-      .mockResolvedValueOnce({ data: existing, error: null })
-      .mockResolvedValueOnce({ data: { id: validId }, error: null });
+    mocks.mockSingle.mockResolvedValueOnce({ data: existing, error: null });
 
     const result = await updateOffer(validId, { type: 'free_delivery', config: { threshold: 200 } });
 
-    expect(result.success).toBe(true);
-    expect(mocks.mockUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        label: 'Free delivery on ₹200+',
-      })
-    );
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/free-delivery offers are disabled/i);
+    expect(mocks.mockUpdate).not.toHaveBeenCalled();
   });
 
   it('explicit label override still wins over regen', async () => {

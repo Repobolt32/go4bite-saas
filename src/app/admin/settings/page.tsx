@@ -6,7 +6,6 @@ import LocationSettingsForm from '@/components/admin/LocationSettingsForm';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
 import PrinterSettingsTab from '@/components/admin/PrinterSettingsTab';
 import OrderSettingsForm from '@/components/admin/OrderSettingsForm';
-import PayoutSettingsForm from '@/components/admin/PayoutSettingsForm';
 import DeliverySettingsForm from '@/components/admin/DeliverySettingsForm';
 import TotpSettings from '@/components/admin/TotpSettings';
 import Link from 'next/link';
@@ -149,7 +148,15 @@ export default async function AdminSettingsPage({
         </>
       )}
       {activeTab === 'orders' && <OrderSettingsForm />}
-      {activeTab === 'payout' && <PayoutSettingsForm />}
+      {activeTab === 'payout' && (
+        <div className="max-w-xl space-y-3 bg-white p-6 rounded-2xl border border-slate-200">
+          <h2 className="font-heading text-xl font-bold tracking-tight text-slate-900">Rider payout</h2>
+          <p className="text-sm text-slate-500">
+            The rider&apos;s pay now equals the customer&apos;s delivery fee — one number, with no separate
+            payout formula. Set it under <Link href="/admin/settings?tab=delivery" className="font-bold text-primary">Delivery &amp; fees</Link>.
+          </p>
+        </div>
+      )}
       {activeTab === 'delivery' && <DeliverySettingsForm />}
       {activeTab === 'printer' && <PrinterSettingsTab />}
       {activeTab === 'payments' && <PaymentsSettingsForm />}

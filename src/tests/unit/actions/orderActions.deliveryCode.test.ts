@@ -49,6 +49,7 @@ vi.mock('@/lib/deliveryFeeConfig', () => ({
 
 vi.mock('@/lib/deliveryFee', () => ({
   calculateDeliveryFee: vi.fn(() => 35),
+  deliveryFeeConfigFromRow: vi.fn(() => ({ perKmRate: 12 })),
 }));
 
 vi.mock('@/lib/validation', async (importOriginal) => {

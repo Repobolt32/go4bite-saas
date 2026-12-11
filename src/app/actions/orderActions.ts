@@ -36,7 +36,6 @@ import { getLicenseState } from '@/lib/license';
 import { computeOrderCancellation, resolveCancelStage } from '@/lib/cancellation';
 import { loadCancellationPolicy } from '@/lib/orderSettings';
 import {
-  getDeploymentTenantId,
   resolveRazorpayCredentials,
   PaymentTenantError,
 } from '@/lib/razorpayCredentials';
@@ -235,13 +234,13 @@ async function computeOrderPricing(
       tenant
         .select(
           'restaurant_settings_v2',
-          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius'
+          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km'
         )
         .maybeSingle(),
       legacySettingsPromise,
       supabaseAdmin
         .from('app_settings')
-        .select('delivery_enabled, max_delivery_radius, delivery_fee_upto_2_km, delivery_fee_upto_3_km, delivery_fee_upto_5_km, delivery_fee_after_5_base, delivery_fee_after_5_per_km')
+        .select('delivery_enabled, max_delivery_radius')
         .eq('id', 'global')
         .single(),
       tenant.select('restaurant_profile', 'tax_enabled, gst_rate').maybeSingle(),
@@ -319,7 +318,8 @@ async function computeOrderPricing(
     if (offer.start_time && now < new Date(offer.start_time)) return false;
     if (offer.end_time && now > new Date(offer.end_time)) return false;
     return true;
-  }).map(o => ({ id: o.id, type: o.type as 'discount_percent' | 'free_delivery', config: o.config as { percent?: number; max_amount?: number; threshold?: number } }));
+  }).filter((offer) => offer.type !== 'free_delivery')
+    .map(o => ({ id: o.id, type: o.type as 'discount_percent' | 'free_delivery', config: o.config as { percent?: number; max_amount?: number; threshold?: number } }));
 
   // Operating hours and minimum order come from the order tenant's settings.
   // The deployment-only legacy singleton is a fallback for deployments that
@@ -330,6 +330,7 @@ async function computeOrderPricing(
     close_time?: string | null;
     delivery_enabled?: boolean | null;
     max_delivery_radius?: number | string | null;
+    delivery_rate_per_km?: number | string | null;
   } | null;
 
   if (tenantSettings) {
@@ -346,7 +347,12 @@ async function computeOrderPricing(
   // Delivery availability: the global app_settings switch remains a
   // deployment-wide kill switch; the tenant's own v2 setting can also pause.
   const { data: appSettings } = appSettingsRes;
-  const feeConfig = appSettings ? deliveryFeeConfigFromRow(appSettings) : undefined;
+  // S2-02: the rate is the order tenant's own setting, never the deployment
+  // singleton. `tenantSettings` already falls back to the legacy row only for
+  // the deployment bridge; another tenant never inherits it.
+  const feeConfig = deliveryFeeConfigFromRow(
+    tenantSettings as Record<string, unknown> | null,
+  );
 
   if (appSettings && appSettings.delivery_enabled === false) {
     logger.warn('[createOrder] FAILURE: Delivery is disabled in app_settings');

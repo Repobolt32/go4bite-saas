@@ -1283,7 +1283,7 @@ describe('Order Lifecycle State Machine Tests', () => {
   // ─── 5. riderAcceptOrder transitions ──────────────────────────────
   describe('riderAcceptOrder', () => {
     it('should assign rider to order when order is preparing or ready', async () => {
-      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01 };
+      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, delivery_fee: 63 };
       const mockRider = { phone: '8888888888' };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 
@@ -1309,7 +1309,7 @@ describe('Order Lifecycle State Machine Tests', () => {
 
       const result = await riderAcceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
       expect(result.success).toBe(true);
-      // payout slab for 5.2 km = ceil(12 × 5.2) = 63
+      // S2-02: earning is the order's stored delivery fee.
       expect((result as { earning: number }).earning).toBe(63);
     });
 

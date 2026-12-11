@@ -122,6 +122,7 @@ async function main() {
   'supabase/migrations/20261211000001_auto_cancel_bell_anchor.sql',
   'supabase/migrations/20261211000002_auto_cancel_preserve_refund_state.sql',
   'supabase/migrations/20261211000003_rider_membership_join_codes.sql',
+  'supabase/migrations/20261211000004_delivery_rate_per_km.sql',
 ];
 
   // Drop old settle_rider_week if return type differed

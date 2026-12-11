@@ -8,7 +8,7 @@ import { isValidLatLng } from '@/lib/validation';
 import { fetchQuoteLegRouteCached, legRouteKey, quoteLegKey } from '@/lib/tripRouteCache';
 import { getGoogleMapsRouteData } from '@/lib/distanceRoutes';
 import { haversineKm } from '@/lib/batch';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { getRequestTenant, resolveOrderTenantId } from '@/lib/requestTenant';
 import { tenantDb } from '@/lib/tenantDb';
 
 /** Each cache miss can bill a Compute Routes request; cap pin-drops per caller. */
@@ -48,8 +48,8 @@ export async function quoteDeliveryFee(
   }
   const [
     { getCachedRestoCoordinatesFromDb },
-    { calculateDeliveryFee },
-    { getCachedDeliveryFeeConfig, getCachedMaxDeliveryRadiusKm },
+    { calculateDeliveryFee, DEFAULT_DELIVERY_FEE_CONFIG },
+    { getCachedTenantDeliveryFeeConfig, getCachedMaxDeliveryRadiusKm },
   ] = await Promise.all([
     import('@/lib/restoLocation'),
     import('@/lib/deliveryFee'),
@@ -95,7 +95,17 @@ export async function quoteDeliveryFee(
   if (radiusKm !== null && haversineKm(origin, { lat, lng }) > radiusKm) {
     return { success: false, error: 'outside_delivery_area' };
   }
-  const feeConfig = await getCachedDeliveryFeeConfig();
+  // S2-02: quote with the same tenant rate checkout will store. An apex
+  // request resolves the deployment bridge, exactly like createOrder.
+  let orderTenantId: string | null = null;
+  try {
+    orderTenantId = await resolveOrderTenantId();
+  } catch (err) {
+    logger.warn('[quoteDeliveryFee] order tenant resolution failed; using default rate', err);
+  }
+  const feeConfig = orderTenantId
+    ? await getCachedTenantDeliveryFeeConfig(orderTenantId)
+    : DEFAULT_DELIVERY_FEE_CONFIG;
   const exactKey = legRouteKey(origin, { lat, lng });
   const route = await fetchQuoteLegRouteCached(quoteLegKey(origin, { lat, lng }), exactKey, () =>
     getGoogleMapsRouteData(origin.lat, origin.lng, lat, lng)
