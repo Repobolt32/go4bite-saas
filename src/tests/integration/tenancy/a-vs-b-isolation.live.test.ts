@@ -642,17 +642,22 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(Number(stored.cancellation_refund_amount)).toBe(310);
       // refund = paid - fee; the delivery fee is included, not retained.
       expect(Number(stored.cancellation_refund_amount)).toBe(Number(stored.total_amount) - 30);
+      // Accept had stored the delivery fee as the earning; stage 2 clears it so
+      // the settlement can never pay a trip that never started.
+      expect(Number(stored.rider_earning)).toBe(0);
 
       // No return obligation and no return code is created at stage 2.
-      const { data: returns } = await admin
+      const { data: returns, error: returnsError } = await admin
         .from('order_returns')
         .select('id')
         .eq('order_id', orderId);
+      expect(returnsError).toBeNull();
       expect(returns ?? []).toHaveLength(0);
-      const { data: otps } = await admin
+      const { data: otps, error: otpsError } = await admin
         .from('order_return_otps')
         .select('order_id')
         .eq('order_id', orderId);
+      expect(otpsError).toBeNull();
       expect(otps ?? []).toHaveLength(0);
 
       // The rider is paid nothing: no aggregate credit.
@@ -673,7 +678,9 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         order_status: 'out_for_delivery',
         accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
         rider_id: riderId,
-        rider_earning: 45,
+        // Deliberately wrong: the cancel must rewrite this to the delivery fee
+        // (45), so the assertion proves the settlement line was written here.
+        rider_earning: 5,
         delivery_fee: 45,
         total_amount: 360,
         tax_amount: 15,

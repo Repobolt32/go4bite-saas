@@ -275,8 +275,8 @@ test('A6|A8|A5 — admin: combine, payouts panel, settle, reports', async ({ pag
   console.log('AC-A5 PASS — settlement 6|238|0|238, ledger 238, SETTLEMENTS-OK: 0 mismatches');
 });
 
-test('A7 — stage-3 cancellation writes the return leg and settles with zero bonus', async ({ page }) => {
-  await db.query(RESET_DEFAULTS); // defaults: a 4.0 km return leg pays 48
+test('A7 — stage-3 cancellation creates the return with no return-leg pay', async ({ page }) => {
+  await db.query(RESET_DEFAULTS);
   await wipeNonDelivered(); // test 5's combine leaves its batched stops active; the 2-active cap must not trip
   const ins = await db.query<{ id: string }>("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at) VALUES ('ACC_PAYOUT_RETURN', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'out_for_delivery', $2, 48, 4.0, now()) RETURNING id", [CUSTOMER_PHONE, riderId]);
   const orderId = ins.rows[0].id;
@@ -292,8 +292,8 @@ test('A7 — stage-3 cancellation writes the return leg and settles with zero bo
   await expect.poll(async () => {
     const res = await db.query<{ v: string | null }>('SELECT return_leg_earning::int::text AS v FROM public.order_returns WHERE order_id = $1', [orderId]);
     return res.rows[0]?.v ?? 'NULL';
-  }, { timeout: 60_000 }).toBe('48');
-  console.log('AC-A7 PASS (1/2) — order_returns.return_leg_earning = 48');
+  }, { timeout: 60_000 }).toBe('0');
+  console.log('AC-A7 PASS (1/2) — order_returns.return_leg_earning = 0 (ADR-0003/0005: no return-leg pay)');
 
   await page.context().addCookies([{ name: 'admin_session', value: await mintAdminToken(), domain: 'localhost', path: '/', httpOnly: true }]);
   page.on('dialog', (dialog) => { void dialog.accept(); });
@@ -303,5 +303,5 @@ test('A7 — stage-3 cancellation writes the return leg and settles with zero bo
     const res = await db.query<{ v: string | null }>("SELECT total_deliveries::int::text || '|' || total_earnings::int::text || '|' || total_bonus::int::text || '|' || total_amount::int::text AS v FROM public.rider_settlements WHERE rider_id = $1 ORDER BY week_start DESC LIMIT 1", [riderId]);
     return res.rows[0]?.v ?? 'NULL';
   }, { timeout: 60_000 }).toBe(`${deliveredCount}|${deliveredEarnings + 48}|0|${deliveredEarnings + 48}`);
-  console.log(`AC-A7 PASS (2/2) — settlement includes the 48 return leg (${deliveredCount}|${deliveredEarnings + 48}|0|${deliveredEarnings + 48}); total_bonus stays 0`);
+  console.log(`AC-A7 PASS (2/2) — settlement pays the order's stored delivery earning once (${deliveredCount}|${deliveredEarnings + 48}|0|${deliveredEarnings + 48}); no return-leg pay, total_bonus stays 0`);
 });

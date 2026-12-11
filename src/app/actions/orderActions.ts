@@ -1369,11 +1369,21 @@ export async function cancelOrder(orderId: string, reason?: string) {
     // S2-06 (ADR-0003/0005): a dispatched cancel pays the rider the order's
     // delivery fee once. `rider_earning` is the settlement line the weekly
     // payout reads, so persist the same stored fee checkout charged. Only
-    // overwrite it when a real delivery fee exists, so a legacy row keeps its
-    // known earning. Stage 2 pays the rider nothing.
+    // overwrite it when a positive fee exists: `Number(null) === 0`, so the
+    // `!= null` branch is what protects a legacy row's known earning. A
+    // customer stage-2 cancel pays the rider nothing, so clear the earning
+    // accept stored — the settlement must not pay a trip that never started.
     const deliveryFeeRupees = Number(order.delivery_fee);
-    if (stage === 3 && order.rider_id && Number.isFinite(deliveryFeeRupees)) {
+    if (
+      stage === 3 &&
+      order.rider_id &&
+      order.delivery_fee != null &&
+      Number.isFinite(deliveryFeeRupees) &&
+      deliveryFeeRupees > 0
+    ) {
       updatePayload.rider_earning = deliveryFeeRupees;
+    } else if (stage === 2 && order.rider_id) {
+      updatePayload.rider_earning = 0;
     }
     // BUG-4/BUG-5: one atomic decision for the money state, folded into the
     // primary write. `requires_refund` only when a refund is actually owed
