@@ -128,6 +128,23 @@ describe('S1-05 cancellation policy', () => {
     );
   });
 
+  it('fails open to percentage 40 when the stored fee value is NULL or blank', () => {
+    // Number(null) === 0, so a nullable column must be rejected explicitly —
+    // otherwise a NULL row silently undercharges to 0 instead of the default.
+    expect(normalizeCancellationPolicy({ type: 'percentage', value: null })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'flat', value: null })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'flat', value: '' })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'flat', value: '   ' })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+  });
+
   it('default policy charges 40% of the discounted food subtotal (ex-GST)', () => {
     // Food 200 - discount 20 = 180; 40% = 72.
     const fee = computeCancellationFee({

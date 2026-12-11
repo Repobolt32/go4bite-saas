@@ -384,6 +384,59 @@ describe('Order Lifecycle State Machine Tests', () => {
       });
     });
 
+    it('COD cancel stores no fee and no refund so the two audit fields agree', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'preparing',
+            payment_status: 'pending',
+            payment_method: 'cod',
+            customer_phone: CUSTOMER_PHONE,
+            rider_id: null,
+            created_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            total_amount: 240,
+            items: [{ price: 200, quantity: 1 }],
+            delivery_fee: 40,
+            discount_amount: 0,
+            restaurant_id: 't1',
+            distance_km: 3,
+            batch_id: null,
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'cancelled',
+            payment_status: 'pending',
+            cancelled_by: 'customer',
+          },
+          error: null,
+        });
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: { cancellation_fee_type: 'percentage', cancellation_fee: 40 },
+        error: null,
+      });
+
+      const result = await cancelOrder(VALID_ORDER_ID, 'Changed my mind');
+
+      expect(result.success).toBe(true);
+      // Nothing was captured: both audit fields must be 0, not fee 0 + refund 240.
+      expect(mocks.mockUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cancellation_stage: 1,
+          cancellation_fee_amount: 0,
+          cancellation_refund_amount: 0,
+        }),
+      );
+      expect(refundMocks.executeRefund).not.toHaveBeenCalled();
+      expect(result.data).toMatchObject({
+        cancellation_fee_amount: 0,
+        cancellation_refund_amount: 0,
+      });
+    });
+
     it('applies the percentage policy to the discounted food subtotal and stores the same fee', async () => {
       mocks.mockSingle
         .mockResolvedValueOnce({
