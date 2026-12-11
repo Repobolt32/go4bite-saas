@@ -9,16 +9,24 @@ const TENANT_TABLES = [
   'addon_items',
   'attributes',
   'categories',
+  'customers',
   'items',
   'menu_items',
   'offers',
+  // S1 order graph: every order and its money/child rows belongs to one tenant.
+  'order_items',
+  'order_pickup_codes',
+  'order_returns',
+  'orders',
+  'payments',
   'restaurant_settings_v2',
   'taxes',
   'variations',
 ];
 
-// Tenant RPCs must accept p_restaurant_id. Empty until M7 rewrites the RPC surface.
-const TENANT_RPCS = [];
+// Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
+// later S1 ticket adds its lifecycle RPC here.
+const TENANT_RPCS = ['create_order_with_items'];
 
 // Pre-approved debt, each with its conversion phase. Converted in P2+; remove
 // an entry in the same change that converts the file. Never add one without a
@@ -30,6 +38,7 @@ const DEBT_ALLOWLIST = new Map([
   ['src/app/actions/offerActions.ts', 'P2 (offers surface)'],
   ['src/app/actions/orderActions.ts', 'P2 (order graph)'],
   ['src/app/actions/ratingActions.ts', 'P2 (order graph)'],
+  ['src/lib/pickupCode.ts', 'P3 (upsert writes restaurant_id; close is by order id)'],
   ['src/lib/tenantDb.ts', 'gatekeeper itself'],
 ]);
 
