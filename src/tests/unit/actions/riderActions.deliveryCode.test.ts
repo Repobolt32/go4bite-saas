@@ -66,6 +66,7 @@ import { hashDeliveryCode } from '@/lib/deliveryCode';
 
 const ORDER_ID = '11111111-1111-4111-8111-111111111111';
 const RIDER_ID = '22222222-2222-4222-8222-222222222222';
+const TENANT_ID = '33333333-3333-4333-8333-333333333333';
 const DEST = { lat: 24.79, lng: 85.01 };
 const FIXED_NOW = new Date('2026-11-27T10:00:00.000Z');
 
@@ -75,7 +76,10 @@ function installPermissiveDb(overrides: {
   order?: Partial<Row>;
   riderLocation?: Partial<Row>;
 } = {}) {
-  const riderExistsRow = { id: RIDER_ID };
+  const riderExistsRow = {
+    id: RIDER_ID,
+    rider_memberships: [{ id: 'membership-1', restaurant_id: TENANT_ID, status: 'active' }],
+  };
   const riderGeoRow = {
     current_location: { lat: 24.7901, lng: 85.0101 },
     location_updated_at: new Date(FIXED_NOW.getTime() - 10_000).toISOString(),
@@ -85,6 +89,8 @@ function installPermissiveDb(overrides: {
     rider_id: RIDER_ID,
     order_status: 'out_for_delivery',
     rider_earning: 41,
+    delivery_fee: 41,
+    restaurant_id: TENANT_ID,
     distance_km: 2.5,
     batch_id: null,
     batch_index: null,
@@ -157,6 +163,7 @@ describe('VC-4.2: rider path cannot bypass delivery handover code', () => {
     expect(res.error).toMatch(/3 attempts remaining/i);
     expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
     expect(mocks.mockRpc).toHaveBeenCalledWith('verify_delivery_code', {
+      p_restaurant_id: TENANT_ID,
       p_order_id: ORDER_ID,
       p_rider_id: RIDER_ID,
       p_code_hash: hashDeliveryCode('999999', ORDER_ID),
@@ -189,7 +196,7 @@ describe('VC-4.2: rider path cannot bypass delivery handover code', () => {
     expect(mocks.mockRpc).not.toHaveBeenCalledWith('deliver_order', expect.anything());
   });
 
-  it('calls deliver_order once with the exact payout payload after verify_delivery_code returns ok', async () => {
+  it('calls deliver_order once with the tenant after verify_delivery_code returns ok', async () => {
     installPermissiveDb();
     mocks.mockRpc
       .mockResolvedValueOnce({
@@ -202,14 +209,15 @@ describe('VC-4.2: rider path cannot bypass delivery handover code', () => {
 
     expect(res).toEqual({ success: true });
     expect(mocks.mockRpc).toHaveBeenNthCalledWith(1, 'verify_delivery_code', {
+      p_restaurant_id: TENANT_ID,
       p_order_id: ORDER_ID,
       p_rider_id: RIDER_ID,
       p_code_hash: hashDeliveryCode('246810', ORDER_ID),
     });
     expect(mocks.mockRpc).toHaveBeenNthCalledWith(2, 'deliver_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_id: ORDER_ID,
       p_rider_id: RIDER_ID,
-      p_rider_earning: 41,
     });
   });
 
@@ -247,9 +255,9 @@ describe('VC-4.2: rider path cannot bypass delivery handover code', () => {
     expect(res).toEqual({ success: true });
     expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
     expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_id: ORDER_ID,
       p_rider_id: RIDER_ID,
-      p_rider_earning: 41,
     });
   });
 });

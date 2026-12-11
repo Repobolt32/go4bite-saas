@@ -721,19 +721,61 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
     return { success: false, error: 'Give a short reason (3–500 characters) for the audit trail.' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, rider_earning, delivery_fee, distance_km, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method')
+  // S2-05: delivery is scoped to the server-resolved tenant. A slug route uses
+  // the path tenant; an apex admin keeps the deployment bridge (the proxy still
+  // serves it until P6). An unknown slug fails closed. A cross-tenant id is
+  // indistinguishable from a missing one.
+  let tenantId: string;
+  try {
+    const tenantRes = await resolveOrderTenant();
+    if (!tenantRes) return { success: false, error: 'Unknown restaurant' };
+    tenantId = tenantRes.tenantId;
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: 'Unknown restaurant' };
+    }
+    throw err;
+  }
+
+  type DeliveryOrderRow = {
+    id: string;
+    order_status: string;
+    rider_id: string | null;
+    rider_earning: number | null;
+    delivery_fee: number | null;
+    distance_km: number | null;
+    pickup_otp_verified_at: string | null;
+    delivery_override_at: string | null;
+    delivery_override_reason: string | null;
+    delivery_override_by: string | null;
+    batch_id: string | null;
+    batch_index: number | null;
+    lat: number | null;
+    lng: number | null;
+    payment_method: string | null;
+    restaurant_id: string | null;
+  };
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select(
+      'orders',
+      'id, order_status, rider_id, rider_earning, delivery_fee, distance_km, pickup_otp_verified_at, delivery_override_at, delivery_override_reason, delivery_override_by, batch_id, batch_index, lat, lng, payment_method, restaurant_id',
+    )
     .eq('id', orderId)
     .single();
+  const order = orderData as unknown as DeliveryOrderRow | null;
 
-  if (fetchError || !order) return { success: false, error: 'Order not found' };
+  if (
+    fetchError ||
+    !order ||
+    (order as { restaurant_id?: string | null }).restaurant_id !== tenantId
+  ) {
+    return { success: false, error: 'Order not found' };
+  }
   if (order.order_status === 'delivered') {
     if (order.delivery_override_at) return { success: true };
     // Settled in an earlier attempt but the audit stamp write failed/crashed.
-    const { error: stampError } = await supabaseAdmin
-      .from('orders')
-      .update({
+    const { error: stampError } = await tenantDb(tenantId)
+      .update('orders', {
         delivery_override_at: new Date().toISOString(),
         delivery_override_reason: trimmedReason,
         delivery_override_by: 'owner',
@@ -758,32 +800,33 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
   }
 
   if (order.batch_id && order.batch_index === 2) {
-    const { data: firstStop } = await supabaseAdmin
-      .from('orders')
-      .select('order_status')
+    const { data: firstStopData } = await tenantDb(tenantId)
+      .select('orders', 'order_status')
       .eq('batch_id', order.batch_id)
       .eq('batch_index', 1)
       .single();
+    const firstStop = firstStopData as unknown as { order_status: string } | null;
     if (!firstStop || firstStop.order_status !== 'delivered') {
       return { success: false, error: 'Batch: deliver stop 1 first' };
     }
   }
 
-  // S2-02: pay is the order's stored delivery fee; no separate payout formula.
-  const storedEarning = Number(order.rider_earning ?? 0);
+  // S2-05: pay is the order's stored delivery fee — exactly what the customer
+  // was charged. Only a legacy null-fee row falls back to its stored earning.
+  // The RPC recomputes the same rule; this early check gives a clear message.
   const storedFee = order.delivery_fee != null ? Number(order.delivery_fee) : null;
-  const deliveryEarning = storedEarning > 0
-    ? storedEarning
-    : (storedFee != null && Number.isFinite(storedFee) ? storedFee : null);
+  const storedEarning = order.rider_earning != null ? Number(order.rider_earning) : null;
+  const deliveryEarning = storedFee != null && Number.isFinite(storedFee) && storedFee > 0
+    ? storedFee
+    : (storedEarning != null && Number.isFinite(storedEarning) && storedEarning > 0 ? storedEarning : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
 
   // Same settlement RPC as the rider path — credits and audit stamp happen atomically.
-  const { error: deliverError } = await supabaseAdmin.rpc('deliver_order', {
+  const { error: deliverError } = await tenantDb(tenantId).rpc('deliver_order', {
     p_order_id: orderId,
     p_rider_id: order.rider_id,
-    p_rider_earning: deliveryEarning,
     p_override_reason: trimmedReason,
     p_override_by: 'owner',
   });
@@ -792,12 +835,19 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
     const isStateRefusal =
       deliverError.message === 'Order not found or delivery proof missing' ||
       deliverError.message === 'Delivery code required';
-    return {
-      success: false,
-      error: isStateRefusal
-        ? 'Delivery not recorded — order state or delivery proof changed. Refresh and try again.'
-        : deliverError.message,
-    };
+    if (isStateRefusal) {
+      return {
+        success: false,
+        error: 'Delivery not recorded — order state or delivery proof changed. Refresh and try again.',
+      };
+    }
+    if (deliverError.message === 'Delivery pay unavailable') {
+      return {
+        success: false,
+        error: 'Delivery pay unavailable — ask the owner to re-dispatch this order',
+      };
+    }
+    return { success: false, error: deliverError.message };
   }
 
   revalidatePath('/admin/orders');

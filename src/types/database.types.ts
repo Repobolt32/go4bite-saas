@@ -1143,9 +1143,7 @@ isOneToOne: false
 { Args: { "": string }; Returns: string
                            },
 "deliver_order":
-{ Args: { "p_order_id": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
-                           } |
-{ Args: { "p_order_id": string,"p_override_by": string,"p_override_reason": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
+{ Args: { "p_order_id": string,"p_override_by"?: string,"p_override_reason"?: string,"p_restaurant_id": string,"p_rider_id": string }; Returns: undefined
                            },
 "disconnect_rider_membership":
 { Args: { "p_restaurant_id": string,"p_rider_id": string }; Returns: {
@@ -1213,7 +1211,7 @@ isOneToOne: false
 { Args: { "p_notes": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
                            },
 "verify_delivery_code":
-{ Args: { "p_code_hash": string,"p_order_id": string,"p_rider_id": string }; Returns: {
+{ Args: { "p_code_hash": string,"p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
               "attempts_remaining": number,"locked_until": string,"status": string
             }[]
                            },

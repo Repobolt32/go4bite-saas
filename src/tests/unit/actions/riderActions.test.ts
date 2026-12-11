@@ -1360,6 +1360,16 @@ describe('riderActions', () => {
 
   // ─── markOrderAsDeliveredRider ─────────────────────────────────────
   describe('markOrderAsDeliveredRider', () => {
+    // S2-05 delivery reads chain two restaurant-scoped filters before .single;
+    // this chain tolerates any number of .eq() calls.
+    function orderFetch(data: unknown, error: unknown = null) {
+      const node: Record<string, unknown> = {
+        single: () => Promise.resolve({ data, error }),
+      };
+      node.eq = () => node;
+      return { select: () => node };
+    }
+
     it('should reject when rider session is invalid', async () => {
       mocks.mockVerifyRiderToken.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
 
@@ -1389,12 +1399,45 @@ describe('riderActions', () => {
 
     it('should return error when order belongs to a different rider', async () => {
       mockRiderExists();
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: 'other-rider',
+        order_status: 'out_for_delivery',
+        rider_earning: 500,
+        restaurant_id: TENANT_A,
+      }));
+
+      const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Not your order');
+    });
+
+    it('refuses a cross-tenant order before any delivery RPC', async () => {
+      mockRiderExists();
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 500,
+        delivery_fee: 500,
+        restaurant_id: TENANT_B,
+      }));
+
+      const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Order not found');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('refuses delivery when the rider has no active membership', async () => {
       mocks.mockFrom.mockReturnValueOnce({
         select: () => ({
           eq: () => ({
-            single: () => Promise.resolve({
-              data: { rider_id: 'other-rider', order_status: 'out_for_delivery', rider_earning: 500 },
-              error: null,
+            eq: () => ({
+              single: () => Promise.resolve({
+                data: { id: VALID_RIDER_ID, rider_memberships: [] },
+                error: null,
+              }),
             }),
           }),
         }),
@@ -1403,21 +1446,18 @@ describe('riderActions', () => {
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('Not your order');
+      expect(result.error).toBe('You are not an active rider at this restaurant.');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
     });
 
     it('should return error when order status is not out_for_delivery', async () => {
       mockRiderExists();
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: { rider_id: VALID_RIDER_ID, order_status: 'ready', rider_earning: 500 },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'ready',
+        rider_earning: 500,
+        restaurant_id: TENANT_A,
+      }));
 
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
@@ -1427,16 +1467,16 @@ describe('riderActions', () => {
 
     it('should call deliver_order RPC on valid request', async () => {
       mockRiderExists();
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 650, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 650,
+        delivery_fee: 650,
+        restaurant_id: TENANT_A,
+        lat: 24.79,
+        lng: 85.01,
+        pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+      }));
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
 
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
@@ -1445,58 +1485,52 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(true);
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_restaurant_id: TENANT_A,
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
-        p_rider_earning: 650,
       });
     });
 
-    it('credits the stored delivery fee when rider_earning is not set', async () => {
+    it('accepts the stored delivery fee as the pay source when rider_earning is not set', async () => {
       mockRiderExists();
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: {
-                rider_id: VALID_RIDER_ID,
-                order_status: 'out_for_delivery',
-                rider_earning: 0,
-                delivery_fee: 72,
-                distance_km: 5.0,
-                lat: 24.79,
-                lng: 85.01,
-                pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
-              },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 0,
+        delivery_fee: 72,
+        restaurant_id: TENANT_A,
+        distance_km: 5.0,
+        lat: 24.79,
+        lng: 85.01,
+        pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+      }));
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
 
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
 
       await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
+      // The RPC derives the earning from the order's delivery fee; the action
+      // never sends a caller-chosen payout.
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_restaurant_id: TENANT_A,
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
-        p_rider_earning: 72,
       });
     });
 
     it('should return error on RPC failure', async () => {
       mockRiderExists();
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 600, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 600,
+        delivery_fee: 600,
+        restaurant_id: TENANT_A,
+        lat: 24.79,
+        lng: 85.01,
+        pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+      }));
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
 
       mocks.mockRpc.mockResolvedValueOnce({ error: { message: 'RPC failed' } });
@@ -1509,23 +1543,16 @@ describe('riderActions', () => {
 
     it('refuses a stale stored fix even when it is at the drop pin', async () => {
       mockRiderExists();
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: {
-                rider_id: VALID_RIDER_ID,
-                order_status: 'out_for_delivery',
-                rider_earning: 650,
-                lat: 24.79,
-                lng: 85.01,
-                pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
-              },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 650,
+        delivery_fee: 650,
+        restaurant_id: TENANT_A,
+        lat: 24.79,
+        lng: 85.01,
+        pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+      }));
       mocks.mockFrom.mockReturnValueOnce(mockStaleRiderLocationQuery);
 
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
@@ -1537,33 +1564,19 @@ describe('riderActions', () => {
 
     it('refuses a stored fix with no freshness timestamp', async () => {
       mockRiderExists();
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: {
-                rider_id: VALID_RIDER_ID,
-                order_status: 'out_for_delivery',
-                rider_earning: 650,
-                lat: 24.79,
-                lng: 85.01,
-                pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
-              },
-              error: null,
-            }),
-          }),
-        }),
-      });
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: { current_location: { lat: 24.79, lng: 85.01 } },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 650,
+        delivery_fee: 650,
+        restaurant_id: TENANT_A,
+        lat: 24.79,
+        lng: 85.01,
+        pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+      }));
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        current_location: { lat: 24.79, lng: 85.01 },
+      }));
 
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
@@ -1577,30 +1590,21 @@ describe('riderActions', () => {
       const batchId = 'b1-aaaa-bbbb-cccc-dddddddddddd';
       mockRiderExists();
       // order is stop 2
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 60, batch_id: batchId, batch_index: 2, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 60,
+        delivery_fee: 60,
+        restaurant_id: TENANT_A,
+        batch_id: batchId,
+        batch_index: 2,
+        lat: 24.79,
+        lng: 85.01,
+        pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+      }));
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
       // first stop not delivered
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({
-                data: { order_status: 'out_for_delivery' },
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({ order_status: 'out_for_delivery' }));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
 
       const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
@@ -1614,38 +1618,29 @@ describe('riderActions', () => {
       const orderId2 = '22222222-2222-3333-4444-555555555555';
       const batchId = 'b1-aaaa-bbbb-cccc-dddddddddddd';
       mockRiderExists();
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            single: () => Promise.resolve({
-              data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 60, batch_id: batchId, batch_index: 2, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' },
-              error: null,
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({
+        rider_id: VALID_RIDER_ID,
+        order_status: 'out_for_delivery',
+        rider_earning: 60,
+        delivery_fee: 60,
+        restaurant_id: TENANT_A,
+        batch_id: batchId,
+        batch_index: 2,
+        lat: 24.79,
+        lng: 85.01,
+        pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
+      }));
       mocks.mockFrom.mockReturnValueOnce(mockRiderLocationQuery);
-      mocks.mockFrom.mockReturnValueOnce({
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              single: () => Promise.resolve({
-                data: { order_status: 'delivered' },
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      });
+      mocks.mockFrom.mockReturnValueOnce(orderFetch({ order_status: 'delivered' }));
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
 
       const result = await markOrderAsDeliveredRider('valid_token', orderId2, VALID_RIDER_ID);
 
       expect(result.success).toBe(true);
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_restaurant_id: TENANT_A,
         p_order_id: orderId2,
         p_rider_id: VALID_RIDER_ID,
-        p_rider_earning: 60,
       });
     });
   });

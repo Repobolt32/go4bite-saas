@@ -37,6 +37,7 @@ import { markOrderAsDeliveredRider } from '@/app/actions/riderActions';
 
 const ORDER_ID = '11111111-1111-1111-1111-111111111111';
 const RIDER_ID = '22222222-2222-2222-2222-222222222222';
+const TENANT_ID = '33333333-3333-3333-3333-333333333333';
 
 type Row = Record<string, unknown>;
 
@@ -56,7 +57,10 @@ function queuedDb(rows: { riders?: Row[]; orders?: Row[] }) {
   });
 }
 
-const RIDER_ROW = { id: RIDER_ID };
+const RIDER_ROW = {
+  id: RIDER_ID,
+  rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_ID, status: 'active' }],
+};
 const DEST = { lat: 24.79, lng: 85.01 };
 
 describe('VC-5.2: delivery requires arrival + pickup proof', () => {
@@ -74,6 +78,8 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
         rider_id: RIDER_ID,
         order_status: 'out_for_delivery',
         rider_earning: 41,
+        delivery_fee: 41,
+        restaurant_id: TENANT_ID,
         lat: DEST.lat,
         lng: DEST.lng,
         pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
@@ -94,6 +100,8 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
         rider_id: RIDER_ID,
         order_status: 'out_for_delivery',
         rider_earning: 41,
+        delivery_fee: 41,
+        restaurant_id: TENANT_ID,
         lat: DEST.lat,
         lng: DEST.lng,
         pickup_otp_verified_at: null,
@@ -114,6 +122,8 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
         rider_id: RIDER_ID,
         order_status: 'delivered',
         rider_earning: 41,
+        delivery_fee: 41,
+        restaurant_id: TENANT_ID,
         lat: DEST.lat,
         lng: DEST.lng,
         pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
@@ -133,6 +143,8 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
         rider_id: RIDER_ID,
         order_status: 'out_for_delivery',
         rider_earning: 41,
+        delivery_fee: 41,
+        restaurant_id: TENANT_ID,
         lat: DEST.lat,
         lng: DEST.lng,
         pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
@@ -154,6 +166,8 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
         rider_id: RIDER_ID,
         order_status: 'out_for_delivery',
         rider_earning: 41,
+        delivery_fee: 41,
+        restaurant_id: TENANT_ID,
         lat: DEST.lat,
         lng: DEST.lng,
         pickup_otp_verified_at: '2026-10-19T10:00:00.000Z',
@@ -164,9 +178,9 @@ describe('VC-5.2: delivery requires arrival + pickup proof', () => {
 
     expect(res.success).toBe(true);
     expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+      p_restaurant_id: TENANT_ID,
       p_order_id: ORDER_ID,
       p_rider_id: RIDER_ID,
-      p_rider_earning: 41,
     });
   });
 });

@@ -56,10 +56,12 @@ export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'create_order_with_items',
   'create_rider_join_code',
+  'deliver_order',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
   'record_pickup_code_failure',
   'redeem_rider_join_code',
+  'verify_delivery_code',
   'verify_pickup_code',
 ]);
 

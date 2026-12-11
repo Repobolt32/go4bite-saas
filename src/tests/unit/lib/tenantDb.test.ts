@@ -159,7 +159,21 @@ describe('tenantDb', () => {
   });
 
   it('still rejects RPCs outside the tenant allow-list', () => {
-    expect(() => tenantDb(TENANT).rpc('deliver_order')).toThrow('not tenant-scoped');
+    expect(() => tenantDb(TENANT).rpc('settle_rider_week')).toThrow('not tenant-scoped');
+  });
+
+  it('injects p_restaurant_id into the delivery RPCs', () => {
+    for (const [name, args] of [
+      ['verify_delivery_code', { p_order_id: 'order', p_rider_id: 'rider', p_code_hash: 'hash' }],
+      ['deliver_order', { p_order_id: 'order', p_rider_id: 'rider' }],
+    ] as const) {
+      vi.clearAllMocks();
+      tenantDb(TENANT).rpc(name, args);
+      expect(mocks.mockRpc).toHaveBeenCalledWith(name, {
+        ...args,
+        p_restaurant_id: TENANT,
+      });
+    }
   });
 
   it('rejects an empty tenant id', () => {

@@ -37,9 +37,9 @@ test.describe.serial('e2e security / anon lockdown', () => {
 
   test('C-SEC-02 anon client denied on privileged RPCs', async () => {
     const deliver = await anon.rpc('deliver_order', {
+      p_restaurant_id: '00000000-0000-4000-8000-0000000000e2',
       p_order_id: '00000000-0000-4000-8000-0000000000e2',
       p_rider_id: '00000000-0000-4000-8000-0000000000e2',
-      p_rider_earning: 0,
     });
     expect(deliver.error).toBeTruthy();
 
