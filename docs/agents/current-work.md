@@ -7,21 +7,21 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `ce5be126` (PR #43, the post-S1 `/code-review` money fixes, plus the
-  state-doc commit) — clean except the untracked S2 spec and local notes.
-  All gates green locally and in CI. The live A-vs-B suite and demo still need a clean throwaway
-  Supabase (the configured project is behind the S1 migrations), documented in
-  `docs/agents/s1-verification.md`.
-- **Next step:** S2 tickets are published as #45–#56 (sub-issues of #44, with native blocking
-  edges). Start at the frontier: #45 (rider membership/join codes) and #46 (tenant delivery rate)
-  have no blockers. #41 and #42 are the remaining review debt.
-- **Agent pipeline:** `.github/workflows/claude-agent.yml` restores the pre-#32 implementer
-  (400 turns / 120 min, `--effort max`, no token or dollar budget) and implements
-  `ready-for-agent` tickets (or trusted `@claude` follow-ups) in CI. It only fires from `master`;
-  the guard skips parent/spec issues and tickets with open native blockers. It needs the Claude
-  GitHub App plus the existing `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the gateway
-  header is hardcoded. Live on `master`; connectivity verified 2026-12-11 via issue #57 on both
-  the comment and `ready-for-agent` label paths (no PR or branch created).
+- **Branch:** `master` at `e21c6e97` (S2-01 #58, S2-02 #59, and the agent-pipeline commits) —
+  clean except untracked local notes. All gates green locally and in CI. The live A-vs-B suite
+  and demo still need a clean throwaway Supabase (the configured project is behind the S1
+  migrations), documented in `docs/agents/s1-verification.md`.
+- **Next step:** #45 and #46 are merged and closed. The frontier is **#47** (tenant-scoped offers
+  and solo accept); #48–#56 stay blocked until their dependencies land. #41 and #42 remain the
+  S1 review debt.
+- **Agent pipeline:** `.github/workflows/claude-agent.yml` implements `ready-for-agent` tickets
+  (or trusted `@claude` follow-ups) in CI at 400 turns / 120 min, `--effort xhigh`, with no
+  token or dollar budget. It only fires from `master`; the guard skips parent/spec issues and
+  tickets with open native blockers. After CI is green it reviews at the risk-gated boundaries,
+  squash-merges its own PR, and re-fires the next frontier ticket's label so the chain continues
+  without a human. It needs the Claude GitHub App plus the existing `ANTHROPIC_API_KEY` /
+  `ANTHROPIC_BASE_URL` secrets; the gateway header is hardcoded. Live on `master`; connectivity
+  verified 2026-12-11 via issue #57 on both the comment and `ready-for-agent` label paths.
 
 ## Landed on master
 
@@ -36,11 +36,14 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #9 S1-08 auto-cancel (bell anchor) | #38 | `9a511e8a` |
 | #10 S1-09 A-vs-B isolation + money matrix | #39 | `f9003b01` |
 | #11 S1-10 verification/handoff | #40 | `2b2026aa` |
+| #45 S2-01 rider membership/join codes | #58 | `d9180bb3` |
+| #46 S2-02 tenant delivery rate | #59 | `e21c6e97` |
 
 ## Ticket frontier
 
 - **Open issues:** #41 (duplicate-refund risk in recovery), #42 (global `restaurant_settings`
-  singleton), #44 (the S2 parent spec), and #45–#56 (the S2 tickets). S1 #11 is closed.
+  singleton), #44 (the S2 parent spec), and #47–#56 (the remaining S2 tickets). #45 and #46 are
+  merged and closed.
 - **Next slice:** S2 (`rider-dispatch`). Spec: #44 (`.scratch/rider-dispatch/spec.md` is the local
   copy). S1 clean-DB demo remains an operational step (see `docs/agents/s1-verification.md`).
 - **S3–S6:** no tickets exist; scope bullets are in the slice docs.

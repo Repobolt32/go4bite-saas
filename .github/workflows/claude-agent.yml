@@ -112,7 +112,7 @@ jobs:
             --model opencode-go/deepseek-v4.1-flash
             --effort xhigh
             --max-turns 400
-            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git config user.email *),Bash(git config user.name *),Bash(git push origin *),Bash(git push -u origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(git stash:*),Bash(npm ci),Bash(npm ci:*),Bash(npm install:*),Bash(npm test:*),Bash(npm run *),Bash(npx vitest*),Bash(npx tsc:*),Bash(node:*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *),Bash(cat:*),Bash(ls:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(find:*),Bash(mkdir:*)"
+            --allowedTools "Read,Glob,Grep,Edit,Write,Skill,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git config user.email *),Bash(git config user.name *),Bash(git fetch:*),Bash(git rebase:*),Bash(git push origin *),Bash(git push -u origin *),Bash(git push --force-with-lease origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(git stash:*),Bash(npm ci),Bash(npm ci:*),Bash(npm install:*),Bash(npm test:*),Bash(npm run *),Bash(npx vitest*),Bash(npx tsc:*),Bash(node:*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *),Bash(cat:*),Bash(ls:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(find:*),Bash(mkdir:*)"
           prompt: |
             You are implementing the GitHub issue this run was triggered for, autonomously, in CI.
 
@@ -139,8 +139,19 @@ jobs:
 
             Then create a branch (never master), commit, and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must include a "Verification" table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. Do not add a per-ticket review label; reviews run at cluster boundaries under the project's risk-gated policy.
 
+            Drive the PR to merge yourself:
+            1. Wait for CI: `gh pr checks <number> --watch --interval 15`. If a check fails, fix it on the branch, push, and re-run.
+            2. Risk-gated review: for issues #49, #52, and #55, run the built-in `code-review` skill on the PR diff before merging; for #50 and #53, run it at `max` effort. Fix every confirmed finding, re-run verification, and push.
+            3. Merge only when every check is green and every acceptance criterion has evidence: `gh pr merge <number> --squash --delete-branch`. Confirm the issue is closed. Do not leave a green PR unmerged.
+            4. If merge is blocked (permissions, required review, conflict), post a comment naming the exact error and stop.
+
+            After a successful merge, hand off to the next frontier ticket so the chain continues without a human:
+              a. List open `ready-for-agent` issues (lowest number first) and pick the first one that has no sub-issues, has `issue_dependencies_summary.blocked_by == 0`, and is not referenced by an open PR.
+              b. Re-fire its label trigger: `gh issue edit <n> --remove-label ready-for-agent` then `gh issue edit <n> --add-label ready-for-agent`.
+              c. Do not wait for that run. If no ticket qualifies, stop.
+
             Hard limits:
-            - NEVER merge anything and NEVER push to master.
+            - NEVER push to master. Never merge a PR other than the one for this issue. You may merge this issue's PR after its checks are green.
             - Do NOT edit `.github/**`, `.claude/**`, `CLAUDE.md`, `AGENTS.md`, or `docs/agents/**`.
             - Do NOT edit these approval-gated files: `src/lib/razorpay.ts`, `src/lib/razorpayCredentials.ts`, `src/app/api/webhook/razorpay/**`, `src/app/actions/paymentSettingsActions.ts`, `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`, `src/app/actions/authActions.ts`, `src/lib/supabaseAdmin.ts`, and tenant/auth logic in `src/proxy.ts`. If the ticket requires one, post a comment starting with `REQUIRES APPROVAL`, explain what is needed, and stop.
             - `supabase/migrations/**` is off-limits unless the issue explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL (DROP, column/type removal, data rewrite).
