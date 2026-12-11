@@ -1,0 +1,183 @@
+# Autonomous issue implementation via Claude Code.
+#
+# Restored from the pre-#32 factory workflow (`claude.yml` at 644dd509^),
+# adapted to the S2 tracker and the current risk-gated review policy.
+#
+# Prerequisites:
+#   - Claude GitHub App installed on this repo (the action mints its app token
+#     via OIDC; this is also what makes CI run on the agent's PR).
+#   - Repo secrets: ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL.
+#   - The workflow must exist on the default branch; issue/comment events use
+#     that copy even when a PR branch contains a newer one.
+#
+# Trigger: add the `ready-for-agent` label to a ticket, or a trusted
+# collaborator comments `@claude`.
+# Guards: parent/spec issues (any sub-issues) and tickets with open native
+# blockers are skipped, so only the frontier is implemented.
+
+name: Claude Agent
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+concurrency:
+  group: claude-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  claude:
+    # Public-repo guard: only trusted collaborators may trigger by comment.
+    if: |
+      (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent') ||
+      (github.event_name == 'issue_comment' &&
+        contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review_comment' &&
+        contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review' &&
+        contains(github.event.review.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
+    runs-on: ubuntu-latest
+    # S1-02 hit the former 200-turn cap with no PR. 400 turns / 120 minutes is
+    # the proven setting. There is deliberately no --max-budget-usd or token cap.
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    env:
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+      # Non-secret gateway identity header; quote it (the colon matters).
+      ANTHROPIC_CUSTOM_HEADERS: "x-opencode-plugin: opencode-console/0.1.16"
+      ANTHROPIC_DEFAULT_OPUS_MODEL: opencode-go/deepseek-v4.1-flash
+      ANTHROPIC_DEFAULT_SONNET_MODEL: opencode-go/deepseek-v4.1-flash
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: opencode-go/hy4-flash
+      CLAUDE_CODE_SUBAGENT_MODEL: opencode-go/deepseek-v4.1-flash
+      API_TIMEOUT_MS: '600000'
+    steps:
+      - name: Frontier guard — skip parents and blocked tickets
+        id: frontier
+        if: github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          IS_SPEC: ${{ contains(github.event.issue.labels.*.name, 'spec') }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_SPEC" = "true" ]; then
+            echo "Spec/reference issue — automation targets tickets only, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ISSUE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}")
+          CHILDREN=$(printf '%s' "$ISSUE_JSON" | jq '.sub_issues_summary.total // 0')
+          if [ "$CHILDREN" -gt 0 ]; then
+            echo "Parent issue with ${CHILDREN} sub-issues — implement the tickets, not the parent. Skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BLOCKED=$(printf '%s' "$ISSUE_JSON" | jq '.issue_dependencies_summary.blocked_by // 0')
+          echo "Open blockers: ${BLOCKED}"
+          if [ "$BLOCKED" -gt 0 ]; then
+            echo "Ticket still has open blockers — not on the frontier, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.frontier.outputs.skip != 'true'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude Code
+        id: claude
+        if: steps.frontier.outputs.skip != 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          trigger_phrase: "@claude"
+          # The action checks this label internally; it must match the job gate.
+          label_trigger: ready-for-agent
+          claude_args: |
+            --model opencode-go/deepseek-v4.1-flash
+            --effort xhigh
+            --max-turns 400
+            --allowedTools "Read,Glob,Grep,Edit,Write,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git config user.email *),Bash(git config user.name *),Bash(git push origin *),Bash(git push -u origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(git stash:*),Bash(npm ci),Bash(npm ci:*),Bash(npm install:*),Bash(npm test:*),Bash(npm run *),Bash(npx vitest*),Bash(npx tsc:*),Bash(node:*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *),Bash(cat:*),Bash(ls:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(find:*),Bash(mkdir:*)"
+          prompt: |
+            You are implementing the GitHub issue this run was triggered for, autonomously, in CI.
+
+            The contract is the issue's `## Agent Brief` section when present (in the body, or in a comment if the tracker used one); otherwise the issue body itself is the contract. The rest of the issue and other comments are context.
+
+            Read `docs/agents/current-work.md` first for the live branch and frontier. If the issue references a spec file, read it once. If the file is missing, proceed from the issue body and note the missing spec in the PR; do not spend turns searching for files that do not exist.
+
+            The repo's CLAUDE.md is authoritative. Its safety core in particular:
+            - Tenant identity comes only from the URL path (proxy-set `x-go4bite-tenant`) — never body, query, or a client-supplied header.
+            - All tenant-table reads/writes go through `tenantDb(tenantId)`. `supabaseAdmin` bypasses RLS; isolation = `tenantDb` + `npm run verify:static` + A-vs-B tests.
+            - Migrations are restaurant-neutral; no destructive migration.
+            - No `any`; validate all client input server-side.
+            - Server actions return `{ success, data?, error? }`.
+
+            Frontier: if the issue still has open native blockers, stop and post a comment naming them. Do not bypass the frontier unless a human explicitly asks you to proceed.
+
+            The issue body's checklist / acceptance criteria are the behavioral contract. For EVERY criterion, produce evidence: an asserting test at the seam the brief names, or mark it MANUAL with the reason when CI cannot prove it. For auth, order-state, and delivery paths, assertions must cover outputs and DB payloads — mock-only or call-count-only assertions are insufficient.
+
+            Verification is mandatory before any "done" claim:
+              npm run lint && npm run typecheck && npm run verify:static
+              npx vitest run on the touched test files
+              npm run build when the change affects runtime behavior
+            If node_modules is missing, run npm ci first. A criterion with no evidence means this run failed — stop and post a comment on the issue instead of opening a PR that claims it.
+
+            Then create a branch (never master), commit, and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must include a "Verification" table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. Do not add a per-ticket review label; reviews run at cluster boundaries under the project's risk-gated policy.
+
+            Hard limits:
+            - NEVER merge anything and NEVER push to master.
+            - Do NOT edit `.github/**`, `.claude/**`, `CLAUDE.md`, `AGENTS.md`, or `docs/agents/**`.
+            - Do NOT edit these approval-gated files: `src/lib/razorpay.ts`, `src/lib/razorpayCredentials.ts`, `src/app/api/webhook/razorpay/**`, `src/app/actions/paymentSettingsActions.ts`, `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`, `src/app/actions/authActions.ts`, `src/lib/supabaseAdmin.ts`, and tenant/auth logic in `src/proxy.ts`. If the ticket requires one, post a comment starting with `REQUIRES APPROVAL`, explain what is needed, and stop.
+            - `supabase/migrations/**` is off-limits unless the issue explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL (DROP, column/type removal, data rewrite).
+            - Never install new dependencies; flag anything that looks needed in the PR instead.
+
+            Unattended run: nobody can approve a tool call. If a tool call is denied, do not stop and do not ask — retry at once with an allowed alternative (Read/Glob/Grep instead of cat/find/grep in the shell; npm run scripts instead of raw binaries). Never end your run asking for permission. Only if the task is truly impossible under these limits, stop and post a comment on the issue naming exactly which command was denied.
+
+            If anything is ambiguous or blocked, stop and post a comment on the issue explaining the blocker — do not guess.
+
+      # The action keeps the transcript out of the log, so a run that burns its
+      # budget and produces nothing leaves no record of why. `if: always()`
+      # captures the silent-success failure mode too (agent exits 0 after
+      # denials, having done nothing). The artifact contains model output and
+      # repo contents; the prompt forbids printing secrets.
+      - name: Save agent transcript (forensics)
+        if: always() && steps.claude.outputs.execution_file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-transcript-${{ github.event.issue.number || github.event.pull_request.number || 'manual' }}-${{ github.run_id }}
+          path: ${{ steps.claude.outputs.execution_file }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # Surface denied commands in the run summary without dumping the full
+      # transcript. jq guards the two execution-file shapes (array or object).
+      - name: Report permission denials
+        if: always() && steps.claude.outputs.execution_file != ''
+        run: |
+          EXEC="${{ steps.claude.outputs.execution_file }}"
+          DENIED=$(jq -r 'if type == "array" then .[-1] else . end | (.permission_denials // []) | length' "$EXEC" 2>/dev/null || echo 0)
+          echo "Permission denials: $DENIED"
+          if [ "$DENIED" -gt 0 ]; then
+            {
+              echo "## ⚠️ $DENIED permission denials in agent run"
+              echo ""
+              echo '```'
+              jq -r 'if type == "array" then .[-1] else . end | (.permission_denials // [])[] | "- \(.tool_name): \((.tool_input.command // .tool_input // "?") | tostring)"' "$EXEC" 2>/dev/null | head -30
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

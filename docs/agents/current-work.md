@@ -7,12 +7,20 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `75d9cc4e` (PR #43, the post-S1 `/code-review` money fixes) — clean.
+- **Branch:** `master` at `ce5be126` (PR #43, the post-S1 `/code-review` money fixes, plus the
+  state-doc commit) — clean except the untracked S2 spec and local notes.
   All gates green locally and in CI. The live A-vs-B suite and demo still need a clean throwaway
   Supabase (the configured project is behind the S1 migrations), documented in
   `docs/agents/s1-verification.md`.
-- **Next step:** close #11 once a clean-DB `npm run demo:s1 -- --confirm-throwaway` transcript
-  exists; #41 and #42 are the remaining review debt.
+- **Next step:** S2 tickets are published as #45–#56 (sub-issues of #44, with native blocking
+  edges). Start at the frontier: #45 (rider membership/join codes) and #46 (tenant delivery rate)
+  have no blockers. #41 and #42 are the remaining review debt.
+- **Agent pipeline:** `.github/workflows/claude-agent.yml` restores the pre-#32 implementer
+  (400 turns / 120 min, `--effort max`, no token or dollar budget) and implements
+  `ready-for-agent` tickets (or trusted `@claude` follow-ups) in CI. It only fires from `master`;
+  the guard skips parent/spec issues and tickets with open native blockers. It needs the Claude
+  GitHub App plus the existing `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the gateway
+  header is hardcoded. The workflow is not yet committed.
 
 ## Landed on master
 
@@ -30,14 +38,43 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Ticket frontier
 
-- **Open issues:** #11 (S1-10) closes once the clean-DB demo transcript exists; #41 (duplicate-refund
-  risk in recovery) and #42 (global `restaurant_settings` singleton) filed from the S1 review.
-- **Next slice:** S2 (`rider-dispatch`) — no tickets exist yet. S1 clean-DB demo is the one
-  operational step left (see `docs/agents/s1-verification.md`).
-- **S2–S6:** no tickets exist. S2 spec only: `.scratch/rider-dispatch/spec.md`. S3–S6 are scope bullets in the slice docs.
+- **Open issues:** #41 (duplicate-refund risk in recovery), #42 (global `restaurant_settings`
+  singleton), #44 (the S2 parent spec), and #45–#56 (the S2 tickets). S1 #11 is closed.
+- **Next slice:** S2 (`rider-dispatch`). Spec: #44 (`.scratch/rider-dispatch/spec.md` is the local
+  copy). S1 clean-DB demo remains an operational step (see `docs/agents/s1-verification.md`).
+- **S3–S6:** no tickets exist; scope bullets are in the slice docs.
+
+### S2 tickets (#45–#56)
+
+| # | Ticket | Blocked by |
+|---|---|---|
+| 45 | Rider membership and join codes | — |
+| 46 | Tenant delivery rate: customer fee equals rider pay | — |
+| 47 | Tenant-scoped offers and solo accept | 45, 46 |
+| 48 | Tenant-aware pickup code and dispatch | 45, 47 |
+| 49 | Tenant-aware delivery and pay-once | 45, 46, 48 |
+| 50 | Stage-2/3 cancellation money and return creation | 46, 47, 48 |
+| 51 | Return handback, auto-close, and penalty | 50 |
+| 52 | Owner Unable-to-Fulfil at stage 2 | 46, 47 |
+| 53 | Tenant-scoped settlement | 45, 46, 49, 50, 51, 52 |
+| 54 | Tenant-scoped owner-combined batching | 45, 46, 47, 48, 50 |
+| 55 | Tenant-scoped rider location, push, and caches | 45, 47 |
+| 56 | S2 verification: gate, A-vs-B suite, demo/docs | 45–55 |
+
+- **Review gates (risk-gated, not per ticket):** after #46 (Cluster A), after #49 (Cluster B),
+  after #52 (Cluster C; #50 gets the high-effort review), after #55 (Cluster D; #53 gets the
+  high-effort review, #55 is a diff self-read). #56 runs the final full-slice review.
 
 ## Decisions / notes
 
+- **S2 spec refresh (2026-12-11, #44):** the spec now points at the real parent
+  (`.scratch/multi-tenant-saas/spec.md` §9 P3/M5) instead of the missing `spec-v2.md`; records that
+  the ADRs/GLOSSARY live on `sync/upstream-2026-12-09`; names the existing stage-3 refund bug (food
+  GST is subtracted from `paid − fee − delivery`); pins the per-km delivery rate to tenant
+  `restaurant_settings_v2` (#42 stays adjacent); and corrects the current-code facts (solo second
+  accept, return-leg pay, 20-minute force-close, unconditional admin batch cleanup). #41 stays a
+  separate refund-recovery fix. The local spec file `.scratch/rider-dispatch/spec.md` is untracked;
+  #44 is the copy agents should read.
 - **S1 review fixes (2026-12-11, `fix/s1-review-money`):** (1) owner Reject / Unable-to-Fulfil pass the
   lifetime `total_amount` and let `executeRefund` subtract the provider residual once — the old
   residual pass double-subtracted (`cancellation_refund_amount` stores the entitlement); (2)
