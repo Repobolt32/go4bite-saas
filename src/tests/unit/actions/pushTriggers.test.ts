@@ -9,6 +9,17 @@ vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(async () => ({ success: true })),
 }));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: vi.fn() } }));
+vi.mock('@/lib/tenant', () => ({
+  TenantResolutionError: class TenantResolutionError extends Error {},
+  requireTenant: vi.fn(async () => ({
+    id: '11111111-1111-4111-8111-111111111111',
+    slug: 'test',
+    name: 'Test',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  })),
+}));
 vi.mock('@/lib/validation', () => ({
   isValidUUID: (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s),
   getRestoCoordinates: () => ({ lat: 24.79, lng: 79.35 }),
@@ -56,7 +67,7 @@ beforeEach(() => {
 describe('acceptOrder triggers rider push', () => {
   it('notifies after a successful transition to preparing', async () => {
     const settingsQ = makeQuery({ data: { prep_time_minutes: 20 } });
-    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600 } });
+    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600, payment_method: 'cod', payment_status: 'pending', paid_at: null, created_at: new Date(Date.now() - 60000).toISOString() } });
     const updateQ = makeQuery({ data: { id: ORDER_ID, order_status: 'preparing' } });
     let call = 0;
     fromMock.mockImplementation(() => (call++ === 0 ? orderQ : call === 1 ? settingsQ : updateQ) as never);
@@ -69,7 +80,7 @@ describe('acceptOrder triggers rider push', () => {
 
   it('does not notify when the accept write fails', async () => {
     const settingsQ = makeQuery({ data: { prep_time_minutes: 20 } });
-    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600 } });
+    const orderQ = makeQuery({ data: { id: ORDER_ID, order_status: 'confirmed', lat: 24.81, lng: 79.36, distance_km: 3.9, duration_seconds: 600, payment_method: 'cod', payment_status: 'pending', paid_at: null, created_at: new Date(Date.now() - 60000).toISOString() } });
     const updateQ = makeQuery({ data: null });
     let call = 0;
     fromMock.mockImplementation(() => (call++ === 0 ? orderQ : call === 1 ? settingsQ : updateQ) as never);

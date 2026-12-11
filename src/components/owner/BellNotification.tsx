@@ -5,18 +5,23 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Clock, X } from 'lucide-react';
 import type { OrderRecord } from '@/types/orders';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { REJECTION_REASONS } from '@/lib/orderBell';
 
 interface BellNotificationProps {
   orders: OrderRecord[];
   onAccept: (orderId: string) => void | Promise<void>;
+  onReject: (orderId: string, reason: string) => void | Promise<void>;
 }
 
-export default function BellNotification({ orders, onAccept }: BellNotificationProps) {
+export default function BellNotification({ orders, onAccept, onReject }: BellNotificationProps) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   // Without this, a slow accept (e.g. Google Maps route lookup) leaves the
   // button looking dead with no feedback, inviting a double-click that fires
   // a second concurrent accept for the same order.
   const [accepting, setAccepting] = useState<Set<string>>(new Set());
+  // S1-04: Reject is a bell action that requires a reason from a short list.
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [rejecting, setRejecting] = useState<Set<string>>(new Set());
 
   const handleAcceptClick = async (orderId: string) => {
     if (accepting.has(orderId)) return;
@@ -31,6 +36,21 @@ export default function BellNotification({ orders, onAccept }: BellNotificationP
       });
     }
   };
+  const handleRejectClick = async (orderId: string) => {
+    const reason = rejectReasons[orderId];
+    if (!reason || rejecting.has(orderId)) return;
+    setRejecting(prev => new Set(prev).add(orderId));
+    try {
+      await onReject(orderId, reason);
+    } finally {
+      setRejecting(prev => {
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
+    }
+  };
+
   const hasConfirmedOrders = orders.some(o => o.order_status === 'confirmed' && !dismissed.has(o.id));
 
   // Audio loop: play bell sound continuously while confirmed orders exist
@@ -105,17 +125,44 @@ export default function BellNotification({ orders, onAccept }: BellNotificationP
                 <p className="text-lg font-semibold text-slate-900">INR {order.total_amount}</p>
               </div>
 
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400">
-                  <Clock size={12} />
-                  Auto-reject in 5 min
-                </div>
+              <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400 mb-2">
+                <Clock size={12} />
+                Auto-cancel in 5 min
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => handleAcceptClick(order.id)}
-                  disabled={accepting.has(order.id)}
-                  className="flex-1 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                  disabled={accepting.has(order.id) || rejecting.has(order.id)}
+                  className="flex-1 min-w-[120px] py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {accepting.has(order.id) ? 'Accepting\u2026' : 'Accept Order'}
+                </button>
+                <select
+                  aria-label={`Reject reason for order ${order.id}`}
+                  value={rejectReasons[order.id] ?? ''}
+                  onChange={(e) =>
+                    setRejectReasons(prev => ({ ...prev, [order.id]: e.target.value }))
+                  }
+                  disabled={rejecting.has(order.id) || accepting.has(order.id)}
+                  className="flex-1 min-w-[120px] py-2.5 px-2 border border-slate-200 rounded-xl text-[10px] font-semibold text-slate-600 bg-white disabled:opacity-60"
+                >
+                  <option value="">Reject reason&hellip;</option>
+                  {REJECTION_REASONS.map((reason) => (
+                    <option key={reason} value={reason}>
+                      {reason}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => handleRejectClick(order.id)}
+                  disabled={
+                    !rejectReasons[order.id] ||
+                    rejecting.has(order.id) ||
+                    accepting.has(order.id)
+                  }
+                  className="py-2.5 px-4 bg-red-500 hover:bg-red-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {rejecting.has(order.id) ? 'Rejecting\u2026' : 'Reject'}
                 </button>
               </div>
             </motion.div>
