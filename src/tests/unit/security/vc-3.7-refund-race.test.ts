@@ -7,6 +7,7 @@ const PAYMENT = 'pay_vc37';
 const mocks = vi.hoisted(() => ({
   refund: vi.fn(),
   fetchPayment: vi.fn(),
+  fetchMultipleRefund: vi.fn(async () => ({ items: [] as Array<{ status?: string; amount?: number }> })),
   provider: { amountRefunded: 0, refundCalls: 0 },
   state: { paymentStatus: 'paid' },
 }));
@@ -48,6 +49,7 @@ vi.mock('razorpay', () => ({
     payments = {
       fetch: mocks.fetchPayment,
       refund: mocks.refund,
+      fetchMultipleRefund: mocks.fetchMultipleRefund,
     };
   },
 }));

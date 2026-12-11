@@ -27,6 +27,7 @@ const razorpayPkg = vi.hoisted(() => ({
   validateWebhookSignature: vi.fn(() => true),
   fetch: vi.fn(),
   refund: vi.fn(),
+  fetchMultipleRefund: vi.fn(async () => ({ items: [] as Array<{ status?: string; amount?: number }> })),
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -48,7 +49,7 @@ vi.mock('razorpay/dist/utils/razorpay-utils', () => ({
 vi.mock('razorpay', () => {
   class MockRazorpay {
     static validateWebhookSignature = razorpayPkg.validateWebhookSignature;
-    payments = { fetch: razorpayPkg.fetch, refund: razorpayPkg.refund };
+    payments = { fetch: razorpayPkg.fetch, refund: razorpayPkg.refund, fetchMultipleRefund: razorpayPkg.fetchMultipleRefund };
     orders = { create: vi.fn(), fetch: vi.fn() };
   }
   return { default: MockRazorpay };

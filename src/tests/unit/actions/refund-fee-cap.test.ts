@@ -27,6 +27,7 @@ const razorpayPkg = vi.hoisted(() => ({
   validateWebhookSignature: vi.fn(() => true),
   fetch: vi.fn(),
   refund: vi.fn(),
+  fetchMultipleRefund: vi.fn(async () => ({ items: [] as Array<{ status?: string; amount?: number }> })),
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -55,7 +56,7 @@ vi.mock('razorpay/dist/utils/razorpay-utils', () => ({
 vi.mock('razorpay', () => {
   class MockRazorpay {
     static validateWebhookSignature = razorpayPkg.validateWebhookSignature;
-    payments = { fetch: razorpayPkg.fetch, refund: razorpayPkg.refund };
+    payments = { fetch: razorpayPkg.fetch, refund: razorpayPkg.refund, fetchMultipleRefund: razorpayPkg.fetchMultipleRefund };
     orders = { create: vi.fn(), fetch: vi.fn() };
   }
   return { default: MockRazorpay };
@@ -154,7 +155,7 @@ beforeEach(() => {
   process.env.RAZORPAY_KEY_SECRET = 'test_secret';
   refundMocks.loadRazorpayClient.mockReset();
   refundMocks.loadRazorpayClient.mockResolvedValue({
-    payments: { fetch: razorpayPkg.fetch, refund: razorpayPkg.refund },
+    payments: { fetch: razorpayPkg.fetch, refund: razorpayPkg.refund, fetchMultipleRefund: razorpayPkg.fetchMultipleRefund },
     orders: { create: vi.fn(), fetch: vi.fn() },
   });
 });
@@ -356,6 +357,45 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
 
     expect(result.success).toBe(true);
     expect(razorpayPkg.refund).toHaveBeenCalledWith('pay_cap', expect.objectContaining({ amount: 63500 }));
+  });
+
+  it('issue #41 — a pending provider refund blocks a second submission and the early close', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb(orderRow, updates);
+
+    // amount_refunded is still 0, but the provider has a full refund in flight.
+    razorpayPkg.fetch.mockResolvedValueOnce(cappedPayment(0));
+    razorpayPkg.fetchMultipleRefund.mockResolvedValueOnce({
+      items: [{ id: 'rfnd_in_flight', status: 'pending', amount: 63500 }],
+    });
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+
+    expect(razorpayPkg.refund).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      success: true,
+      data: { status: 'pending', amount_pending: 63500 },
+    });
+    expect(updates.find((u) => u.payment_status === 'refunded')).toBeUndefined();
+    expect(updates.find((u) => u.payment_status === 'refund_processing')).toBeUndefined();
+  });
+
+  it('issue #41 — a processed refund missing from amount_refunded reconciles without resubmitting', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb(orderRow, updates);
+
+    razorpayPkg.fetch.mockResolvedValueOnce(cappedPayment(0));
+    razorpayPkg.fetchMultipleRefund.mockResolvedValueOnce({
+      items: [{ id: 'rfnd_done', status: 'processed', amount: 63500 }],
+    });
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111');
+
+    expect(razorpayPkg.refund).not.toHaveBeenCalled();
+    expect(result.success).toBe(true);
+    const close = updates.find((u) => u.payment_status === 'refunded');
+    expect(close).toBeDefined();
+    expect(close).toHaveProperty('refunded_amount', 635);
   });
 });
 

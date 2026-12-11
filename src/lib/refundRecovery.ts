@@ -2,6 +2,10 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
 import { loadRazorpayClient } from '@/lib/refundExecution';
 import { resolveRefundAmountPaise } from '@/lib/refundAmount';
+import {
+  listProviderRefunds,
+  settledRefundPaise,
+} from '@/lib/refundReconciliation';
 
 /** Orders flagged requires_refund younger than this are left for the owner UI to act on. */
 const REQUIRES_REFUND_GRACE_MINUTES = 30;
@@ -87,23 +91,59 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           .eq('id', order.id);
         if (isVerifiedWrite(recoveredRes)) recovered++;
         else failed++;
-      } else if (order.order_status === 'cancelled') {
-        // The claim was made but no money moved yet (or only part of it).
-        // Re-queue for the stale sweep instead of resurrecting a cancelled
-        // order as paid.
-        const heldRes2 = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'requires_refund' }, { count: 'exact' })
-          .eq('id', order.id);
-        if (isVerifiedWrite(heldRes2)) held++;
-        else failed++;
       } else {
-        const revertedRes2 = await supabaseAdmin
-          .from('orders')
-          .update({ payment_status: 'paid' }, { count: 'exact' })
-          .eq('id', order.id);
-        if (isVerifiedWrite(revertedRes2)) reverted++;
-        else failed++;
+        // Issue #41: `amount_refunded` excludes refunds still `pending`. Reconcile
+        // the provider's refund list before releasing the claim — releasing a row
+        // whose refund is in flight is what let the next sweep refund it twice.
+        const refundState = await listProviderRefunds(razorpay, order.razorpay_payment_id);
+        if (!refundState.known) {
+          // Provider state unknown — keep refund_processing for the next sweep.
+          logger.error(`[recoverStuckRefunds] Refund list unreadable for order ${order.id} — keeping refund_processing.`);
+          continue;
+        }
+        const settledPaise = settledRefundPaise(amountRefundedPaise, refundState);
+        if (settledPaise > 0 && settledPaise >= entitlementPaise) {
+          const settledRes = await supabaseAdmin
+            .from('orders')
+            .update(
+              {
+                payment_status: 'refunded',
+                refund_status: 'refunded',
+                refunded_amount: settledPaise / 100,
+              } as unknown as Record<string, unknown>,
+              { count: 'exact' },
+            )
+            .eq('id', order.id);
+          if (isVerifiedWrite(settledRes)) recovered++;
+          else failed++;
+          continue;
+        }
+        if (refundState.pendingPaise > 0) {
+          // Money is in flight. Do not release (that re-queues a refund) and do
+          // not close (the provider has not confirmed). Await the webhook/sweep.
+          logger.log(
+            `[recoverStuckRefunds] Order ${order.id} has ${refundState.pendingPaise}p refund in flight — keeping refund_processing.`,
+          );
+          continue;
+        }
+        if (order.order_status === 'cancelled') {
+          // The claim was made but no money moved yet (or only part of it).
+          // Re-queue for the stale sweep instead of resurrecting a cancelled
+          // order as paid.
+          const heldRes2 = await supabaseAdmin
+            .from('orders')
+            .update({ payment_status: 'requires_refund' }, { count: 'exact' })
+            .eq('id', order.id);
+          if (isVerifiedWrite(heldRes2)) held++;
+          else failed++;
+        } else {
+          const revertedRes2 = await supabaseAdmin
+            .from('orders')
+            .update({ payment_status: 'paid' }, { count: 'exact' })
+            .eq('id', order.id);
+          if (isVerifiedWrite(revertedRes2)) reverted++;
+          else failed++;
+        }
       }
     } catch (err) {
       // HUNT-014: provider unreachable is NOT proof of no-refund. Keep
@@ -175,6 +215,8 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
 
       // Hoist these so the catch block can read them for post-failure provider verify (F2).
       let alreadyRefundedPaise = 0;
+      let settledBeforePaise = 0;
+      let pendingBeforePaise = 0;
       let refundAmount = 0;
 
       try {
@@ -189,13 +231,34 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           throw new Error('Invalid captured amount from Razorpay');
         }
 
+        // Issue #41: read the refund list before retrying. Pending refunds are
+        // committed money that `amount_refunded` does not report yet.
+        const refundState = await listProviderRefunds(razorpay, order.razorpay_payment_id);
+        if (!refundState.known) {
+          logger.error(
+            `[recoverStuckRefunds] Refund list unreadable for order ${order.id} — keeping refund_processing.`,
+          );
+          continue;
+        }
+        settledBeforePaise = settledRefundPaise(alreadyRefundedPaise, refundState);
+        pendingBeforePaise = refundState.pendingPaise;
+        const committedBeforePaise = settledBeforePaise + pendingBeforePaise;
+
         refundAmount = resolveRefundAmountPaise({
           storedRefundRupees: order.cancellation_refund_amount,
           paymentAmountPaise,
-          alreadyRefundedPaise,
+          alreadyRefundedPaise: committedBeforePaise,
         });
 
         if (refundAmount <= 0) {
+          if (pendingBeforePaise > 0) {
+            // The entitlement is covered by money already in flight — never
+            // submit it again; the next sweep closes once it settles.
+            logger.log(
+              `[recoverStuckRefunds] Order ${order.id} already has ${pendingBeforePaise}p in flight — keeping refund_processing.`,
+            );
+            continue;
+          }
           // The entitlement is already fully refunded (or there is no residual).
           const autoRes = await supabaseAdmin
             .from('orders')
@@ -203,7 +266,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
               {
                 payment_status: 'refunded',
                 refund_status: 'refunded',
-                refunded_amount: Number(alreadyRefundedPaise) / 100,
+                refunded_amount: Number(settledBeforePaise) / 100,
               } as unknown as Record<string, unknown>,
               { count: 'exact' },
             )
@@ -218,17 +281,18 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           speed: 'normal',
         });
 
-        // BUG-A: only a 'processed' receipt may close the order. A pending
+        // BUG-A: only a 'processed' receipt may close the order, and only when
+        // no other refund for this payment is still in flight. A pending
         // receipt keeps refund_processing so the next sweep (or the refund
-        // webhook) closes it after re-reading amount_refunded.
-        if (refundReceipt.status === 'processed') {
+        // webhook) closes it after re-reading the provider.
+        if (refundReceipt.status === 'processed' && pendingBeforePaise === 0) {
           const autoRes2 = await supabaseAdmin
             .from('orders')
             .update(
               {
                 payment_status: 'refunded',
                 refund_status: 'refunded',
-                refunded_amount: Number(alreadyRefundedPaise + refundAmount) / 100,
+                refunded_amount: Number(settledBeforePaise + refundAmount) / 100,
               } as unknown as Record<string, unknown>,
               { count: 'exact' },
             )
@@ -237,7 +301,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
           else failed++;
         } else {
           logger.log(
-            `[recoverStuckRefunds] Refund for order ${order.id} submitted (provider status '${refundReceipt.status}') — left in refund_processing; next sweep re-reads amount_refunded.`,
+            `[recoverStuckRefunds] Refund for order ${order.id} submitted (provider status '${refundReceipt.status}', ${pendingBeforePaise}p already in flight) — left in refund_processing; next sweep re-reads the provider.`,
           );
         }
       } catch (err) {
@@ -258,14 +322,23 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
         let resolvedByProvider = false;
         let verifySucceeded = false;
         let topUpInFlight = false;
+        let claimInFlight = false;
         try {
           const verifyPayment = await razorpay.payments.fetch(order.razorpay_payment_id);
+          // Issue #41: a thrown refund may have created a pending refund. Read
+          // the refund list too; only settled money may close the order, and an
+          // in-flight refund must block both the top-up and the rollback.
+          const verifyState = await listProviderRefunds(razorpay, order.razorpay_payment_id);
+          if (!verifyState.known) {
+            throw new Error('Provider refund list unreadable');
+          }
           verifySucceeded = true;
-          const newlyRefunded = Math.max(
-            0,
-            Number(verifyPayment.amount_refunded ?? 0) - alreadyRefundedPaise,
+          const settledAfter = settledRefundPaise(
+            Number(verifyPayment.amount_refunded ?? 0),
+            verifyState,
           );
-          if (newlyRefunded >= refundAmount) {
+          const newlyRefunded = Math.max(0, settledAfter - settledBeforePaise);
+          if (newlyRefunded >= refundAmount && verifyState.pendingPaise === 0) {
             // Provider accepted the refund despite the thrown error — close it.
             const closeRes = await supabaseAdmin
               .from('orders')
@@ -273,7 +346,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
                 {
                   payment_status: 'refunded',
                   refund_status: 'refunded',
-                  refunded_amount: Number(verifyPayment.amount_refunded ?? 0) / 100,
+                  refunded_amount: settledAfter / 100,
                 } as unknown as Record<string, unknown>,
                 { count: 'exact' },
               )
@@ -285,6 +358,13 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
             } else {
               logger.error(`[recoverStuckRefunds] Provider confirmed refund but DB update failed for order ${order.id}.`);
             }
+          } else if (verifyState.pendingPaise > 0) {
+            // The refund (or part of the entitlement) is still moving. Keep the
+            // claim; submitting again or releasing would risk a double refund.
+            claimInFlight = true;
+            logger.log(
+              `[recoverStuckRefunds] Order ${order.id} has ${verifyState.pendingPaise}p refund in flight after a thrown call — keeping refund_processing.`,
+            );
           } else {
             // A failed gross refund is NOT proof that the amount is
             // unrefundable (BUG-10 corrected): Razorpay rejected the gross
@@ -293,7 +373,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
             // keep the row retryable. Only an external/partial refund landing
             // between fetch and failure leaves a legitimately smaller residual:
             // refund it and close once the provider has paid the entitlement.
-            const amountRefundedTotal = Number(verifyPayment.amount_refunded ?? 0);
+            const amountRefundedTotal = settledAfter;
             const providerRemaining = Math.max(0, Math.round(Number(verifyPayment.amount)) - amountRefundedTotal);
             if (refundAmount > providerRemaining) {
               let closed = providerRemaining <= 0;
@@ -309,8 +389,8 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
                   closed = topUpReceipt.status === 'processed';
                   topUpInFlight = !closed;
                 } catch (topUpErr) {
-                  // Next sweep re-reads amount_refunded, so a lost top-up
-                  // response self-heals instead of double-refunding.
+                  // Next sweep re-reads the provider, so a lost top-up response
+                  // self-heals instead of double-refunding.
                   logger.error(`[recoverStuckRefunds] Residual top-up refund failed for order ${order.id}:`, topUpErr);
                 }
               }
@@ -322,7 +402,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
                     {
                       payment_status: 'refunded',
                       refund_status: 'refunded',
-                      refunded_amount: Number(verifyPayment.amount_refunded ?? 0) / 100 + providerRemaining / 100,
+                      refunded_amount: Number(settledAfter + providerRemaining) / 100,
                     } as unknown as Record<string, unknown>,
                     { count: 'exact' },
                   )
@@ -347,7 +427,7 @@ export async function runRefundRecovery(): Promise<{ success: boolean; error?: s
         // BUG-A: never release the claim while a top-up refund is in flight
         // (receipt received but not yet 'processed') — the provider is still
         // moving money, so refund_processing stands for the next sweep.
-        if (!resolvedByProvider && verifySucceeded && !topUpInFlight) {
+        if (!resolvedByProvider && verifySucceeded && !topUpInFlight && !claimInFlight) {
           // Verify SUCCEEDED and confirmed the refund did not land — release
           // the claim so the next sweep retries the remainder.
           const rollbackRes = await supabaseAdmin

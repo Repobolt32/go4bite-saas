@@ -30,7 +30,11 @@ const auth = vi.hoisted(() => ({
 }));
 
 const rzp = vi.hoisted(() => ({
-  payments: { fetch: vi.fn(), refund: vi.fn() },
+  payments: {
+    fetch: vi.fn(),
+    refund: vi.fn(),
+    fetchMultipleRefund: vi.fn(async () => ({ items: [] as Array<{ status?: string; amount?: number }> })),
+  },
   orders: { create: vi.fn(), fetch: vi.fn() },
 }));
 

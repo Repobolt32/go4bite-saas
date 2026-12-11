@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { refund, fetchPayment } = vi.hoisted(() => ({
+const { refund, fetchPayment, fetchMultipleRefund } = vi.hoisted(() => ({
   refund: vi.fn(async () => ({ id: 'rfnd_1' })),
   fetchPayment: vi.fn(async () => ({ amount: 24000, amount_refunded: 0 })),
+  fetchMultipleRefund: vi.fn(async () => ({ items: [] as Array<{ status?: string; amount?: number }> })),
 }));
 
 const requestTenant = vi.hoisted(() => ({ getRequestTenant: vi.fn() }));
@@ -24,7 +25,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
 }));
 vi.mock('@/lib/orderRoute', () => ({ ensureOrderRoutePolyline: vi.fn() }));
 vi.mock('@/lib/razorpay', () => ({
-  getRazorpayClient: vi.fn(async () => ({ payments: { fetch: fetchPayment, refund } })),
+  getRazorpayClient: vi.fn(async () => ({ payments: { fetch: fetchPayment, refund, fetchMultipleRefund } })),
 }));
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
