@@ -34,15 +34,16 @@ function sanitizeTags(input: unknown): string[] {
   )).slice(0, 10);
 }
 
+// S1-06: `cancelled` is deliberately absent from every post-Accept status.
+// Once the owner accepts (confirmed -> preparing), the only owner exit is the
+// audited `ownerUnableToFulfil`; the bell's `ownerRejectOrder` covers the
+// unaccepted side. Dashboard/admin cancel stays available only before Accept.
 const VALID_ORDER_TRANSITIONS: Record<string, string[]> = {
   created: ['confirmed', 'cancelled'],
   confirmed: ['preparing', 'cancelled'],
-  preparing: ['ready', 'cancelled'],
-  ready: ['out_for_delivery', 'cancelled'],
-  // Part B/C: out_for_delivery can now be cancelled through the stage-3 return
-  // flow (the food comes back to the restaurant). A raw flip is still only
-  // reachable when a stage-3 refund + return record are created.
-  out_for_delivery: ['delivered', 'cancelled'],
+  preparing: ['ready'],
+  ready: ['out_for_delivery'],
+  out_for_delivery: ['delivered'],
   delivered: [],
   cancelled: [],
 };

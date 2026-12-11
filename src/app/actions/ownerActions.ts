@@ -22,14 +22,20 @@ import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
 import { RETURN_FORCE_CLOSE_MINUTES, isCancellationFeeType, type CancellationFeeType } from '@/lib/cancellation';
-import { BELL_MESSAGES, isRejectionReason, resolveBellState } from '@/lib/orderBell';
+import {
+  BELL_MESSAGES,
+  UTF_MESSAGES,
+  isRejectionReason,
+  isUnableToFulfilReason,
+  resolveBellState,
+} from '@/lib/orderBell';
 import { envInt } from '@/lib/envNumber';
 import { executeRefund } from '@/lib/refundExecution';
 import { runRefundRecovery } from '@/lib/refundRecovery';
 import { notifyRidersOfOrder } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
-import { mintPickupCode } from '@/lib/pickupCode';
+import { closePickupCode, mintPickupCode } from '@/lib/pickupCode';
 import { decryptPickupOtp } from '@/lib/pickupOtp';
 import { calculateRiderPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -352,6 +358,113 @@ export async function ownerRejectOrder(orderId: string, reason: string) {
       }
     } catch (err) {
       logger.error(`[ownerRejectOrder] Immediate refund threw for order ${orderId}:`, err);
+    }
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin/reports');
+  revalidatePath(`/track/order/${orderId}`);
+  return { success: true, data: updated };
+}
+
+/**
+ * S1-06: the audited post-accept owner exit. Available only on an accepted
+ * `preparing` or `ready` order with no rider. The owner supplies a reason,
+ * the declaration is recorded (`utf_at`, `utf_by`, `utf_reason`), the order is
+ * cancelled with stage 1, and any captured money is refunded in full. With a
+ * rider or after dispatch this is out of scope in this slice; before Accept,
+ * Reject at the bell is the only exit.
+ */
+export async function ownerUnableToFulfil(orderId: string, reason: string) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+
+  if (!isValidUUID(orderId)) {
+    return { success: false, error: 'Invalid order ID' };
+  }
+
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  if (!trimmedReason || !isUnableToFulfilReason(trimmedReason)) {
+    return { success: false, error: UTF_MESSAGES.reasonRequired };
+  }
+
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+
+  // Tenant-scoped read: another tenant's id reports not found.
+  const { data: order, error: fetchError } = await supabaseAdmin
+    .from('orders')
+    .select(
+      'id, order_status, rider_id, payment_method, payment_status, total_amount, refunded_amount, razorpay_payment_id, restaurant_id'
+    )
+    .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
+    .maybeSingle();
+
+  if (fetchError || !order) return { success: false, error: UTF_MESSAGES.notFound };
+
+  if (order.rider_id) return { success: false, error: UTF_MESSAGES.withRider };
+  if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
+    return {
+      success: false,
+      error:
+        order.order_status === 'created' || order.order_status === 'confirmed'
+          ? UTF_MESSAGES.beforeAccept
+          : UTF_MESSAGES.notAvailable,
+    };
+  }
+
+  // Full captured residual: anything already refunded is not refunded twice.
+  const isCod = order.payment_method === 'cod';
+  const moneyCaptured =
+    !isCod &&
+    (order.payment_status === 'paid' ||
+      order.payment_status === 'requires_refund' ||
+      (order.payment_status === 'pending' && !!order.razorpay_payment_id));
+  const refundAmount = moneyCaptured
+    ? Math.max(0, Number(order.total_amount ?? 0) - Number(order.refunded_amount ?? 0))
+    : 0;
+
+  // Guard on the status and rider we validated against: a concurrent rider
+  // assignment or status change leaves the order untouched.
+  const { data: updated, error: updateError } = await supabaseAdmin
+    .from('orders')
+    .update({
+      order_status: 'cancelled',
+      cancelled_by: 'owner',
+      cancel_reason: `unable_to_fulfil: ${trimmedReason}`,
+      delivered_at: null,
+      cancellation_stage: 1,
+      cancellation_fee_amount: 0,
+      cancellation_refund_amount: refundAmount,
+      utf_at: new Date().toISOString(),
+      utf_by: 'owner',
+      utf_reason: trimmedReason,
+      ...(refundAmount > 0 ? { payment_status: 'requires_refund' } : {}),
+    })
+    .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
+    .eq('order_status', order.order_status)
+    .is('rider_id', null)
+    .select('id, payment_status')
+    .single();
+
+  if (updateError) return { success: false, error: updateError.message };
+  if (!updated) return { success: false, error: UTF_MESSAGES.stateChanged };
+
+  void closePickupCode(orderId, 'cancelled', 'owner');
+
+  if (refundAmount > 0) {
+    try {
+      const refund = await executeRefund(orderId, refundAmount);
+      if (!refund.success) {
+        // The order is cancelled and flagged `requires_refund`; the recovery
+        // cron retries with the stored amount, so this is not a failed exit.
+        logger.error(`[ownerUnableToFulfil] Immediate refund failed for order ${orderId}:`, refund.error);
+      }
+    } catch (err) {
+      logger.error(`[ownerUnableToFulfil] Immediate refund threw for order ${orderId}:`, err);
     }
   }
 

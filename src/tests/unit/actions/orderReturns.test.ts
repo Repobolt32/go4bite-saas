@@ -50,95 +50,32 @@ const orderRead = (data: Record<string, unknown>) => ({
   select: () => ({ eq: () => ({ single: () => Promise.resolve({ data, error: null }) }) }),
 });
 
-const profileRead = (data: Record<string, unknown>) => ({
-  select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data, error: null }) }) }),
-});
-
-const guardedUpdate = (data: Record<string, unknown>) => ({
-  update: () => ({
-    eq: () => ({
-      eq: () => ({
-        select: () => ({ single: () => Promise.resolve({ data, error: null }) }),
-      }),
-    }),
-  }),
-});
-
-const flagUpdate = () => ({
-  update: () => ({
-    eq: () => ({
-      eq: () => Promise.resolve({ error: null }),
-    }),
-  }),
-});
-
-describe('stage-3 cancellation creates a return record (Part C)', () => {
+describe('S1-06: post-accept cancels never reach the stage-3 return flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     ownerMocks.mockInitiateRefund.mockResolvedValue({ success: true });
   });
 
-  it('inserts a pending order_returns row for a rider-assigned dispatched order', async () => {
-    let inserted: Record<string, unknown> | null = null;
-    mocks.mockFrom
-      .mockReturnValueOnce(
+  it.each(['preparing', 'ready', 'out_for_delivery'])(
+    'refuses a raw cancel from %s and creates no return record',
+    async (status) => {
+      mocks.mockFrom.mockReturnValueOnce(
         orderRead({
-          order_status: 'out_for_delivery',
+          order_status: status,
           payment_status: 'paid',
           payment_method: 'online',
-          batch_id: null,
           rider_id: 'r1',
-          total_amount: 240,
-          items: [{ price: 200, quantity: 1 }],
-          delivery_fee: 40,
-          discount_amount: 0,
           restaurant_id: 't1',
-          distance_km: 3,
         }),
-      )
-      .mockReturnValueOnce(profileRead({ tax_enabled: false, gst_rate: 0 }))
-      .mockReturnValueOnce(guardedUpdate({ id: VALID_ORDER, payment_status: 'paid' }))
-      .mockReturnValueOnce(flagUpdate())
-      .mockReturnValueOnce({
-        insert: (payload: Record<string, unknown>) => {
-          inserted = payload;
-          return Promise.resolve({ error: null });
-        },
-      });
+      );
 
-    const result = await updateOrderStatus(VALID_ORDER, 'cancelled', 'customer refused');
+      const result = await updateOrderStatus(VALID_ORDER, 'cancelled', 'should be refused');
 
-    expect(result.success).toBe(true);
-    expect(inserted).toEqual(
-      expect.objectContaining({ order_id: VALID_ORDER, rider_id: 'r1', batch_id: null, status: 'pending' }),
-    );
-  });
-
-  it('does not create a return record when no rider was assigned', async () => {
-    mocks.mockFrom
-      .mockReturnValueOnce(
-        orderRead({
-          order_status: 'out_for_delivery',
-          payment_status: 'paid',
-          payment_method: 'online',
-          batch_id: null,
-          rider_id: null,
-          total_amount: 240,
-          items: [{ price: 200, quantity: 1 }],
-          delivery_fee: 40,
-          discount_amount: 0,
-          restaurant_id: 't1',
-          distance_km: 3,
-        }),
-      )
-      .mockReturnValueOnce(profileRead({ tax_enabled: false, gst_rate: 0 }))
-      .mockReturnValueOnce(guardedUpdate({ id: VALID_ORDER, payment_status: 'paid' }))
-      .mockReturnValueOnce(flagUpdate());
-
-    const result = await updateOrderStatus(VALID_ORDER, 'cancelled', 'no rider');
-
-    expect(result.success).toBe(true);
-    expect(mocks.mockFrom).not.toHaveBeenCalledWith('order_returns');
-  });
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('Cannot transition');
+      expect(mocks.mockFrom).not.toHaveBeenCalledWith('order_returns');
+      expect(ownerMocks.mockInitiateRefund).not.toHaveBeenCalled();
+    },
+  );
 });
