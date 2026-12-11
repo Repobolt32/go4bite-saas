@@ -2,10 +2,15 @@ name: Agent Review
 
 # Cold-context review for agent-authored pull requests. This is a brake, not a
 # gate: it posts a verdict comment and never merges, approves, pushes, or edits.
+#
+# Reviews run at slice gates, not per issue. The implementer does not label its
+# own PR; a gate operator adds `agent:review` when a slice (or a risky batch) is
+# ready, and that label — not every push — is the trigger. Re-add the label to
+# request a re-review after fixes.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [labeled, ready_for_review]
 
 concurrency:
   group: agent-review-${{ github.event.pull_request.number }}
@@ -23,9 +28,7 @@ jobs:
     if: |
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false &&
-      (github.event.pull_request.user.login == 'claude[bot]' ||
-       github.event.pull_request.user.login == 'github-actions[bot]' ||
-       contains(github.event.pull_request.labels.*.name, 'agent:review'))
+      contains(github.event.pull_request.labels.*.name, 'agent:review')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -43,7 +46,7 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # The reviewer is triggered by the Claude app's own PR or label.
+          # Triggered only by the `agent:review` gate label.
           allowed_bots: "claude"
           claude_args: |
             --model opencode-go/deepseek-v4.1-flash

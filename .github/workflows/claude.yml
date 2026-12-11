@@ -106,7 +106,7 @@ jobs:
               npm run build when the change affects runtime behavior
             If node_modules is missing, run npm ci first. A criterion with no evidence means this run failed — stop and post a comment on the issue instead of opening a PR that claims it.
 
-            Then create a branch (never master), commit, and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must include a "Verification" table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. Add the `agent:review` label to the PR so the cold reviewer runs.
+            Then create a branch (never master), commit, and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must include a "Verification" table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. Do NOT add the `agent:review` label — cold reviews run only at slice gates, when a human adds that label.
 
             Hard limits:
             - NEVER merge anything and NEVER push to master.
