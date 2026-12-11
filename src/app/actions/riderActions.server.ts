@@ -705,13 +705,31 @@ export async function markOrderAsDeliveredRider(
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return riderCheck;
 
-  const { data: order } = await supabaseAdmin
+  // S2-05: the tenant comes from the rider's active membership, never from the
+  // request. A rider without an active restaurant cannot deliver any order.
+  const membership = riderCheck.membership;
+  if (!membership) {
+    return { success: false, error: RIDER_NOT_MEMBER_ERROR };
+  }
+  const tenantId = membership.restaurantId;
+
+  const { data: order, error: orderError } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, order_status, rider_earning, delivery_fee, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at')
+    .select('rider_id, order_status, rider_earning, delivery_fee, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at, restaurant_id')
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .single();
 
-  if (order?.rider_id !== riderId) {
+  // A cross-tenant id is indistinguishable from a missing one.
+  if (
+    orderError ||
+    !order ||
+    (order as { restaurant_id?: string | null }).restaurant_id !== tenantId
+  ) {
+    return { success: false, error: 'Order not found' };
+  }
+
+  if (order.rider_id !== riderId) {
     return { success: false, error: 'Not your order' };
   }
   // Retry-safe: a repeat tap after a lost success response must not look like
@@ -792,13 +810,15 @@ export async function markOrderAsDeliveredRider(
     }
   }
 
-  // S2-02: pay is the order's stored delivery fee; the payout formula is not
-  // consulted. Legacy rows that predate the fee fall back to their earning.
-  const storedEarning = Number(order?.rider_earning ?? 0);
-  const storedFee = order?.delivery_fee != null ? Number(order.delivery_fee) : null;
-  const deliveryEarning = storedEarning > 0
-    ? storedEarning
-    : (storedFee != null && Number.isFinite(storedFee) ? storedFee : null);
+  // S2-05: pay is the order's stored delivery fee, exactly what the customer
+  // was charged. Only a legacy row whose fee is null falls back to its stored
+  // earning. The RPC recomputes this same rule; the action refuses early so the
+  // rider sees an actionable message instead of an opaque RPC failure.
+  const storedFee = order.delivery_fee != null ? Number(order.delivery_fee) : null;
+  const storedEarning = order.rider_earning != null ? Number(order.rider_earning) : null;
+  const deliveryEarning = storedFee != null && Number.isFinite(storedFee) && storedFee > 0
+    ? storedFee
+    : (storedEarning != null && Number.isFinite(storedEarning) && storedEarning > 0 ? storedEarning : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
@@ -820,6 +840,7 @@ export async function markOrderAsDeliveredRider(
     const { data: verifyData, error: verifyError } = await supabaseAdmin.rpc(
       'verify_delivery_code',
       {
+        p_restaurant_id: tenantId,
         p_order_id: orderId,
         p_rider_id: riderId,
         p_code_hash: codeHash,
@@ -873,21 +894,27 @@ export async function markOrderAsDeliveredRider(
   }
 
   const { error } = await supabaseAdmin.rpc('deliver_order', {
+    p_restaurant_id: tenantId,
     p_order_id: orderId,
     p_rider_id: riderId,
-    p_rider_earning: deliveryEarning,
   });
 
   if (error) {
-    // deliver_order reports every guard failure (wrong rider/status/proof) as
-    // one opaque message. Surface an actionable retry instead of the raw text.
-    const isStateRefusal = error.message === 'Order not found or delivery proof missing';
-    return {
-      success: false,
-      error: isStateRefusal
-        ? 'Delivery not recorded — order state or delivery proof changed. Refresh and try again.'
-        : error.message,
-    };
+    // deliver_order reports every guard failure (wrong tenant/rider/status/
+    // proof) as one opaque message. Surface an actionable retry instead.
+    if (error.message === 'Order not found or delivery proof missing') {
+      return {
+        success: false,
+        error: 'Delivery not recorded — order state or delivery proof changed. Refresh and try again.',
+      };
+    }
+    if (error.message === 'Delivery pay unavailable') {
+      return {
+        success: false,
+        error: 'Delivery pay unavailable — ask the owner to re-dispatch this order',
+      };
+    }
+    return { success: false, error: error.message };
   }
 
   revalidatePath('/admin/orders');

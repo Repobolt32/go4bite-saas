@@ -9,6 +9,9 @@ const authMocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
 }));
 
+// S2-05: the owner action resolves the path tenant from the proxy header.
+const tenantHeader = vi.hoisted(() => ({ slug: '' }));
+
 vi.mock('@/lib/auth', () => ({
   verifyRiderToken: authMocks.verifyRiderToken,
   verifyRiderSession: authMocks.verifyRiderSession,
@@ -23,7 +26,8 @@ vi.mock('next/cache', () => ({
 }));
 
 vi.mock('next/headers', () => ({
-  headers: vi.fn().mockResolvedValue(new Headers()),
+  headers: vi.fn(async () =>
+    new Headers(tenantHeader.slug ? { 'x-go4bite-tenant': tenantHeader.slug } : {})),
   cookies: vi.fn().mockResolvedValue({
     get: vi.fn(),
     set: vi.fn(),
@@ -76,6 +80,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
   let tenantId = '';
   const orderIds: string[] = [];
   const customerPhones: string[] = [];
+  const membershipIds: string[] = [];
   let seq = 0;
 
   beforeAll(async () => {
@@ -125,6 +130,25 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     riderId = await seedOneRider('1');
     otherRiderId = await seedOneRider('2');
+
+    // S2-05: delivery asserts the rider's active membership at the tenant, and
+    // the owner override resolves the slug the proxy would have set.
+    for (const id of [riderId, otherRiderId]) {
+      const { data, error } = await admin
+        .from('rider_memberships')
+        .insert({ rider_id: id, restaurant_id: tenantId, status: 'active' })
+        .select('id')
+        .single();
+      if (error || !data) throw new Error(`seed membership: ${error?.message}`);
+      membershipIds.push(data.id as string);
+    }
+
+    const { data: restaurant } = await admin
+      .from('restaurants')
+      .select('slug')
+      .eq('id', tenantId)
+      .single();
+    tenantHeader.slug = (restaurant?.slug as string | null) ?? '';
   });
 
   afterAll(async () => {
@@ -143,10 +167,14 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
     if (customerPhones.length > 0) {
       await admin.from('customers').delete().in('phone', customerPhones);
     }
+    if (membershipIds.length > 0) {
+      await admin.from('rider_memberships').delete().in('id', membershipIds);
+    }
     const riderIds = [riderId, otherRiderId].filter(Boolean);
     if (riderIds.length > 0) {
       await admin.from('riders').delete().in('id', riderIds);
     }
+    tenantHeader.slug = '';
   });
 
   function nextPhone(): string {
@@ -169,7 +197,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
         delivery_address: '41 Handover Lane, Test City',
         items: [{ id: menuItem!.id, name: 'Dish', price: menuItem!.price, quantity: 1 }],
         total_amount: menuItem!.price,
-        delivery_fee: 0,
+        delivery_fee: 45,
         discount_amount: 0,
         payment_method: 'cod',
         payment_status: 'pending',
@@ -177,6 +205,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
         pickup_otp_verified_at: new Date().toISOString(),
         rider_id: riderId,
         rider_earning: 45,
+        restaurant_id: tenantId,
         distance_km: 2,
         lat: 24.79,
         lng: 85.01,
@@ -308,6 +337,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     // Wrong rider / wrong status -> not_available without writing
     const wrongRider = await admin.rpc('verify_delivery_code', {
+      p_restaurant_id: tenantId,
       p_order_id: id,
       p_rider_id: otherRiderId,
       p_code_hash: hash,
@@ -331,6 +361,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     // 5th wrong attempt locks for ~15 minutes
     const fifth = await admin.rpc('verify_delivery_code', {
+      p_restaurant_id: tenantId,
       p_order_id: id,
       p_rider_id: riderId,
       p_code_hash: wrongHash,
@@ -341,6 +372,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     // Correct hash while locked must still refuse and leave verified_at null
     const whileLocked = await admin.rpc('verify_delivery_code', {
+      p_restaurant_id: tenantId,
       p_order_id: id,
       p_rider_id: riderId,
       p_code_hash: hash,
@@ -365,6 +397,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     // Uppercase hex from caller also matches normalized lowercase hash
     const ok = await admin.rpc('verify_delivery_code', {
+      p_restaurant_id: tenantId,
       p_order_id: id,
       p_rider_id: riderId,
       p_code_hash: testHash(code, id).toUpperCase(),
@@ -383,6 +416,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     // Repeating after verified -> already_verified
     const repeat = await admin.rpc('verify_delivery_code', {
+      p_restaurant_id: tenantId,
       p_order_id: id,
       p_rider_id: riderId,
       p_code_hash: wrongHash,
@@ -398,21 +432,21 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
       await admin.from('riders').select('total_deliveries, total_earnings').eq('id', riderId).single()
     ).data!;
 
-    // 3-arg deliver_order on unverified required order must fail
+    // Tenant-scoped delivery on unverified required order must fail
     const ungated = await admin.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: unverifiedId,
       p_rider_id: riderId,
-      p_rider_earning: 45,
     });
     expect(ungated.error).not.toBeNull();
     expect(ungated.error?.message).toMatch(/Delivery code required/i);
 
-    // 5-arg with null or whitespace reason must fail
+    // An override with a null or whitespace reason must fail
     for (const badReason of [null, '', '   ', 'ab']) {
       const badOverride = await admin.rpc('deliver_order', {
+        p_restaurant_id: tenantId,
         p_order_id: unverifiedId,
         p_rider_id: riderId,
-        p_rider_earning: 45,
         p_override_reason: badReason,
         p_override_by: 'owner',
       });
@@ -426,11 +460,11 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
     ).data!;
     expect(afterFailedDeliver).toEqual(beforeRider);
 
-    // 5-arg with valid override reason delivers and stamps override columns atomically
+    // A valid override reason + actor delivers and stamps the audit columns atomically
     const overridden = await admin.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: unverifiedId,
       p_rider_id: riderId,
-      p_rider_earning: 45,
       p_override_reason: '  Customer phone off at gate  ',
       p_override_by: 'owner',
     });
@@ -459,9 +493,9 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     // Second deliver_order call must raise and not credit again
     const doubleCredit = await admin.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: unverifiedId,
       p_rider_id: riderId,
-      p_rider_earning: 45,
     });
     expect(doubleCredit.error).not.toBeNull();
     const afterSecond = (
@@ -469,22 +503,23 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
     ).data!;
     expect(afterSecond).toEqual(afterOne);
 
-    // Legacy order (delivery_code_required=false) -> 3-arg succeeds
+    // Legacy order (delivery_code_required=false) -> no code needed
     const { id: legacyId } = await seedHandoverOrder({
       delivery_code_required: false,
       delivery_code_hash: null,
       delivery_code_encrypted: null,
     });
     const legacyDeliver = await admin.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: legacyId,
       p_rider_id: riderId,
-      p_rider_earning: 45,
     });
     expect(legacyDeliver.error).toBeNull();
 
-    // Verified code-required order -> 3-arg succeeds
+    // Verified code-required order -> no override needed
     const { id: verifiedId, hash: verifiedHash } = await seedHandoverOrder();
     const verifiedRes = await admin.rpc('verify_delivery_code', {
+      p_restaurant_id: tenantId,
       p_order_id: verifiedId,
       p_rider_id: riderId,
       p_code_hash: verifiedHash,
@@ -492,9 +527,9 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
     expect(verifiedRes.data?.[0]?.status).toBe('ok');
 
     const verifiedDeliver = await admin.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: verifiedId,
       p_rider_id: riderId,
-      p_rider_earning: 45,
     });
     expect(verifiedDeliver.error).toBeNull();
 
@@ -505,12 +540,13 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
     expect(Number(afterThree.total_earnings)).toBe(Number(beforeRider.total_earnings) + 135);
   });
 
-  it('denies anon execution of verify_delivery_code and 5-arg deliver_order', async () => {
+  it('denies anon execution of verify_delivery_code and deliver_order', async () => {
     const canary = await anon.from('menu_items').select('id').limit(1);
     expect(canary.error).toBeNull();
 
     const denialPattern = /denied|not found|permission|unauthorized|forbidden|could not find/i;
     const resVerify = await anon.rpc('verify_delivery_code', {
+      p_restaurant_id: tenantId,
       p_order_id: randomUUID(),
       p_rider_id: riderId,
       p_code_hash: 'deadbeef',
@@ -519,9 +555,9 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
     expect(`${resVerify.error?.message} ${resVerify.error?.details ?? ''}`).toMatch(denialPattern);
 
     const resDeliver = await anon.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: randomUUID(),
       p_rider_id: riderId,
-      p_rider_earning: 999,
       p_override_reason: 'anon bypass',
       p_override_by: 'anon',
     });

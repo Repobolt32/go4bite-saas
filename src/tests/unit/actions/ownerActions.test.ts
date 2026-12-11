@@ -2523,12 +2523,14 @@ describe('ownerActions', () => {
       rider_earning: 0, delivery_fee: 55, distance_km: 4, pickup_otp_verified_at: '2026-10-31T10:00:00.000Z',
       delivery_override_at: null, payment_method: 'cod',
       batch_id: null, batch_index: null, lat: 24.79, lng: 85.01,
+      restaurant_id: 'tenant-1',
     };
 
     function overrideFetch(order: unknown, err: unknown = null) {
       const single = vi.fn().mockResolvedValue({ data: order, error: err });
       const eqChain: Record<string, unknown> = { single };
-      return { select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue(eqChain) }) };
+      eqChain.eq = () => eqChain;
+      return { select: vi.fn().mockReturnValue(eqChain) };
     }
 
     it('requires an admin session', async () => {
@@ -2582,9 +2584,9 @@ describe('ownerActions', () => {
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door, GPS stale');
       expect(result.success).toBe(true);
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_restaurant_id: 'tenant-1',
         p_order_id: ORDER_ID,
         p_rider_id: RIDER_ID,
-        p_rider_earning: 55,
         p_override_reason: 'rider stuck at door, GPS stale',
         p_override_by: 'owner',
       });
@@ -2617,7 +2619,11 @@ describe('ownerActions', () => {
     it('batch stop-2 cannot override before stop 1 is delivered', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, batch_id: 'b1', batch_index: 2 }));
-      mocks.mockFrom.mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ single: async () => ({ data: { order_status: 'out_for_delivery' }, error: null }) }) }) }) as unknown as ReturnType<typeof mocks.mockFrom> });
+      const firstStopNode: Record<string, unknown> = {
+        single: async () => ({ data: { order_status: 'out_for_delivery' }, error: null }),
+      };
+      firstStopNode.eq = () => firstStopNode;
+      mocks.mockFrom.mockReturnValueOnce({ select: () => firstStopNode });
       const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
       expect(result.success).toBe(false);
       expect(result.error).toBe('Batch: deliver stop 1 first');

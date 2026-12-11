@@ -151,6 +151,15 @@ describe('Order Lifecycle State Machine Tests', () => {
     })
   };
 
+  // S2-05 delivery order reads chain id + restaurant_id before .single.
+  function orderFetch(data: unknown, error: unknown = null) {
+    const node: Record<string, unknown> = {
+      single: () => Promise.resolve({ data, error }),
+    };
+    node.eq = () => node;
+    return { select: () => node };
+  }
+
   const chain = {
     select: mocks.mockSelect,
     insert: mocks.mockInsert,
@@ -1450,7 +1459,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     it('should transition out_for_delivery → delivered', async () => {
       mocks.mockFrom
         .mockReturnValueOnce(mockRiderQuery) // verifyRiderExists
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 150, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' }, error: null }) }) }) }) // order select
+        .mockReturnValueOnce(orderFetch({ rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 150, delivery_fee: 150, restaurant_id: TENANT_ID, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' })) // order select
         .mockReturnValueOnce(mockRiderLocationQuery);
 
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
@@ -1458,16 +1467,16 @@ describe('Order Lifecycle State Machine Tests', () => {
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
       expect(result.success).toBe(true);
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_restaurant_id: TENANT_ID,
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
-        p_rider_earning: 150,
       });
     });
 
     it('should reject if not out_for_delivery', async () => {
       mocks.mockFrom
         .mockReturnValueOnce(mockRiderQuery) // verifyRiderExists
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: VALID_RIDER_ID, order_status: 'ready', rider_earning: 150 }, error: null }) }) }) });
+        .mockReturnValueOnce(orderFetch({ rider_id: VALID_RIDER_ID, order_status: 'ready', rider_earning: 150, restaurant_id: TENANT_ID }));
 
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
       expect(result.success).toBe(false);
@@ -1477,7 +1486,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     it('should reject if order belongs to a different rider', async () => {
       mocks.mockFrom
         .mockReturnValueOnce(mockRiderQuery) // verifyRiderExists
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: 'other-rider', order_status: 'out_for_delivery', rider_earning: 150 }, error: null }) }) }) });
+        .mockReturnValueOnce(orderFetch({ rider_id: 'other-rider', order_status: 'out_for_delivery', rider_earning: 150, restaurant_id: TENANT_ID }));
 
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
       expect(result.success).toBe(false);
@@ -1487,7 +1496,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     it('should preserve rider_earning on transition', async () => {
       mocks.mockFrom
         .mockReturnValueOnce(mockRiderQuery) // verifyRiderExists
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 450, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' }, error: null }) }) }) }) // order select
+        .mockReturnValueOnce(orderFetch({ rider_id: VALID_RIDER_ID, order_status: 'out_for_delivery', rider_earning: 450, delivery_fee: 450, restaurant_id: TENANT_ID, lat: 24.79, lng: 85.01, pickup_otp_verified_at: '2026-10-19T10:00:00.000Z' })) // order select
         .mockReturnValueOnce(mockRiderLocationQuery);
 
       mocks.mockRpc.mockResolvedValueOnce({ error: null });
@@ -1495,9 +1504,9 @@ describe('Order Lifecycle State Machine Tests', () => {
       const result = await markOrderAsDeliveredRider('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
       expect(result.success).toBe(true);
       expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', {
+        p_restaurant_id: TENANT_ID,
         p_order_id: VALID_ORDER_ID,
         p_rider_id: VALID_RIDER_ID,
-        p_rider_earning: 450, // earning preserved perfectly
       });
     });
 

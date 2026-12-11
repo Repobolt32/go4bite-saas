@@ -32,10 +32,12 @@ const TENANT_TABLES = [
 const TENANT_RPCS = [
   'create_order_with_items',
   'create_rider_join_code',
+  'deliver_order',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
   'record_pickup_code_failure',
   'redeem_rider_join_code',
+  'verify_delivery_code',
   'verify_pickup_code',
 ];
 
