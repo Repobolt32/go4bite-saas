@@ -141,12 +141,14 @@ describe('S1-01 — tenant-owned order graph migration', () => {
     expect(executableSql).not.toMatch(/DELETE FROM/i);
   });
 
-  it('does not enable the static gate for order tables yet (ticket 09 owns that)', () => {
+  it('S1-09: enables the static gate for the order graph and the tenant-aware order RPC', () => {
     const gate = readFileSync(join(process.cwd(), 'scripts', 'check-tenant-scoping.mjs'), 'utf8');
-    const list = /const TENANT_TABLES = \[([\s\S]*?)\];/.exec(gate)?.[1] ?? '';
-    for (const table of ['orders', 'order_items', 'payments', 'customers']) {
-      expect(list).not.toContain(`'${table}'`);
+    const tables = /const TENANT_TABLES = \[([\s\S]*?)\];/.exec(gate)?.[1] ?? '';
+    for (const table of ['orders', 'order_items', 'payments', 'order_returns']) {
+      expect(tables).toContain(`'${table}'`);
     }
+    const rpcs = /const TENANT_RPCS = \[([\s\S]*?)\];/.exec(gate)?.[1] ?? '';
+    expect(rpcs).toContain(`'create_order_with_items'`);
   });
 
   it('is in the migration runner allowlist', () => {

@@ -298,4 +298,32 @@ describe('S1-05 cancellation policy', () => {
     expect(result.cancellationFee).toBe(72);
     expect(result.refundAmount).toBe(158);
   });
+
+  it('S1-09 actor matrix: only a customer cancel after Accept pays the policy fee', () => {
+    const input = {
+      orderStatus: 'preparing',
+      riderId: null,
+      acceptedAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      items: [{ price: 200, quantity: 1 }],
+      discountAmount: 0,
+      deliveryFee: 40,
+      totalAmount: 240,
+      taxEnabled: false,
+      policy: { type: 'percentage' as const, value: 40 },
+    };
+
+    expect(computeOrderCancellation({ ...input, cancelledBy: 'customer' })).toMatchObject({
+      stage: 1,
+      cancellationFee: 80,
+      refundAmount: 160,
+    });
+
+    for (const cancelledBy of ['owner', 'admin', 'auto'] as const) {
+      expect(computeOrderCancellation({ ...input, cancelledBy })).toMatchObject({
+        stage: 1,
+        cancellationFee: 0,
+        refundAmount: 240,
+      });
+    }
+  });
 });

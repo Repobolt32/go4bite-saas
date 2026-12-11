@@ -2,6 +2,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { toOrderRecord, type OrderRecord } from '@/types/orders';
 import CancelledOrdersClient from '@/components/admin/CancelledOrdersClient';
 import { requireAdminSession } from '@/lib/adminGuard';
+import { resolveOrderTenantId } from '@/lib/requestTenant';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,15 +10,21 @@ export async function getCancelledOrdersPageData(): Promise<{
   orders: OrderRecord[];
   returnMap: Record<string, { order_id: string; status: string; handed_back_at: string | null }>;
 }> {
+  // Fail closed: a request that resolves no tenant sees no cancelled orders.
+  const tenantId = (await resolveOrderTenantId()) ?? '';
   const [cancelledOrdersRes, returnStatus] = await Promise.all([
     supabaseAdmin
       .from('orders')
       .select('*')
+      .eq('restaurant_id', tenantId)
       .eq('order_status', 'cancelled')
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
       .limit(100),
-    supabaseAdmin.from('order_returns').select('order_id, status, handed_back_at'),
+    supabaseAdmin
+      .from('order_returns')
+      .select('order_id, status, handed_back_at')
+      .eq('restaurant_id', tenantId),
   ]);
 
   if (cancelledOrdersRes.error) {

@@ -7,9 +7,9 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `feat/s1-08-auto-cancel` (off `master` at `ecf9ab00`) — #9 (S1-08 auto-cancel) code
-  complete, gates green, PR being opened and squash-merged.
-- **Next step:** merge #9, then branch off updated `master` for #10 (S1-09 A-vs-B isolation suite).
+- **Branch:** `feat/s1-09-isolation-suite` (off `master` at `9a511e8a`) — #10 (S1-09 A-vs-B
+  isolation + money matrix) code complete, gates green, PR being opened and squash-merged.
+- **Next step:** merge #10, then branch off updated `master` for #11 (S1-10 verification/handoff).
 
 ## Landed on master
 
@@ -21,17 +21,27 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #5 S1-04 owner bell (accept window + reject) | #35 | `2ac15ea9` |
 | #7 S1-06 post-accept exits / Unable-to-Fulfil | #36 | `f2ef21d4` |
 | #8 S1-07 cancellation money | #37 | `ecf9ab00` |
-| #9 S1-08 auto-cancel (bell anchor) | this PR | — |
+| #9 S1-08 auto-cancel (bell anchor) | #38 | `9a511e8a` |
+| #10 S1-09 A-vs-B isolation + money matrix | this PR | — |
 
 ## Ticket frontier
 
-- **Open issues:** #10–#11 (`ready-for-agent`).
-- **Unblocked:** #10 (S1-09 A-vs-B isolation suite) — its blockers #2–#8 are landed, #9 lands here.
-- **Blocked:** #11→#2–#10.
+- **Open issues:** #11 (S1-10 verification/handoff) only.
+- **Unblocked:** #11 — its blockers #2–#10 are landed, #10 lands here.
+- **Blocked:** none after #11 lands for this slice.
 - **S2–S6:** no tickets exist. S2 spec only: `.scratch/rider-dispatch/spec.md`. S3–S6 are scope bullets in the slice docs.
 
 ## Decisions / notes
 
+- **S1-09 isolation suite (2026-12-11):** `src/tests/integration/tenancy/a-vs-b-isolation.live.test.ts`
+  provisions both tenants and drives `createOrder`, `getCancelPreview`, `getOrderById`,
+  `getOrdersForOwner`, owner Reject/Unable-to-Fulfil, admin cancel, `cancelOrder`, `initiateRefund`,
+  `recoverStuckRefunds`, the Razorpay webhook route, and `auto_reject_expired_orders()` with both
+  tenants' data present. Razorpay is a per-tenant deterministic fake that records which tenant
+  executed each refund; webhook signing uses each tenant's own secret. The static gate now covers
+  `orders`, `order_items`, `payments`, `order_returns`, `order_pickup_codes`, `customers`, and the
+  `create_order_with_items` RPC; `pickupCode.ts` is the only new allowlisted debt (writes carry
+  `restaurant_id`; close is by order id). `admin/cancelled-orders` now filters by the request tenant.
 - **S1-08 auto-cancel anchor (2026-12-11):** `auto_reject_expired_orders()` now cancels unaccepted
   `confirmed` orders at `COALESCE(paid_at, created_at) + 30 s + 5 min` and skips any row with
   `accepted_at` set. The window is fixed; `auto_reject_minutes` is no longer read at runtime (column
