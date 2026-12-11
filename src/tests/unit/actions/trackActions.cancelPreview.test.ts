@@ -182,18 +182,19 @@ describe('getCancelPreview', () => {
     });
   });
 
-  it('preview applies the tenant percentage policy to the food subtotal (stage 2)', async () => {
-    // Food 500 at 40% = 200 fee; refund is total - fee.
+  it('preview applies the tenant percentage policy to the ex-GST food subtotal (stage 2)', async () => {
+    // Food 500 includes 5% GST (23.81), so the ex-GST base is 476.19;
+    // 40% = 190.48 fee and the refund is total - fee = 354.52.
     stubDb(undefined, { cancellation_fee_type: 'percentage', cancellation_fee: 40 });
     const res = await getCancelPreview(ORDER_ID);
     expect(res).toMatchObject({
       success: true,
       data: {
         stage: 2,
-        refundAmount: 345,
+        refundAmount: 354.52,
         keptDeliveryFee: 0,
         foodGst: 23.81,
-        cancellationFee: 200,
+        cancellationFee: 190.48,
         totalAmount: 545,
       },
     });
@@ -204,7 +205,7 @@ describe('getCancelPreview', () => {
     const res = await getCancelPreview(ORDER_ID);
     expect(res).toMatchObject({
       success: true,
-      data: { stage: 2, refundAmount: 345, cancellationFee: 200 },
+      data: { stage: 2, refundAmount: 354.52, cancellationFee: 190.48 },
     });
   });
 

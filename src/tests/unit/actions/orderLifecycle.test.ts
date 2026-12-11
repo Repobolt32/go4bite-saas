@@ -488,8 +488,8 @@ describe('Order Lifecycle State Machine Tests', () => {
 
     it('preview and cancel agree: the same order and policy produce the same fee and refund', async () => {
       // Mirror of trackActions.cancelPreview.test.ts "preview applies the tenant
-      // percentage policy to the food subtotal" (food 500, 40% => 200 fee,
-      // 545 total => 345 refund).
+      // percentage policy to the ex-GST food subtotal" (food 500 incl. 5% GST
+      // => 190.48 fee, 545 total => 354.52 refund).
       mocks.mockSingle
         .mockResolvedValueOnce({
           data: {
@@ -535,14 +535,14 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           cancellation_stage: 2,
-          cancellation_fee_amount: 200,
-          cancellation_refund_amount: 345,
+          cancellation_fee_amount: 190.48,
+          cancellation_refund_amount: 354.52,
         }),
       );
-      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 345);
+      expect(refundMocks.executeRefund).toHaveBeenCalledWith(VALID_ORDER_ID, 354.52);
       expect(result.data).toMatchObject({
-        cancellation_fee_amount: 200,
-        cancellation_refund_amount: 345,
+        cancellation_fee_amount: 190.48,
+        cancellation_refund_amount: 354.52,
       });
     });
 

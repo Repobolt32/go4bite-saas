@@ -107,7 +107,7 @@ async function buildCancelPreview(
     gstRate = storedTaxRate > 0 ? storedTaxRate : 5;
   } else {
     taxMode = 'inclusive';
-    if (stage >= 2 && order.restaurant_id) {
+    if (stage >= 1 && order.restaurant_id) {
       const { data: profile } = await supabaseAdmin
         .from('restaurant_profile')
         .select('tax_enabled, gst_rate')

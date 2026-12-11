@@ -61,6 +61,12 @@ export interface CancellationFeeInput {
   itemsSubtotal: number;
   discountAmount?: number;
   totalAmount: number;
+  /**
+   * Pre-resolved food value excluding GST. Supplied for tax-inclusive orders so
+   * the percentage is not charged on embedded GST; when omitted the discounted
+   * food subtotal is used directly (correct for exclusive/no-tax orders).
+   */
+  foodSubtotalExGst?: number;
 }
 
 /**
@@ -82,10 +88,10 @@ export function computeCancellationFee(input: CancellationFeeInput): number {
     return round2(Math.min(flat, total));
   }
 
-  const foodSubtotal = Math.max(
-    0,
-    round2(round2(input.itemsSubtotal) - round2(input.discountAmount ?? 0)),
-  );
+  const foodSubtotal =
+    input.foodSubtotalExGst !== undefined
+      ? Math.max(0, round2(input.foodSubtotalExGst))
+      : Math.max(0, round2(round2(input.itemsSubtotal) - round2(input.discountAmount ?? 0)));
   const percentageFee = round2((foodSubtotal * policy.value) / 100);
   return round2(Math.max(0, Math.min(percentageFee, foodSubtotal)));
 }
@@ -140,7 +146,11 @@ export interface CancelRefundPreview extends CancellationRefund {
   totalAmount: number;
 }
 
-function resolveAppliedFee(input: CancellationRefundInput): number {
+function resolveAppliedFee(
+  input: CancellationRefundInput,
+  foodGst: number,
+  taxMode: 'exclusive' | 'inclusive',
+): number {
   const total = Math.max(0, round2(input.totalAmount));
   const actor = input.cancelledBy ?? 'customer';
 
@@ -149,12 +159,22 @@ function resolveAppliedFee(input: CancellationRefundInput): number {
   if (actor !== 'customer') return 0;
 
   if (input.policy) {
+    const discountedFood = round2(
+      round2(input.itemsSubtotal) - round2(input.discountAmount ?? 0),
+    );
+    // Tax-inclusive prices carry GST inside the subtotal; the ticket charges the
+    // percentage on food value excluding GST. Exclusive prices are already net.
+    const foodSubtotalExGst =
+      taxMode === 'inclusive' && input.taxEnabled
+        ? round2(discountedFood - round2(foodGst))
+        : undefined;
     return computeCancellationFee({
       policy: input.policy,
       stage: input.stage,
       itemsSubtotal: input.itemsSubtotal,
       discountAmount: input.discountAmount,
       totalAmount: input.totalAmount,
+      foodSubtotalExGst,
     });
   }
 
@@ -165,8 +185,6 @@ function resolveAppliedFee(input: CancellationRefundInput): number {
 
 export function computeCancellationRefund(input: CancellationRefundInput): CancellationRefund {
   const total = Math.max(0, round2(input.totalAmount));
-  const appliedFee = resolveAppliedFee(input);
-  const afterFee = Math.max(0, round2(total - appliedFee));
   const delivery = Math.max(0, round2(input.deliveryFee ?? 0));
   const taxMode = input.taxMode ?? 'inclusive';
 
@@ -186,6 +204,9 @@ export function computeCancellationRefund(input: CancellationRefundInput): Cance
     const rate = Number(input.gstRate) > 0 ? Number(input.gstRate) : 5;
     foodGst = round2((taxable * rate) / (100 + rate));
   }
+
+  const appliedFee = resolveAppliedFee(input, foodGst, taxMode);
+  const afterFee = Math.max(0, round2(total - appliedFee));
 
   if (input.stage === 0) {
     return { refundAmount: total, keptDeliveryFee: 0, foodGst, cancellationFee: 0 };
