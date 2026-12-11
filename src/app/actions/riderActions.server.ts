@@ -31,6 +31,7 @@ import {
 } from '@/lib/riderMembership';
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
+import { tenantDb } from '@/lib/tenantDb';
 import { pickupOtpMatches, hashPickupOtp } from '@/lib/pickupOtp';
 import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
@@ -713,12 +714,31 @@ export async function markOrderAsDeliveredRider(
   }
   const tenantId = membership.restaurantId;
 
-  const { data: order, error: orderError } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, order_status, rider_earning, delivery_fee, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at, restaurant_id')
+  // tenantDb adds the restaurant_id predicate structurally, so a future edit
+  // cannot accidentally read another tenant's order.
+  type DeliveryOrderRow = {
+    rider_id: string | null;
+    order_status: string;
+    rider_earning: number | null;
+    delivery_fee: number | null;
+    distance_km: number | null;
+    batch_id: string | null;
+    batch_index: number | null;
+    lat: number | null;
+    lng: number | null;
+    pickup_otp_verified_at: string | null;
+    delivery_code_required: boolean;
+    delivery_code_verified_at: string | null;
+    restaurant_id: string | null;
+  };
+  const { data: orderData, error: orderError } = await tenantDb(tenantId)
+    .select(
+      'orders',
+      'rider_id, order_status, rider_earning, delivery_fee, distance_km, batch_id, batch_index, lat, lng, pickup_otp_verified_at, delivery_code_required, delivery_code_verified_at, restaurant_id',
+    )
     .eq('id', orderId)
-    .eq('restaurant_id', tenantId)
     .single();
+  const order = orderData as unknown as DeliveryOrderRow | null;
 
   // A cross-tenant id is indistinguishable from a missing one.
   if (
@@ -795,12 +815,12 @@ export async function markOrderAsDeliveredRider(
 
   if (order && order.batch_id && order.batch_index === 2) {
     try {
-      const { data: firstStop } = await supabaseAdmin
-        .from('orders')
-        .select('order_status')
+      const { data: firstStopData } = await tenantDb(tenantId)
+        .select('orders', 'order_status')
         .eq('batch_id', order.batch_id)
         .eq('batch_index', 1)
         .single();
+      const firstStop = firstStopData as unknown as { order_status: string } | null;
       if (!firstStop || firstStop.order_status !== 'delivered') {
         return { success: false, error: 'Batch: deliver stop 1 first' };
       }
@@ -837,15 +857,11 @@ export async function markOrderAsDeliveredRider(
       return { success: false, error: 'Server configuration error' };
     }
 
-    const { data: verifyData, error: verifyError } = await supabaseAdmin.rpc(
-      'verify_delivery_code',
-      {
-        p_restaurant_id: tenantId,
-        p_order_id: orderId,
-        p_rider_id: riderId,
-        p_code_hash: codeHash,
-      },
-    );
+    const { data: verifyData, error: verifyError } = await tenantDb(tenantId).rpc('verify_delivery_code', {
+      p_order_id: orderId,
+      p_rider_id: riderId,
+      p_code_hash: codeHash,
+    });
 
     if (verifyError) {
       logger.error('[markOrderAsDeliveredRider] verify_delivery_code failed:', {
@@ -893,8 +909,7 @@ export async function markOrderAsDeliveredRider(
     }
   }
 
-  const { error } = await supabaseAdmin.rpc('deliver_order', {
-    p_restaurant_id: tenantId,
+  const { error } = await tenantDb(tenantId).rpc('deliver_order', {
     p_order_id: orderId,
     p_rider_id: riderId,
   });

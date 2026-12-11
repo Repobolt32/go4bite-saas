@@ -175,7 +175,9 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
   });
 
   it('credits the delivery fee exactly once and equals the order earning', async () => {
-    const orderId = await seedDeliveryOrder();
+    // The stored earning deliberately differs from the fee: the RPC must pay
+    // the customer's delivery fee, not whatever earning was persisted earlier.
+    const orderId = await seedDeliveryOrder({ rider_earning: FEE_A + 54 });
     const before = await riderTotals(RIDER_A);
 
     const first = await admin.rpc('deliver_order', {
@@ -374,13 +376,13 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
       batch_id: batchId,
       batch_index: 1,
       delivery_fee: 30,
-      rider_earning: 30,
+      rider_earning: 77,
     });
     const secondId = await seedDeliveryOrder({
       batch_id: batchId,
       batch_index: 2,
       delivery_fee: 55,
-      rider_earning: 55,
+      rider_earning: 1,
     });
 
     const outOfOrder = await admin.rpc('deliver_order', {

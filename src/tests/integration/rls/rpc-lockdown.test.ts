@@ -188,9 +188,9 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
         .eq('id', riderId)
         .single();
       const { error } = await anon.rpc('deliver_order', {
+        p_restaurant_id: '00000000-0000-4000-8000-0000000000e2',
         p_order_id: orderId,
         p_rider_id: riderId,
-        p_rider_earning: 999,
       });
       const afterOrder = await admin.from('orders').select('order_status').eq('id', orderId).single();
       const afterRider = await admin

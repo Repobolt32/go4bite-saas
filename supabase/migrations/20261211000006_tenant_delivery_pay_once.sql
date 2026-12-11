@@ -238,11 +238,14 @@ BEGIN
     END IF;
   END IF;
 
-  -- Pay exactly the customer's delivery fee. Only a legacy row whose fee is
-  -- null falls back to its previously stored earning.
+  -- Pay exactly the customer's delivery fee. `create_order_with_items` has
+  -- always written 0 (not NULL) when no fee was supplied, so a zero fee is
+  -- treated as "not set" and only a legacy positive stored earning is used.
   v_earning := CASE
-    WHEN v_order.delivery_fee IS NOT NULL THEN v_order.delivery_fee
-    WHEN v_order.rider_earning IS NOT NULL THEN v_order.rider_earning
+    WHEN v_order.delivery_fee IS NOT NULL AND v_order.delivery_fee > 0
+      THEN v_order.delivery_fee
+    WHEN v_order.rider_earning IS NOT NULL AND v_order.rider_earning > 0
+      THEN v_order.rider_earning
     ELSE NULL
   END;
 

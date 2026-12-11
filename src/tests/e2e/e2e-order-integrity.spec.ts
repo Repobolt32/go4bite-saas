@@ -22,6 +22,7 @@ const RIDER_B_PHONE = `9999${TIMESTAMP}`;
 
 let riderAId: string;
 let riderBId: string;
+let tenantId = '';
 const createdOrderIds: string[] = [];
 
 async function resolveAutoRejectMinutes(): Promise<number> {
@@ -50,6 +51,7 @@ async function seedOrder(override: Record<string, unknown>): Promise<string> {
     lng: 85.01,
     distance_km: 3,
     created_at: new Date().toISOString(),
+    restaurant_id: tenantId,
     ...override,
   };
   if (
@@ -112,6 +114,20 @@ async function readOrder(orderId: string) {
 }
 
 test.beforeAll(async () => {
+  // S2-05: delivery is tenant-scoped; seed orders and memberships at the
+  // deployment tenant these legacy (slug-less) e2e routes serve.
+  const { data: item } = await supabase
+    .from('menu_items')
+    .select('restaurant_id')
+    .limit(1)
+    .single();
+  tenantId = (item?.restaurant_id as string | null) ?? '';
+  if (!tenantId) {
+    const { data: tenant } = await supabase.from('restaurants').select('id').limit(1).single();
+    tenantId = (tenant?.id as string | null) ?? '';
+  }
+  if (!tenantId) throw new Error('No tenant to seed e2e orders');
+
   const { data: existingRiders } = await supabase
     .from('riders')
     .select('id')
@@ -150,6 +166,13 @@ test.beforeAll(async () => {
     .single();
   if (errB || !riderB) throw new Error(`Failed to create rider B: ${errB?.message}`);
   riderBId = riderB.id;
+
+  for (const riderId of [riderAId, riderBId]) {
+    const { error } = await supabase
+      .from('rider_memberships')
+      .insert({ rider_id: riderId, restaurant_id: tenantId, status: 'active' });
+    if (error) throw new Error(`Failed to seed membership: ${error.message}`);
+  }
 });
 
 test.afterAll(async () => {
@@ -297,6 +320,7 @@ test.describe.serial('e2e order integrity', () => {
       order_status: 'out_for_delivery',
       rider_id: riderAId,
       rider_earning: 41,
+      delivery_fee: 41,
       rider_started_at: new Date().toISOString(),
     });
 
@@ -308,17 +332,17 @@ test.describe.serial('e2e order integrity', () => {
     expect(clearErr).toBeTruthy();
 
     const wrongRider = await supabase.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: orderId,
       p_rider_id: riderBId,
-      p_rider_earning: 41,
     });
     expect(wrongRider.error).toBeTruthy();
     expect((await readOrder(orderId))?.order_status).toBe('out_for_delivery');
 
     const ok = await supabase.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: orderId,
       p_rider_id: riderAId,
-      p_rider_earning: 41,
     });
     expect(ok.error, ok.error?.message).toBeNull();
 
@@ -339,9 +363,9 @@ test.describe.serial('e2e order integrity', () => {
     });
 
     const repeat = await supabase.rpc('deliver_order', {
+      p_restaurant_id: tenantId,
       p_order_id: orderId,
       p_rider_id: riderAId,
-      p_rider_earning: 41,
     });
     expect(repeat.error).toBeTruthy();
     const { data: totalsAfterRepeat } = await supabase

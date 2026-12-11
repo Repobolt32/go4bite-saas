@@ -140,10 +140,21 @@ describe('ownerActions', () => {
     tenantMocks.mockTenantMaybeSingle.mockResolvedValue({ data: null, error: null });
     tenantMocks.mockTenantSelect.mockReturnValue({ maybeSingle: tenantMocks.mockTenantMaybeSingle });
     tenantMocks.mockTenantUpsert.mockResolvedValue({ error: null });
-    tenantMocks.mockTenantDb.mockReturnValue({
-      select: tenantMocks.mockTenantSelect,
+    // tenantDb delegates order reads/writes/RPCs to the same mocks the actions
+    // used before, but injects p_restaurant_id like the real gatekeeper.
+    tenantMocks.mockTenantDb.mockImplementation((tenantId: string) => ({
+      select: (table: string, columns: string) =>
+        table === 'orders'
+          ? mocks.mockFrom(table).select(columns)
+          : tenantMocks.mockTenantSelect(table, columns),
       upsert: tenantMocks.mockTenantUpsert,
-    });
+      update: (table: string, patch: Record<string, unknown>) =>
+        table === 'orders'
+          ? mocks.mockFrom(table).update(patch)
+          : tenantMocks.mockTenantUpsert(table, patch),
+      rpc: (name: string, args: Record<string, unknown> = {}) =>
+        mocks.mockRpc(name, { ...args, p_restaurant_id: tenantId }),
+    }));
     rzpFactory.getRazorpayClient.mockResolvedValue(razorpayMocks);
 
     const chain = {

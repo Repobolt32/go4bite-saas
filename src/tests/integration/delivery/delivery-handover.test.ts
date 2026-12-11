@@ -347,6 +347,7 @@ describe.skipIf(!isDBConfigured)('VC-4.1: delivery handover proof (DB)', () => {
 
     for (let attempt = 1; attempt <= 4; attempt += 1) {
       const res = await admin.rpc('verify_delivery_code', {
+        p_restaurant_id: tenantId,
         p_order_id: id,
         p_rider_id: riderId,
         p_code_hash: wrongHash,
