@@ -11,9 +11,13 @@ const executableSql = sql
   .join('\n');
 
 describe('S1-02 — server-written paid_at migration', () => {
-  it('is the newest migration and restaurant-neutral', () => {
+  it('is applied directly after S1-01 and is restaurant-neutral', () => {
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
-    expect(files[files.length - 1]).toBe(FILE);
+    const index = files.indexOf(FILE);
+    expect(index).toBeGreaterThan(0);
+    // S1-01 owns the migration immediately before this one; later S1
+    // tickets append their own migrations after it.
+    expect(files[index - 1]).toBe('20261210000000_order_graph_tenancy.sql');
     expect(executableSql).not.toMatch(
       /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
     );

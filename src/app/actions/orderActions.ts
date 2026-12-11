@@ -34,7 +34,7 @@ import { applyOffers } from '@/lib/offers';
 import { toPaise, fromPaise, computeBillMath } from '@/lib/billMath';
 import { getLicenseState } from '@/lib/license';
 import { computeOrderCancellation, resolveCancelStage } from '@/lib/cancellation';
-import { loadCancellationFee } from '@/lib/orderSettings';
+import { loadCancellationPolicy } from '@/lib/orderSettings';
 import {
   getDeploymentTenantId,
   resolveRazorpayCredentials,
@@ -1289,16 +1289,18 @@ export async function cancelOrder(orderId: string, reason?: string) {
     const finalReason = reason.trim();
 
 
-    // Resolve the stage first so stages 0-1 (which only use total_amount) do not
-    // need a restaurant_profile lookup. Legacy test doubles often omit that
-    // table; fetching only for stages 2-3 keeps them working and avoids I/O.
+    // Resolve the stage first so a stage-0 cancel (no fee, full refund) never
+    // needs a restaurant_profile lookup. Stages 1+ read tax config: a
+    // percentage policy is charged on food value excluding GST, and inclusive
+    // prices carry GST inside the stored subtotal.
     const stage = resolveCancelStage({
       orderStatus: order.order_status,
       riderId: order.rider_id ?? null,
       createdAt: order.created_at ?? null,
     });
 
-    const cancellationFee = stage >= 1 ? await loadCancellationFee(order.restaurant_id) : 0;
+    const cancellationPolicy =
+      stage >= 1 ? await loadCancellationPolicy(order.restaurant_id) : undefined;
 
     const storedTaxAmount = Number(order.tax_amount ?? 0);
     const storedTaxRate = Number(order.tax_rate ?? 0);
@@ -1313,7 +1315,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
       gstRate = storedTaxRate > 0 ? storedTaxRate : 5;
     } else {
       taxMode = 'inclusive';
-      if (stage >= 2) {
+      if (stage >= 1) {
         const { data: profile } = await supabaseAdmin
           .from('restaurant_profile')
           .select('tax_enabled, gst_rate')
@@ -1334,11 +1336,16 @@ export async function cancelOrder(orderId: string, reason?: string) {
       totalAmount: Number(order.total_amount ?? 0),
       taxEnabled,
       gstRate,
-      fee: cancellationFee,
+      policy: cancellationPolicy,
+      cancelledBy: 'customer',
       stage,
       taxMode,
     });
-    const refundAmount = cancellation.refundAmount;
+    // COD captures no money, so neither a fee nor a refund is collectible
+    // (ADR-0012 / S1-07). Store 0 for both audit fields so they agree.
+    const isCod = order.payment_method === 'cod';
+    const refundAmount = isCod ? 0 : cancellation.refundAmount;
+    const cancellationFeeAmount = isCod ? 0 : cancellation.cancellationFee;
 
     logger.log(`[cancelOrder] Updating DB: Marking order ${orderId} as cancelled by customer (stage ${stage}, refund ₹${refundAmount}).`);
     const updatePayload: Record<string, unknown> = {
@@ -1348,6 +1355,9 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // HUNT-001: a cancelled order must never retain a delivery timestamp.
       delivered_at: null,
       cancellation_stage: stage,
+      // The applied fee is stored for audit/owner reconciliation and is the
+      // exact amount the preview showed. Stage 0 and non-customer actors are 0.
+      cancellation_fee_amount: cancellationFeeAmount,
       // Store the stage-computed amount even when payment has not landed yet:
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
@@ -1507,6 +1517,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
         order_status: updatedOrder.order_status,
         cancelled_by: updatedOrder.cancelled_by,
         cancellation_stage: stage,
+        cancellation_fee_amount: cancellationFeeAmount,
         cancellation_refund_amount: refundAmount,
       },
     };

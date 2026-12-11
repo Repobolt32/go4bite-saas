@@ -128,4 +128,37 @@ describe('P2 order lookup requires the signed customer session', () => {
     await expect(getOrderTrackingData(ORDER)).resolves.toMatchObject({ success: true, riderLocation: null });
     await expect(getRiderLocationForOrder(ORDER)).resolves.toBeNull();
   });
+
+  it('returns the stored cancellation fee + refund for a cancelled order', async () => {
+    db.cookieStore.customer_session = await signCustomerSession('', [ORDER]);
+    let selectedOrderColumns = '';
+    db.from.mockImplementation((table: string) => {
+      const chain = chainFor(table, {
+        ...PII,
+        order_status: 'cancelled',
+        cancelled_by: 'customer',
+        payment_method: 'online',
+        payment_status: 'refunded',
+        cancellation_stage: 1,
+        cancellation_fee_amount: 45,
+        cancellation_refund_amount: 500,
+      });
+      if (table === 'orders') {
+        const baseSelect = chain.select as (columns: string) => unknown;
+        chain.select = vi.fn((columns: string) => {
+          selectedOrderColumns = columns;
+          return baseSelect(columns);
+        });
+      }
+      return chain;
+    });
+
+    const result = await getOrderTrackingData(ORDER);
+
+    expect(selectedOrderColumns).toContain('cancellation_fee_amount');
+    expect(result).toMatchObject({
+      success: true,
+      order: { cancellation_fee_amount: 45, cancellation_refund_amount: 500 },
+    });
+  });
 });

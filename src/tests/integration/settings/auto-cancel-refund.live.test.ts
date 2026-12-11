@@ -68,7 +68,7 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
     }
   }, 30000);
 
-  it('a paid stale preparing order is stamped stage 1 with total minus the configured fee', async () => {
+  it('a paid stale preparing order is stamped stage 1 with a full refund and no fee', async () => {
     await client.query('BEGIN');
     try {
       const tenantRes = await client.query<{ id: string }>(
@@ -109,7 +109,8 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
       await client.query('SELECT public.auto_reject_expired_orders()');
 
       const res = await client.query(
-        `SELECT id, order_status, payment_status, cancelled_by, cancellation_stage, cancellation_refund_amount
+        `SELECT id, order_status, payment_status, cancelled_by, cancellation_stage,
+                cancellation_fee_amount, cancellation_refund_amount
          FROM public.orders WHERE id = ANY($1::uuid[])`,
         [[normalId, clampedId]]
       );
@@ -121,7 +122,9 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
         cancelled_by: 'auto',
         cancellation_stage: 1,
       });
-      expect(Number(byId.get(normalId)?.cancellation_refund_amount)).toBe(310);
+      // Auto-cancel is owner-caused: full refund, no fee (ticket 08 owns tiers).
+      expect(Number(byId.get(normalId)?.cancellation_fee_amount)).toBe(0);
+      expect(Number(byId.get(normalId)?.cancellation_refund_amount)).toBe(340);
 
       expect(byId.get(clampedId)).toMatchObject({
         order_status: 'cancelled',
@@ -129,7 +132,8 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
         cancelled_by: 'auto',
         cancellation_stage: 1,
       });
-      expect(Number(byId.get(clampedId)?.cancellation_refund_amount)).toBe(0);
+      expect(Number(byId.get(clampedId)?.cancellation_fee_amount)).toBe(0);
+      expect(Number(byId.get(clampedId)?.cancellation_refund_amount)).toBe(20);
     } finally {
       await client.query('ROLLBACK');
     }

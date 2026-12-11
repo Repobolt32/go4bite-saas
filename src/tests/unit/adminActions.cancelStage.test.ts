@@ -62,10 +62,6 @@ const profileRead = (data: Record<string, unknown>) => ({
   select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data, error: null }) }) }),
 });
 
-const settingsRead = (data: Record<string, unknown>) => ({
-  select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data, error: null }) }) }),
-});
-
 const guardedUpdate = (data: Record<string, unknown>) => ({
   update: () => ({
     eq: () => ({
@@ -109,7 +105,6 @@ describe('updateOrderStatus stage-aware refund', () => {
         }),
       )
       .mockReturnValueOnce(profileRead({ tax_enabled: true, gst_rate: 5 }))
-      .mockReturnValueOnce(settingsRead({ cancellation_fee: 0 }))
       .mockReturnValueOnce(guardedUpdate({ id: VALID_ORDER, payment_status: 'paid' }))
       .mockReturnValueOnce(flagUpdate());
 
@@ -137,7 +132,6 @@ describe('updateOrderStatus stage-aware refund', () => {
         }),
       )
       .mockReturnValueOnce(profileRead({ tax_enabled: false, gst_rate: 0 }))
-      .mockReturnValueOnce(settingsRead({ cancellation_fee: 0 }))
       .mockReturnValueOnce(guardedUpdate({ id: VALID_ORDER, payment_status: 'pending' }));
 
     const result = await updateOrderStatus(VALID_ORDER, 'cancelled', 'out of stock');
@@ -165,7 +159,6 @@ describe('updateOrderStatus stage-aware refund', () => {
         }),
       )
       .mockReturnValueOnce(profileRead({ tax_enabled: true, gst_rate: 5 }))
-      .mockReturnValueOnce(settingsRead({ cancellation_fee: 0 }))
       .mockReturnValueOnce({
         update: (payload: Record<string, unknown>) => {
           captured = payload;
@@ -183,7 +176,11 @@ describe('updateOrderStatus stage-aware refund', () => {
     await updateOrderStatus(VALID_ORDER, 'cancelled', 'customer walk-off');
 
     expect(captured).toEqual(
-      expect.objectContaining({ cancellation_stage: 3, cancellation_refund_amount: 190.48 }),
+      expect.objectContaining({
+        cancellation_stage: 3,
+        cancellation_fee_amount: 0,
+        cancellation_refund_amount: 190.48,
+      }),
     );
   });
 
@@ -207,7 +204,6 @@ describe('updateOrderStatus stage-aware refund', () => {
         }),
       )
       .mockReturnValueOnce(profileRead({ tax_enabled: true, gst_rate: 5 }))
-      .mockReturnValueOnce(settingsRead({ cancellation_fee: 0 }))
       .mockReturnValueOnce(guardedUpdate({ id: VALID_ORDER, payment_status: 'paid' }))
       .mockReturnValueOnce(flagUpdate())
       .mockReturnValueOnce({ insert: orderReturnInsert } as unknown as ReturnType<typeof mocks.mockFrom>);
@@ -239,7 +235,6 @@ describe('updateOrderStatus stage-aware refund', () => {
           tax_rate: 5,
         }),
       )
-      .mockReturnValueOnce(settingsRead({ cancellation_fee: 0 }))
       .mockReturnValueOnce(guardedUpdate({ id: VALID_ORDER, payment_status: 'paid' }))
       .mockReturnValueOnce(flagUpdate());
 
@@ -249,7 +244,7 @@ describe('updateOrderStatus stage-aware refund', () => {
     expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, 200);
   });
 
-  it('applies flat cancellation fee for stage-2 (preparing + rider) and refunds immediately', async () => {
+  it('admin stage-2 cancel is a full refund with no customer fee', async () => {
     const riderId = '11111111-2222-3333-4444-555555555555';
     let captured: Record<string, unknown> | null = null;
     mocks.mockFrom
@@ -269,7 +264,6 @@ describe('updateOrderStatus stage-aware refund', () => {
         }),
       )
       .mockReturnValueOnce(profileRead({ tax_enabled: false, gst_rate: 0 }))
-      .mockReturnValueOnce(settingsRead({ cancellation_fee: 30 }))
       .mockReturnValueOnce({
         update: (payload: Record<string, unknown>) => {
           captured = payload;
@@ -288,9 +282,13 @@ describe('updateOrderStatus stage-aware refund', () => {
 
     expect(result.success).toBe(true);
     expect(captured).toEqual(
-      expect.objectContaining({ cancellation_stage: 2, cancellation_refund_amount: 210 }),
+      expect.objectContaining({
+        cancellation_stage: 2,
+        cancellation_fee_amount: 0,
+        cancellation_refund_amount: 240,
+      }),
     );
-    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, 210);
+    expect(ownerMocks.mockInitiateRefund).toHaveBeenCalledWith(VALID_ORDER, 240);
   });
 
   it('holds stage-3 refund with a held-refund warning and skips OTP when order_returns insert fails', async () => {
@@ -313,7 +311,6 @@ describe('updateOrderStatus stage-aware refund', () => {
         }),
       )
       .mockReturnValueOnce(profileRead({ tax_enabled: true, gst_rate: 5 }))
-      .mockReturnValueOnce(settingsRead({ cancellation_fee: 0 }))
       .mockReturnValueOnce(guardedUpdate({ id: VALID_ORDER, payment_status: 'paid' }))
       .mockReturnValueOnce(flagUpdate())
       .mockReturnValueOnce({ insert: orderReturnInsert } as unknown as ReturnType<typeof mocks.mockFrom>);

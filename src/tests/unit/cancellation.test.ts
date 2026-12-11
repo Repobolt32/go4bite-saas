@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { resolveCancelStage, computeCancellationRefund } from '@/lib/cancellation';
+import {
+  computeCancellationFee,
+  computeCancellationRefund,
+  computeOrderCancellation,
+  normalizeCancellationPolicy,
+  resolveCancelStage,
+  DEFAULT_CANCELLATION_POLICY,
+} from '@/lib/cancellation';
 
 describe('resolveCancelStage', () => {
   const now = Date.parse('2026-10-18T10:00:00Z');
@@ -103,5 +110,190 @@ describe('cancellation refund matrix (locked)', () => {
     expect(s2).toMatchObject({ refundAmount: 210, keptDeliveryFee: 0, cancellationFee: 30 });
     const s3 = computeCancellationRefund({ ...base, stage: 3, fee: 30 });
     expect(s3).toMatchObject({ refundAmount: 160.48, keptDeliveryFee: 40, cancellationFee: 30 });
+  });
+});
+
+describe('S1-05 cancellation policy', () => {
+  it('fails open to percentage 40 on a missing or invalid policy', () => {
+    expect(normalizeCancellationPolicy(undefined)).toEqual(DEFAULT_CANCELLATION_POLICY);
+    expect(normalizeCancellationPolicy(null)).toEqual(DEFAULT_CANCELLATION_POLICY);
+    expect(normalizeCancellationPolicy({ type: 'bogus', value: 25 })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'flat', value: -1 })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'percentage', value: 'bad' })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+  });
+
+  it('fails open to percentage 40 when the stored fee value is NULL or blank', () => {
+    // Number(null) === 0, so a nullable column must be rejected explicitly —
+    // otherwise a NULL row silently undercharges to 0 instead of the default.
+    expect(normalizeCancellationPolicy({ type: 'percentage', value: null })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'flat', value: null })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'flat', value: '' })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+    expect(normalizeCancellationPolicy({ type: 'flat', value: '   ' })).toEqual(
+      DEFAULT_CANCELLATION_POLICY,
+    );
+  });
+
+  it('default policy charges 40% of the discounted food subtotal (ex-GST)', () => {
+    // Food 200 - discount 20 = 180; 40% = 72.
+    const fee = computeCancellationFee({
+      policy: DEFAULT_CANCELLATION_POLICY,
+      stage: 1,
+      itemsSubtotal: 200,
+      discountAmount: 20,
+      totalAmount: 230,
+    });
+    expect(fee).toBe(72);
+  });
+
+  it('applies the percentage to the discounted food subtotal and caps at it, never delivery/total', () => {
+    // 100% of discounted food 150 = 150, even though the order total is 230.
+    const fee = computeCancellationFee({
+      policy: { type: 'percentage', value: 100 },
+      stage: 1,
+      itemsSubtotal: 200,
+      discountAmount: 50,
+      totalAmount: 230,
+    });
+    expect(fee).toBe(150);
+  });
+
+  it('caps an over-100 percentage at the food subtotal', () => {
+    const fee = computeCancellationFee({
+      policy: { type: 'percentage', value: 150 },
+      stage: 2,
+      itemsSubtotal: 200,
+      discountAmount: 0,
+      totalAmount: 240,
+    });
+    expect(fee).toBe(200);
+  });
+
+  it('caps a flat fee at the order total', () => {
+    const fee = computeCancellationFee({
+      policy: { type: 'flat', value: 500 },
+      stage: 1,
+      itemsSubtotal: 200,
+      discountAmount: 0,
+      totalAmount: 240,
+    });
+    expect(fee).toBe(240);
+  });
+
+  it('never charges at stage 0', () => {
+    const base = {
+      itemsSubtotal: 200,
+      discountAmount: 0,
+      deliveryFee: 40,
+      totalAmount: 240,
+      taxEnabled: true,
+      gstRate: 5,
+    };
+    expect(
+      computeCancellationFee({
+        policy: { type: 'percentage', value: 100 },
+        stage: 0,
+        itemsSubtotal: 200,
+        discountAmount: 0,
+        totalAmount: 240,
+      }),
+    ).toBe(0);
+    expect(
+      computeCancellationRefund({
+        ...base,
+        stage: 0,
+        policy: { type: 'percentage', value: 100 },
+        cancelledBy: 'customer',
+      }),
+    ).toMatchObject({ refundAmount: 240, cancellationFee: 0 });
+  });
+
+  it('applies the percentage to the ex-GST food value for tax-inclusive orders', () => {
+    // Food 500 includes 5% GST (GST = 23.81), so the ex-GST food value is
+    // 476.19; 40% = 190.48. The delivery fee (45) is never in the base.
+    const refund = computeCancellationRefund({
+      stage: 2,
+      itemsSubtotal: 500,
+      discountAmount: 0,
+      deliveryFee: 45,
+      totalAmount: 545,
+      taxEnabled: true,
+      gstRate: 5,
+      taxMode: 'inclusive',
+      policy: { type: 'percentage', value: 40 },
+      cancelledBy: 'customer',
+    });
+    expect(refund).toMatchObject({
+      cancellationFee: 190.48,
+      refundAmount: 354.52,
+      foodGst: 23.81,
+    });
+  });
+
+  it('does not subtract GST when the order stores tax exclusively', () => {
+    // Exclusive item prices are already ex-GST, so the whole food subtotal is
+    // the base: 40% of 500 = 200, never 40% of (500 - 25).
+    const refund = computeCancellationRefund({
+      stage: 2,
+      itemsSubtotal: 500,
+      discountAmount: 0,
+      deliveryFee: 45,
+      totalAmount: 570,
+      taxEnabled: true,
+      gstRate: 5,
+      taxMode: 'exclusive',
+      policy: { type: 'percentage', value: 40 },
+      cancelledBy: 'customer',
+    });
+    expect(refund).toMatchObject({ cancellationFee: 200, refundAmount: 370 });
+  });
+
+  it('charges the policy fee only when the actor is the customer', () => {
+    const base = {
+      stage: 1 as const,
+      itemsSubtotal: 200,
+      discountAmount: 0,
+      deliveryFee: 40,
+      totalAmount: 240,
+      taxEnabled: false,
+      policy: { type: 'percentage' as const, value: 40 },
+    };
+    const customer = computeCancellationRefund({ ...base, cancelledBy: 'customer' });
+    expect(customer).toMatchObject({ cancellationFee: 80, refundAmount: 160 });
+
+    const actors = ['owner', 'admin', 'auto'] as const;
+    for (const cancelledBy of actors) {
+      const other = computeCancellationRefund({ ...base, cancelledBy });
+      expect(other).toMatchObject({ cancellationFee: 0, refundAmount: 240 });
+    }
+  });
+
+  it('computeOrderCancellation returns the same fee it deducts', () => {
+    const result = computeOrderCancellation({
+      orderStatus: 'preparing',
+      riderId: null,
+      createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      items: [{ price: 200, quantity: 1 }],
+      discountAmount: 20,
+      deliveryFee: 40,
+      totalAmount: 230,
+      taxEnabled: false,
+      policy: { type: 'percentage', value: 40 },
+      cancelledBy: 'customer',
+    });
+    expect(result.stage).toBe(1);
+    expect(result.cancellationFee).toBe(72);
+    expect(result.refundAmount).toBe(158);
   });
 });

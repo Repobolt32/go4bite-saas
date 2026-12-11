@@ -15,7 +15,6 @@ import { initiateRefund } from '@/app/actions/ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { notifyRidersOfOrder } from '@/lib/riderPush';
 import { computeOrderCancellation, type CancelStage } from '@/lib/cancellation';
-import { loadCancellationFee } from '@/lib/orderSettings';
 import { closePickupCode } from '@/lib/pickupCode';
 import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
@@ -159,6 +158,7 @@ export async function updateOrderStatus(
     delivered_at?: string | null;
     payment_status?: string;
     cancellation_stage?: number;
+    cancellation_fee_amount?: number;
     cancellation_refund_amount?: number;
     pickup_otp_verified_at?: string;
     manual_dispatch?: boolean;
@@ -216,10 +216,6 @@ export async function updateOrderStatus(
       gstRate = Number((profile as { gst_rate?: number | null } | null)?.gst_rate ?? 0);
     }
 
-    const cancellationFee = await loadCancellationFee(
-      (order as { restaurant_id?: string | null }).restaurant_id
-    );
-
     const cancellation = computeOrderCancellation({
       orderStatus: currentStatus,
       riderId: (order as { rider_id?: string | null }).rider_id ?? null,
@@ -231,11 +227,13 @@ export async function updateOrderStatus(
       taxEnabled,
       gstRate,
       taxMode,
-      fee: cancellationFee,
+      cancelledBy: 'admin',
     });
     cancelStage = cancellation.stage;
     refundAmount = cancellation.refundAmount;
     updateData.cancellation_stage = cancelStage;
+    // Admin/dashboard cancel is owner-caused: full refund, never a customer fee.
+    updateData.cancellation_fee_amount = 0;
     updateData.cancellation_refund_amount = refundAmount;
   }
 
