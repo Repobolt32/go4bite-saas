@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MIGRATIONS_DIR = join(process.cwd(), 'supabase', 'migrations');
-const FILE = '20261210000001_cancellation_policy.sql';
+const FILE = '20261210000002_cancellation_policy.sql';
 
 const sql = readFileSync(join(MIGRATIONS_DIR, FILE), 'utf8');
 

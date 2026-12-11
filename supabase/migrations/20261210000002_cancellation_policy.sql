@@ -1,4 +1,4 @@
--- Migration: 20261210000001_cancellation_policy.sql
+-- Migration: 20261210000002_cancellation_policy.sql
 -- S1-05: owner cancellation policy (flat or percentage, default percentage 40).
 --
 -- Additive and restaurant-neutral:
