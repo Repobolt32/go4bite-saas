@@ -30,6 +30,14 @@ vi.mock('@/lib/tenantDb', () => ({
   tenantDb: mocks.mockTenantDb,
 }));
 
+const requestTenantMocks = vi.hoisted(() => ({
+  mockGetRequestTenant: vi.fn(),
+}));
+
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: requestTenantMocks.mockGetRequestTenant,
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
@@ -77,6 +85,17 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
     mocks.mockTenantMaybeSingle.mockResolvedValue({ data: null, error: null });
     mocks.mockTenantDb.mockReturnValue({
       select: vi.fn(() => ({ maybeSingle: mocks.mockTenantMaybeSingle })),
+    });
+    requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+      kind: 'path',
+      tenant: {
+        id: 'tenant-1',
+        slug: 'demo',
+        name: 'Demo',
+        status: 'active',
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+      },
     });
   });
 
@@ -130,6 +149,9 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
         cancellation_fee_type: 'flat',
         cancellation_fee: 35,
         min_order_amount: 150,
+        open_time: '09:00:00',
+        close_time: '21:30:00',
+        prep_time_minutes: 30,
       },
       error: null,
     });
@@ -140,11 +162,13 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
     expect(mocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
     expect(result.data).toEqual({
       id: 1,
-      prep_time_minutes: 20,
+      prep_time_minutes: 30,
       auto_reject_minutes: 12,
       cancellation_fee_type: 'flat',
       cancellation_fee: 35,
       min_order_amount: 150,
+      open_time: '09:00:00',
+      close_time: '21:30:00',
     });
   });
 

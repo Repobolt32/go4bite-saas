@@ -185,6 +185,28 @@ check('R11: the tenant delivery-rate column is additive and restaurant-neutral',
   assert.doesNotMatch(migration, /\bDROP\b/i);
 });
 
+check('R12: operating hours and prep time are written through the tenant settings path', () => {
+  const text = readFileSync(join(root, 'src/app/actions/ownerActions.ts'), 'utf8');
+  for (const name of ['updateOperatingHours', 'updatePrepTime']) {
+    const start = text.indexOf(`export async function ${name}`);
+    assert.ok(start >= 0, `${name} not found`);
+    const next = text.indexOf('export async function', start + 1);
+    const body = text.slice(start, next === -1 ? undefined : next);
+    assert.doesNotMatch(
+      body,
+      /from\(\s*['"]restaurant_settings['"]\s*\)/,
+      `${name} must not write the deployment singleton directly`,
+    );
+  }
+
+  const helperStart = text.indexOf('async function writeRequestTenantSettings');
+  assert.ok(helperStart >= 0, 'writeRequestTenantSettings helper missing');
+  const helper = text.slice(helperStart, text.indexOf('export async function updateOperatingHours'));
+  assert.match(helper, /tenantDb\([\s\S]*?'restaurant_settings_v2'/);
+  assert.match(helper, /kind === 'invalid'/);
+  assert.match(helper, /kind === 'path'/);
+});
+
 check('R9: the tenant header name is defined exactly once', () => {
   const offenders = sourceFiles
     .map((file) => relative(root, file).split('\\').join('/'))

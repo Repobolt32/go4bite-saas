@@ -27,6 +27,14 @@ const tenantMocks = vi.hoisted(() => ({
   TenantResolutionError: class TenantResolutionError extends Error {},
 }));
 
+const requestTenantMocks = vi.hoisted(() => ({
+  mockGetRequestTenant: vi.fn(),
+}));
+
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: requestTenantMocks.mockGetRequestTenant,
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.mockVerifyAdminSession,
 }));
@@ -122,6 +130,7 @@ describe('ownerActions', () => {
       timezone: 'Asia/Kolkata',
       currency: 'INR',
     });
+    requestTenantMocks.mockGetRequestTenant.mockResolvedValue({ kind: 'apex' });
     tenantMocks.mockTenantMaybeSingle.mockResolvedValue({ data: null, error: null });
     tenantMocks.mockTenantSelect.mockReturnValue({ maybeSingle: tenantMocks.mockTenantMaybeSingle });
     tenantMocks.mockTenantUpsert.mockResolvedValue({ error: null });
@@ -661,14 +670,52 @@ describe('ownerActions', () => {
   });
 
   describe('updatePrepTime', () => {
-    it('should update prep time with valid value', async () => {
+    const asPathTenant = () =>
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active', timezone: 'Asia/Kolkata', currency: 'INR' },
+      });
+
+    it('writes prep time to the path tenant settings row', async () => {
+      asPathTenant();
+
+      const result = await updatePrepTime(25);
+      expect(result.success).toBe(true);
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({
+          restaurant_id: 'tenant-1',
+          prep_time_minutes: 25,
+          updated_at: expect.any(String),
+        }),
+        'restaurant_id',
+      );
+    });
+
+    it('fails closed on an invalid slug instead of writing the deployment singleton', async () => {
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'invalid',
+        error: 'Unknown restaurant: nope',
+      });
+
+      const result = await updatePrepTime(25);
+      expect(result).toEqual({ success: false, error: 'Unknown restaurant' });
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the legacy deployment bridge on apex', async () => {
       mocks.mockEq.mockResolvedValueOnce({ error: null });
 
       const result = await updatePrepTime(25);
       expect(result.success).toBe(true);
+      expect(mocks.mockFrom).toHaveBeenCalledWith('restaurant_settings');
       expect(mocks.mockUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ prep_time_minutes: 25 })
       );
+      expect(mocks.mockEq).toHaveBeenCalledWith('id', 1);
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
     });
 
     it('should reject without admin session', async () => {
@@ -677,6 +724,7 @@ describe('ownerActions', () => {
       const result = await updatePrepTime(25);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Unauthorized');
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
     });
 
     it('should reject negative prep time', async () => {
@@ -698,17 +746,18 @@ describe('ownerActions', () => {
     });
 
     it('should accept boundary values (5 and 120)', async () => {
-      mocks.mockEq.mockResolvedValueOnce({ error: null });
+      asPathTenant();
       const result5 = await updatePrepTime(5);
       expect(result5.success).toBe(true);
 
-      mocks.mockEq.mockResolvedValueOnce({ error: null });
       const result120 = await updatePrepTime(120);
       expect(result120.success).toBe(true);
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledTimes(2);
     });
 
-    it('should return error on DB failure', async () => {
-      mocks.mockEq.mockResolvedValueOnce({ error: { message: 'Update failed' } });
+    it('should return the tenant write error', async () => {
+      asPathTenant();
+      tenantMocks.mockTenantUpsert.mockResolvedValueOnce({ error: { message: 'Update failed' } });
 
       const result = await updatePrepTime(25);
       expect(result.success).toBe(false);
@@ -1708,10 +1757,20 @@ describe('ownerActions', () => {
     });
   });
 
-  describe('getRestaurantSettings (cancellation policy round-trip)', () => {
-    it('returns the fee type and value for the path tenant', async () => {
+  describe('getRestaurantSettings (per-tenant settings round-trip)', () => {
+    it('returns the fee, hours, and prep time for the path tenant', async () => {
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active', timezone: 'Asia/Kolkata', currency: 'INR' },
+      });
       mocks.mockSingle.mockResolvedValueOnce({
-        data: { auto_reject_minutes: 15, min_order_amount: 199 },
+        data: {
+          auto_reject_minutes: 15,
+          min_order_amount: 199,
+          open_time: '08:00:00',
+          close_time: '20:00:00',
+          prep_time_minutes: 10,
+        },
         error: null,
       });
       tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
@@ -1720,6 +1779,9 @@ describe('ownerActions', () => {
           cancellation_fee_type: 'percentage',
           cancellation_fee: 40,
           min_order_amount: 199,
+          open_time: '09:30:00',
+          close_time: '22:45:00',
+          prep_time_minutes: 35,
         },
         error: null,
       });
@@ -1732,12 +1794,49 @@ describe('ownerActions', () => {
           cancellation_fee_type: 'percentage',
           cancellation_fee: 40,
           min_order_amount: 199,
+          open_time: '09:30:00',
+          close_time: '22:45:00',
+          prep_time_minutes: 35,
         },
       });
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
       expect(tenantMocks.mockTenantSelect).toHaveBeenCalledWith(
         'restaurant_settings_v2',
         expect.stringContaining('cancellation_fee_type'),
       );
+      expect(tenantMocks.mockTenantSelect).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.stringContaining('open_time'),
+      );
+    });
+
+    it('fails closed on an invalid slug instead of reading the deployment row', async () => {
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'invalid',
+        error: 'Unknown restaurant: nope',
+      });
+
+      await expect(getRestaurantSettings()).resolves.toEqual({
+        success: false,
+        error: 'Unknown restaurant',
+      });
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantSelect).not.toHaveBeenCalled();
+    });
+
+    it('keeps the legacy deployment bridge on apex', async () => {
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { open_time: '08:00:00', close_time: '20:00:00', prep_time_minutes: 10 },
+        error: null,
+      });
+
+      const result = await getRestaurantSettings();
+
+      expect(result).toMatchObject({
+        success: true,
+        data: { open_time: '08:00:00', close_time: '20:00:00', prep_time_minutes: 10 },
+      });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
     });
   });
 
@@ -1909,11 +2008,18 @@ describe('ownerActions', () => {
   });
 
   describe('updateOperatingHours (B2)', () => {
+    const asPathTenant = () =>
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active', timezone: 'Asia/Kolkata', currency: 'INR' },
+      });
+
     it('rejects unauthorized callers without touching settings', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
       const result = await updateOperatingHours('09:00', '22:00');
       expect(result.success).toBe(false);
       expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
     });
 
     it('requires both or neither', async () => {
@@ -1922,6 +2028,7 @@ describe('ownerActions', () => {
       const close = await updateOperatingHours(null, '22:00');
       expect(open.error).toContain('Both'); expect(close.error).toContain('Both');
       expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
     });
 
     it('enforces strict HH:MM', async () => {
@@ -1930,21 +2037,25 @@ describe('ownerActions', () => {
         expect((await updateOperatingHours(bad, '22:00')).success).toBe(false);
       }
       expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
     });
 
     it('treats empty strings as cleared hours instead of persisting them', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      asPathTenant();
 
       const halfEmpty = await updateOperatingHours('', '22:00');
       expect(halfEmpty.success).toBe(false);
       expect(halfEmpty.error).toContain('Both');
       expect(mocks.mockFrom).not.toHaveBeenCalled();
 
-      const updateChain = makeUpdateChain([{ id: 1 }], null);
-      mocks.mockFrom.mockReturnValueOnce(updateChain as unknown as ReturnType<typeof mocks.mockFrom>);
       const cleared = await updateOperatingHours('', '');
       expect(cleared.success).toBe(true);
-      expect((updateChain.update as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ open_time: null, close_time: null });
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ restaurant_id: 'tenant-1', open_time: null, close_time: null }),
+        'restaurant_id',
+      );
     });
 
     it('refuses open === close (ambiguous 24h window)', async () => {
@@ -1952,31 +2063,78 @@ describe('ownerActions', () => {
       const result = await updateOperatingHours('10:00', '10:00');
       expect(result.success).toBe(false);
       expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
     });
 
-    it('persists hours on restaurant_settings id=1 and revalidates checkout', async () => {
+    it('persists hours on the path tenant settings row and revalidates checkout', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      asPathTenant();
+      const result = await updateOperatingHours('09:00', '22:00');
+      expect(result.success).toBe(true);
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({
+          restaurant_id: 'tenant-1',
+          open_time: '09:00',
+          close_time: '22:00',
+          updated_at: expect.any(String),
+        }),
+        'restaurant_id',
+      );
+      // The deployment singleton is never written for a slug-routed request.
+      expect(mocks.mockFrom).not.toHaveBeenCalledWith('restaurant_settings');
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+      expect(revalidatePath).toHaveBeenCalledWith('/checkout');
+    });
+
+    it('clearing hours to always-open passes nulls through to the tenant row', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      asPathTenant();
+      const result = await updateOperatingHours(null, null);
+      expect(result.success).toBe(true);
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ open_time: null, close_time: null }),
+        'restaurant_id',
+      );
+    });
+
+    it('fails closed on an invalid slug instead of writing the deployment singleton', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'invalid',
+        error: 'Unknown restaurant: nope',
+      });
+
+      const result = await updateOperatingHours('09:00', '22:00');
+      expect(result).toEqual({ success: false, error: 'Unknown restaurant' });
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the legacy deployment bridge on apex', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
       const updateChain = makeUpdateChain([{ id: 1 }], null);
       mocks.mockFrom.mockReturnValueOnce(updateChain as unknown as ReturnType<typeof mocks.mockFrom>);
+
       const result = await updateOperatingHours('09:00', '22:00');
       expect(result.success).toBe(true);
       expect(mocks.mockFrom).toHaveBeenCalledWith('restaurant_settings');
       const payload = (updateChain.update as ReturnType<typeof vi.fn>).mock.calls[0][0];
       expect(payload).toMatchObject({ open_time: '09:00', close_time: '22:00' });
-      expect((updateChain.update as ReturnType<typeof vi.fn>).mock.calls[0][0].updated_at).toBeDefined();
-      expect(updateChain.update).toHaveBeenCalled();
+      expect(payload.updated_at).toBeDefined();
       expect(updateChain.eq as ReturnType<typeof vi.fn>).toHaveBeenCalledWith('id', 1);
-      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
-      expect(revalidatePath).toHaveBeenCalledWith('/checkout');
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
     });
 
-    it('clearing hours to always-open passes nulls through', async () => {
+    it('returns the tenant write error', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
-      const updateChain = makeUpdateChain([{ id: 1 }], null);
-      mocks.mockFrom.mockReturnValueOnce(updateChain as unknown as ReturnType<typeof mocks.mockFrom>);
-      const result = await updateOperatingHours(null, null);
-      expect(result.success).toBe(true);
-      expect((updateChain.update as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ open_time: null, close_time: null });
+      asPathTenant();
+      tenantMocks.mockTenantUpsert.mockResolvedValueOnce({ error: { message: 'DB down' } });
+
+      const result = await updateOperatingHours('09:00', '22:00');
+      expect(result).toEqual({ success: false, error: 'DB down' });
     });
   });
 

@@ -27,6 +27,8 @@ import {
   ownerUnableToFulfil,
   initiateRefund,
   recoverStuckRefunds,
+  updateOperatingHours,
+  updatePrepTime,
 } from '@/app/actions/ownerActions';
 import { updateOrderStatus } from '@/app/actions/adminActions';
 import { POST as razorpayWebhook } from '@/app/api/webhook/razorpay/route';
@@ -701,5 +703,77 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         await sqlClient.query('ROLLBACK');
       }
     }, 30000);
+  });
+
+  describe('tenant settings isolation (A-vs-B)', () => {
+    it('writes operating hours and prep time only for the path tenant', async () => {
+      const { error: seedError } = await admin.from('restaurant_settings_v2').upsert(
+        [
+          {
+            restaurant_id: tenantA,
+            open_time: '08:00:00',
+            close_time: '20:00:00',
+            prep_time_minutes: 10,
+          },
+          {
+            restaurant_id: tenantB,
+            open_time: '09:00:00',
+            close_time: '21:00:00',
+            prep_time_minutes: 20,
+          },
+        ] as never,
+        { onConflict: 'restaurant_id' },
+      );
+      if (seedError) throw new Error(`settings seed failed: ${seedError.message}`);
+
+      asTenantPath(slugA);
+      await expect(updateOperatingHours('10:30', '22:45')).resolves.toEqual({ success: true });
+      await expect(updatePrepTime(45)).resolves.toEqual({ success: true });
+
+      const { data, error } = await admin
+        .from('restaurant_settings_v2')
+        .select('restaurant_id, open_time, close_time, prep_time_minutes')
+        .in('restaurant_id', [tenantA, tenantB]);
+      expect(error).toBeNull();
+      const byTenant = new Map((data ?? []).map((row) => [row.restaurant_id, row]));
+
+      // Tenant A wrote its own row.
+      expect(byTenant.get(tenantA)).toMatchObject({
+        open_time: '10:30:00',
+        close_time: '22:45:00',
+        prep_time_minutes: 45,
+      });
+      // Tenant B's values are untouched.
+      expect(byTenant.get(tenantB)).toMatchObject({
+        open_time: '09:00:00',
+        close_time: '21:00:00',
+        prep_time_minutes: 20,
+      });
+    });
+
+    it('fails closed on an unknown slug and writes neither tenant', async () => {
+      const snapshot = async () => {
+        const { data, error } = await admin
+          .from('restaurant_settings_v2')
+          .select('restaurant_id, open_time, close_time, prep_time_minutes')
+          .in('restaurant_id', [tenantA, tenantB])
+          .order('restaurant_id');
+        if (error) throw new Error(`settings snapshot failed: ${error.message}`);
+        return data;
+      };
+
+      const before = await snapshot();
+      asTenantPath(`zz-missing-${tag}`);
+      await expect(updateOperatingHours('11:00', '23:00')).resolves.toEqual({
+        success: false,
+        error: 'Unknown restaurant',
+      });
+      await expect(updatePrepTime(60)).resolves.toEqual({
+        success: false,
+        error: 'Unknown restaurant',
+      });
+      const after = await snapshot();
+      expect(after).toEqual(before);
+    });
   });
 });

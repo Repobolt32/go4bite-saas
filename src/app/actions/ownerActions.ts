@@ -98,8 +98,14 @@ export async function getRestaurantSettings() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: 'Unauthorized' };
 
-  const tenantRes = await resolveAdminTenant();
-  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  // Hours and prep time are tenant data: read them from the path tenant's
+  // restaurant_settings_v2 row. An apex request keeps the deployment singleton
+  // bridge; a slug that does not resolve fails closed instead of borrowing the
+  // deployment tenant's settings.
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { success: false, error: 'Unknown restaurant' };
+  }
 
   const [singletonRes, v2Res] = await Promise.all([
     supabaseAdmin
@@ -107,12 +113,14 @@ export async function getRestaurantSettings() {
       .select('*')
       .eq('id', 1)
       .single(),
-    tenantDb(tenantRes.tenant.id)
-      .select(
-        'restaurant_settings_v2',
-        'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km',
-      )
-      .maybeSingle(),
+    requestTenant.kind === 'path'
+      ? tenantDb(requestTenant.tenant.id)
+          .select(
+            'restaurant_settings_v2',
+            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, open_time, close_time, prep_time_minutes',
+          )
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
   ]);
 
   if (singletonRes.error || v2Res.error) {
@@ -126,6 +134,9 @@ export async function getRestaurantSettings() {
     cancellation_fee?: number | null;
     min_order_amount?: number | null;
     delivery_rate_per_km?: number | null;
+    open_time?: string | null;
+    close_time?: string | null;
+    prep_time_minutes?: number | null;
   } | null;
 
   const data = v2
@@ -136,6 +147,9 @@ export async function getRestaurantSettings() {
         cancellation_fee: v2.cancellation_fee,
         min_order_amount: v2.min_order_amount,
         delivery_rate_per_km: v2.delivery_rate_per_km,
+        open_time: v2.open_time,
+        close_time: v2.close_time,
+        prep_time_minutes: v2.prep_time_minutes,
       }
     : singletonRes.data;
 
@@ -204,14 +218,14 @@ export async function acceptOrder(orderId: string) {
     return { success: false, error: BELL_MESSAGES.notConfirmed };
   }
 
-  // Fetch prep time setting
-  const { data: settings } = await supabaseAdmin
-    .from('restaurant_settings')
-    .select('prep_time_minutes')
-    .eq('id', 1)
-    .single();
+  // Fetch the path tenant's prep time. The legacy deployment singleton is
+  // never consulted here: another tenant's prep time must not shape this ETA.
+  const { data: settings } = await tenantDb(tenantId)
+    .select('restaurant_settings_v2', 'prep_time_minutes')
+    .maybeSingle();
 
-  const prepTimeMinutes = settings?.prep_time_minutes || 20;
+  const prepTimeMinutes =
+    (settings as { prep_time_minutes?: number | null } | null)?.prep_time_minutes || 20;
   const now = new Date();
   const prepDeadline = new Date(now.getTime() + prepTimeMinutes * 60 * 1000);
 
@@ -1835,6 +1849,45 @@ export async function updateMinOrderAmount(minAmount: number) {
 
 const OPERATING_HOURS_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
+type RequestTenantSettingsPatch =
+  | { open_time: string | null; close_time: string | null }
+  | { prep_time_minutes: number };
+
+/**
+ * Operating hours and prep time are tenant data. A slug-routed request writes
+ * the path tenant's `restaurant_settings_v2` row; an apex request keeps the
+ * legacy deployment singleton bridge; an unresolvable slug fails closed rather
+ * than silently rewriting the deployment-wide row.
+ */
+async function writeRequestTenantSettings(
+  patch: RequestTenantSettingsPatch,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { ok: false, error: 'Unknown restaurant' };
+  }
+
+  const updatedAt = new Date().toISOString();
+  if (requestTenant.kind === 'path') {
+    const { error } = await tenantDb(requestTenant.tenant.id).upsert(
+      'restaurant_settings_v2',
+      {
+        restaurant_id: requestTenant.tenant.id,
+        ...patch,
+        updated_at: updatedAt,
+      } as unknown as TenantInsert<'restaurant_settings_v2'>,
+      'restaurant_id',
+    );
+    return error ? { ok: false, error: error.message } : { ok: true };
+  }
+
+  const { error } = await supabaseAdmin
+    .from('restaurant_settings')
+    .update({ ...patch, updated_at: updatedAt })
+    .eq('id', 1);
+  return error ? { ok: false, error: error.message } : { ok: true };
+}
+
 export async function updateOperatingHours(
   openTime: string | null,
   closeTime: string | null,
@@ -1857,12 +1910,8 @@ export async function updateOperatingHours(
     }
   }
 
-  const { error } = await supabaseAdmin
-    .from('restaurant_settings')
-    .update({ open_time: open, close_time: close, updated_at: new Date().toISOString() })
-    .eq('id', 1);
-
-  if (error) return { success: false, error: error.message };
+  const write = await writeRequestTenantSettings({ open_time: open, close_time: close });
+  if (!write.ok) return { success: false, error: write.error };
   revalidatePath('/admin/settings');
   revalidatePath('/checkout');
   return { success: true };
@@ -1876,12 +1925,8 @@ export async function updatePrepTime(minutes: number) {
     return { success: false, error: 'Prep time must be between 5 and 120 minutes.' };
   }
 
-  const { error } = await supabaseAdmin
-    .from('restaurant_settings')
-    .update({ prep_time_minutes: minutes, updated_at: new Date().toISOString() })
-    .eq('id', 1);
-
-  if (error) return { success: false, error: error.message };
+  const write = await writeRequestTenantSettings({ prep_time_minutes: minutes });
+  if (!write.ok) return { success: false, error: write.error };
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   return { success: true };
