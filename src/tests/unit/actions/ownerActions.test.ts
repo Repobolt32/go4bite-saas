@@ -29,10 +29,12 @@ const tenantMocks = vi.hoisted(() => ({
 
 const requestTenantMocks = vi.hoisted(() => ({
   mockGetRequestTenant: vi.fn(),
+  mockResolveOrderTenant: vi.fn(),
 }));
 
 vi.mock('@/lib/requestTenant', () => ({
   getRequestTenant: requestTenantMocks.mockGetRequestTenant,
+  resolveOrderTenant: requestTenantMocks.mockResolveOrderTenant,
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -131,6 +133,10 @@ describe('ownerActions', () => {
       currency: 'INR',
     });
     requestTenantMocks.mockGetRequestTenant.mockResolvedValue({ kind: 'apex' });
+    requestTenantMocks.mockResolveOrderTenant.mockResolvedValue({
+      tenantId: 'tenant-1',
+      source: 'path',
+    });
     tenantMocks.mockTenantMaybeSingle.mockResolvedValue({ data: null, error: null });
     tenantMocks.mockTenantSelect.mockReturnValue({ maybeSingle: tenantMocks.mockTenantMaybeSingle });
     tenantMocks.mockTenantUpsert.mockResolvedValue({ error: null });
@@ -2363,7 +2369,7 @@ describe('ownerActions', () => {
     });
 
     it('should reject when order status is not ready', async () => {
-      const order = { id: ORDER_ID, order_status: 'preparing', rider_id: null };
+      const order = { id: ORDER_ID, order_status: 'preparing', rider_id: null, restaurant_id: 'tenant-1' };
       mocks.mockFrom.mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(false);
@@ -2371,7 +2377,7 @@ describe('ownerActions', () => {
     });
 
     it('should dispatch riderless ready order with dispatchedVia owner', async () => {
-      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: null };
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: 'tenant-1' };
       mocks.mockFrom
         .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
         .mockReturnValueOnce(makeMaybeSingleChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
@@ -2383,6 +2389,7 @@ describe('ownerActions', () => {
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('owner');
       expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+        p_restaurant_id: 'tenant-1',
         p_order_ids: [ORDER_ID],
         p_dispatched_by: 'owner',
       });
@@ -2391,7 +2398,7 @@ describe('ownerActions', () => {
     });
 
     it('should fail when guarded riderless update returns zero rows', async () => {
-      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: null };
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: 'tenant-1' };
       mocks.mockFrom
         .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
         .mockReturnValueOnce(makeMaybeSingleChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);

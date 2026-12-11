@@ -42,7 +42,7 @@ import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
 import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { getRequestTenant, resolveOrderTenant } from '@/lib/requestTenant';
 import { tenantDb, type TenantInsert } from '@/lib/tenantDb';
 
 /**
@@ -544,19 +544,46 @@ export async function dispatchOrder(orderId: string) {
     return { success: false, error: 'Invalid order ID' };
   }
 
+  // S2-04: dispatch is tenant-scoped. The slug path is authoritative; the apex
+  // deployment bridge is the legacy fallback, and no source means fail closed.
+  let tenantRes: Awaited<ReturnType<typeof resolveOrderTenant>>;
+  try {
+    tenantRes = await resolveOrderTenant();
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: 'Unknown restaurant' };
+    }
+    throw err;
+  }
+  if (!tenantRes) return { success: false, error: 'Unknown restaurant' };
+  const tenantId = tenantRes.tenantId;
+
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select('id, order_status, rider_id, batch_id, restaurant_id, lat, lng, duration_seconds')
     .eq('id', orderId)
     .single();
 
-  if (fetchError || !order) return { success: false, error: 'Order not found' };
+  // A cross-tenant id is indistinguishable from a missing one.
+  if (fetchError || !order || order.restaurant_id !== tenantId) {
+    return { success: false, error: 'Order not found' };
+  }
+
+  // Idempotent retry: the first dispatch already moved the order and closed
+  // the code. Report success without a second transition.
+  if (order.order_status === 'out_for_delivery') {
+    return {
+      success: true,
+      alreadyDispatched: true,
+      dispatchedVia: (order.rider_id ? 'rider' : 'owner') as 'rider' | 'owner',
+    };
+  }
+
   if (order.order_status !== 'ready') {
     return { success: false, error: 'Can only dispatch ready orders' };
   }
 
   let stopIds: string[] = [orderId];
-  let siblingOrder: { id: string; restaurant_id: string | null } | null = null;
   if (order.batch_id && order.rider_id) {
     const { data: rider } = await supabaseAdmin
       .from('riders')
@@ -580,11 +607,10 @@ export async function dispatchOrder(orderId: string) {
       .neq('id', orderId)
       .single();
 
-    if (!sibling || sibling.order_status !== 'ready') {
+    if (!sibling || sibling.order_status !== 'ready' || sibling.restaurant_id !== tenantId) {
       return { success: false, error: 'Batch sibling is not ready — trip not dispatched' };
     }
     stopIds = [orderId, sibling.id];
-    siblingOrder = sibling;
   }
 
   // Ensure code row exists for all stops (pre-deploy orders)
@@ -596,14 +622,12 @@ export async function dispatchOrder(orderId: string) {
       .maybeSingle();
 
     if (!existingCode) {
-      const restId = id === orderId
-        ? (order as { restaurant_id?: string | null }).restaurant_id ?? null
-        : siblingOrder?.restaurant_id ?? null;
-      await mintPickupCode(id, restId);
+      await mintPickupCode(id, tenantId);
     }
   }
 
   const { data, error } = await supabaseAdmin.rpc('dispatch_pickup_order', {
+    p_restaurant_id: tenantId,
     p_order_ids: stopIds,
     p_dispatched_by: 'owner',
   });
@@ -613,8 +637,8 @@ export async function dispatchOrder(orderId: string) {
     return { success: false, error: 'Could not dispatch order' };
   }
 
-  const missed = (data ?? []).filter((r) => !r.dispatched);
-  if (missed.length > 0) {
+  const rows = data ?? [];
+  if (rows.length !== stopIds.length || rows.some((r) => !r.dispatched)) {
     return { success: false, error: 'Order is not ready to dispatch' };
   }
 

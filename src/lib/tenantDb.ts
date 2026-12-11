@@ -57,7 +57,10 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'create_order_with_items',
   'create_rider_join_code',
   'disconnect_rider_membership',
+  'dispatch_pickup_order',
+  'record_pickup_code_failure',
   'redeem_rider_join_code',
+  'verify_pickup_code',
 ]);
 
 function assertTenantTable(table: string): asserts table is TenantTable {

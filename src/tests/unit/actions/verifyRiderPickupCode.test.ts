@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { RIDER, OTHER_RIDER, ORDER } = vi.hoisted(() => ({
+const { RIDER, OTHER_RIDER, ORDER, TENANT } = vi.hoisted(() => ({
   RIDER: '11111111-1111-4111-8111-111111111111',
   OTHER_RIDER: '55555555-5555-4555-8555-555555555555',
   ORDER: '22222222-2222-4222-8222-222222222222',
+  TENANT: '33333333-3333-4333-8333-333333333333',
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -57,8 +58,23 @@ function codeChain(row: unknown) {
   return chain;
 }
 
-function installDb(order: unknown, codeRow: unknown) {
+function riderChain(membership: unknown[] | null) {
+  const chain: Record<string, unknown> = {};
+  chain.select = vi.fn().mockReturnValue(chain);
+  chain.eq = vi.fn().mockReturnValue(chain);
+  chain.single = vi.fn().mockResolvedValue({
+    data: { id: RIDER, rider_memberships: membership },
+    error: null,
+  });
+  return chain;
+}
+
+function installDb(order: unknown, codeRow: unknown, membership?: unknown[] | null) {
+  const activeMembership = membership === undefined
+    ? [{ id: 'membership-1', restaurant_id: TENANT, status: 'active' }]
+    : membership;
   mocks.from.mockImplementation((table: string) => {
+    if (table === 'riders') return riderChain(activeMembership);
     if (table === 'orders') return orderChain(order);
     if (table === 'order_pickup_codes') return codeChain(codeRow);
     throw new Error(`unexpected table: ${table}`);
@@ -82,15 +98,39 @@ describe('verifyRiderPickupCode', () => {
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
+  it('rejects a rider with no active membership at any tenant', async () => {
+    installDb(null, null, []);
+    const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/not an active rider/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it('rejects an order that belongs to another tenant as not found', async () => {
+    installDb(
+      {
+        rider_id: RIDER,
+        restaurant_id: '44444444-4444-4444-8444-444444444444',
+        order_status: 'ready',
+        pickup_otp_verified_at: null,
+      },
+      null,
+    );
+    const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/not found/i);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
   it('rejects another rider\'s order', async () => {
-    installDb({ rider_id: OTHER_RIDER, order_status: 'ready', pickup_otp_verified_at: null }, null);
+    installDb({ rider_id: OTHER_RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null }, null);
     const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/not your order/i);
   });
 
   it('rejects a non-ready order', async () => {
-    installDb({ rider_id: RIDER, order_status: 'preparing', pickup_otp_verified_at: null }, null);
+    installDb({ rider_id: RIDER, restaurant_id: TENANT, order_status: 'preparing', pickup_otp_verified_at: null }, null);
     const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/not ready/i);
@@ -98,7 +138,7 @@ describe('verifyRiderPickupCode', () => {
 
   it('rejects a cancelled/closed code row', async () => {
     installDb(
-      { rider_id: RIDER, order_status: 'ready', pickup_otp_verified_at: null },
+      { rider_id: RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null },
       {
         code_hash: hashPickupOtp(CODE, ORDER),
         closed_at: new Date().toISOString(),
@@ -114,7 +154,7 @@ describe('verifyRiderPickupCode', () => {
 
   it('increments attempts and reports the remaining count on a wrong code', async () => {
     installDb(
-      { rider_id: RIDER, order_status: 'ready', pickup_otp_verified_at: null },
+      { rider_id: RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null },
       { code_hash: hashPickupOtp('999999', ORDER), closed_at: null, attempts: 0, locked_until: null },
     );
     mocks.rpc.mockResolvedValueOnce({
@@ -126,6 +166,7 @@ describe('verifyRiderPickupCode', () => {
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/4 attempts left/i);
     expect(mocks.rpc).toHaveBeenCalledWith('record_pickup_code_failure', {
+      p_restaurant_id: TENANT,
       p_order_id: ORDER,
       p_max_attempts: 5,
       p_lockout_seconds: 120,
@@ -135,7 +176,7 @@ describe('verifyRiderPickupCode', () => {
 
   it('refuses a correct code while the row is locked', async () => {
     installDb(
-      { rider_id: RIDER, order_status: 'ready', pickup_otp_verified_at: null },
+      { rider_id: RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null },
       {
         code_hash: hashPickupOtp(CODE, ORDER),
         closed_at: null,
@@ -152,7 +193,7 @@ describe('verifyRiderPickupCode', () => {
 
   it('verifies the correct code and returns the dispatched order ids', async () => {
     installDb(
-      { rider_id: RIDER, order_status: 'ready', pickup_otp_verified_at: null },
+      { rider_id: RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null },
       { code_hash: hashPickupOtp(CODE, ORDER), closed_at: null, attempts: 0, locked_until: null },
     );
 
@@ -160,8 +201,10 @@ describe('verifyRiderPickupCode', () => {
     expect(res.success).toBe(true);
     expect(res.data?.orderIds).toEqual([ORDER]);
     expect(mocks.rpc).toHaveBeenCalledWith('verify_pickup_code', {
+      p_restaurant_id: TENANT,
       p_order_id: ORDER,
       p_rider_id: RIDER,
+      p_code_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
   });
 
@@ -169,6 +212,7 @@ describe('verifyRiderPickupCode', () => {
     installDb(
       {
         rider_id: RIDER,
+        restaurant_id: TENANT,
         order_status: 'out_for_delivery',
         pickup_otp_verified_at: new Date().toISOString(),
       },
@@ -183,7 +227,7 @@ describe('verifyRiderPickupCode', () => {
 
   it('never returns the code in an error or success payload', async () => {
     installDb(
-      { rider_id: RIDER, order_status: 'ready', pickup_otp_verified_at: null },
+      { rider_id: RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null },
       { code_hash: hashPickupOtp(CODE, ORDER), closed_at: null, attempts: 0, locked_until: null },
     );
 

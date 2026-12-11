@@ -53,6 +53,20 @@ function installFromMock() {
         select: () => ({ eq: () => ({ single: mocks.ordersSingle }) }),
       } as never;
     }
+    if (table === 'riders') {
+      const single = vi.fn().mockResolvedValue({
+        data: {
+          id: RIDER,
+          rider_memberships: [
+            { id: 'membership-1', restaurant_id: RESTAURANT, status: 'active' },
+          ],
+        },
+        error: null,
+      });
+      return {
+        select: () => ({ eq: () => ({ eq: () => ({ single }) }) }),
+      } as never;
+    }
     if (table === 'order_pickup_codes') {
       const countChain = {
         eq: () => countChain,
