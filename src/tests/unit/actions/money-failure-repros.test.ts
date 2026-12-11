@@ -88,6 +88,10 @@ vi.mock('@/lib/razorpayCredentials', () => ({
   resolveRazorpayCredentials: credMocks.resolveRazorpayCredentials,
 }));
 
+vi.mock('@/lib/webhookTenant', () => ({
+  resolveWebhookEventTenantId: vi.fn(async () => 'tenant-1'),
+}));
+
 import { verifyPaymentSignature } from '@/app/actions/orderActions';
 import { updateOrderStatus } from '@/app/actions/adminActions';
 import { recoverStuckRefunds } from '@/app/actions/ownerActions';
@@ -190,6 +194,7 @@ describe('3.5 refund flag must persist razorpay_payment_id', () => {
   it('webhook late-capture on cancelled order stores the payment id with the flag', async () => {
     const lookup = selectOnce({
       id: 'order-1',
+      restaurant_id: 'tenant-1',
       payment_status: 'failed',
       order_status: 'cancelled',
       cancelled_by: 'auto',

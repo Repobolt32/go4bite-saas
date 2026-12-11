@@ -28,6 +28,10 @@ vi.mock('@/lib/razorpay', () => ({
   getRazorpayClient: vi.fn(async () => ({ payments: { fetch: mocks.mockPaymentsFetch } })),
 }));
 
+vi.mock('@/lib/webhookTenant', () => ({
+  resolveWebhookEventTenantId: vi.fn(async () => 'tenant-1'),
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.mockFrom, rpc: mocks.mockRpc },
 }));
@@ -62,7 +66,7 @@ function createRequest(eventId: string | null) {
 function setupOrderMocks() {
   mocks.mockFrom.mockReset();
   const mockSingle = vi.fn().mockResolvedValue({
-    data: { id: 'order-1', payment_status: 'pending', order_status: 'confirmed', cancelled_by: null, total_amount: 450, restaurant_id: null },
+    data: { id: 'order-1', payment_status: 'pending', order_status: 'confirmed', cancelled_by: null, total_amount: 450, restaurant_id: 'tenant-1' },
     error: null,
   });
   const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });

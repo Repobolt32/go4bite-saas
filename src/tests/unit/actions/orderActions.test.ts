@@ -966,6 +966,40 @@ authMocks.verifyCustomerSession.mockReset();
       expect(result.error).toBe('Signature verification failed.');
     });
 
+    it("S1-03: verifies the callback with the order tenant's key secret", async () => {
+      process.env.E2E_MODE = 'false';
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: {
+          id: 'order-1',
+          payment_status: 'pending',
+          total_amount: 400,
+          customer_phone: '1234567890',
+          restaurant_id: 'tenant-B',
+          razorpay_payment_id: null,
+        },
+        error: null,
+      });
+      credMocks.resolveRazorpayCredentials.mockResolvedValueOnce({
+        keyId: 'rzp_test_b',
+        keySecret: 'tenant_b_secret',
+        webhookSecret: 'whsec_b',
+      });
+      // A signature made with another tenant's keys fails verification.
+      rzpMocks.validatePaymentVerification.mockReturnValue(false);
+
+      const result = await verifyPaymentSignature(mockCallback);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Signature verification failed.');
+      expect(credMocks.resolveRazorpayCredentials).toHaveBeenCalledWith('tenant-B');
+      expect(rzpMocks.validatePaymentVerification).toHaveBeenCalledWith(
+        { order_id: 'rzp_order_123', payment_id: 'pay_test_abc' },
+        'sig_123',
+        'tenant_b_secret'
+      );
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
+
     it('should never bypass signature verification for pay_test_ IDs', async () => {
       // CRITICAL: E2E_MODE must not bypass real signature verification
       process.env.E2E_MODE = 'true';

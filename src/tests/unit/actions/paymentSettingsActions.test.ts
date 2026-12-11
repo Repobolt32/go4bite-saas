@@ -8,8 +8,13 @@ const credsMocks = vi.hoisted(() => ({
   resetRazorpayTenantCache: vi.fn(),
 }));
 
+const tenantMocks = vi.hoisted(() => ({
+  resolveAuthTenant: vi.fn(),
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
+vi.mock('@/lib/authTenant', () => tenantMocks);
 vi.mock('@/lib/razorpayCredentials', () => credsMocks);
 vi.mock('@/lib/razorpay', () => ({
   resetRazorpayClientCache: vi.fn(),
@@ -41,6 +46,11 @@ beforeEach(() => {
   credsMocks.getDeploymentTenantId.mockResolvedValue('tenant-1');
   credsMocks.resolveRazorpayCredentials.mockReset();
   credsMocks.resetRazorpayTenantCache.mockReset();
+  tenantMocks.resolveAuthTenant.mockReset();
+  tenantMocks.resolveAuthTenant.mockResolvedValue({
+    ok: true,
+    tenant: { id: 'tenant-1' },
+  });
   db.from.mockReset();
   vi.mocked(rateLimit).mockReset();
   vi.mocked(rateLimit).mockReturnValue({ allowed: true } as ReturnType<typeof rateLimit>);
