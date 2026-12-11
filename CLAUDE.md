@@ -17,7 +17,7 @@ Multi-tenant restaurant SaaS: one codebase, one Supabase database. Tenants are s
 
 ### Issue tracker
 
-Local markdown under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+GitHub Issues via the `gh` CLI — one issue per ticket. `.scratch/` holds specs and working notes, not the live ticket state. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
