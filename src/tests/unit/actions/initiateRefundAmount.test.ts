@@ -5,11 +5,14 @@ const { refund, fetchPayment } = vi.hoisted(() => ({
   fetchPayment: vi.fn(async () => ({ amount: 24000, amount_refunded: 0 })),
 }));
 
+const requestTenant = vi.hoisted(() => ({ getRequestTenant: vi.fn() }));
+
 const orderSingle = vi.fn();
 const orderUpdate = vi.fn();
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: vi.fn(async () => ({ success: true })) }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('@/lib/requestTenant', () => ({ getRequestTenant: requestTenant.getRequestTenant }));
 vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: () => ({ lat: 24.79, lng: 85.01 }),
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
@@ -48,6 +51,7 @@ const ORDER = '22222222-2222-4222-8222-222222222222';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  requestTenant.getRequestTenant.mockResolvedValue({ kind: 'apex' });
   orderSingle.mockResolvedValue({
     data: { id: 'o1', payment_status: 'paid', razorpay_payment_id: 'pay_1', restaurant_id: 't' },
     error: null,
@@ -191,5 +195,40 @@ describe('initiateRefund amount override', () => {
       expect.objectContaining({ payment_status: 'refunded' }),
       expect.anything(),
     );
+  });
+});
+
+describe('initiateRefund path-tenant scope (S1 review #5)', () => {
+  const pathTenant = { kind: 'path' as const, tenant: { id: 'tenant-a' } as never };
+
+  it('refuses an order belonging to another tenant without calling the provider', async () => {
+    requestTenant.getRequestTenant.mockResolvedValue(pathTenant);
+    // beforeEach order belongs to restaurant_id 't', not 'tenant-a'.
+    const res = await initiateRefund(ORDER);
+
+    expect(res).toEqual({ success: false, error: 'Order not found' });
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it('refunds its own tenant order', async () => {
+    requestTenant.getRequestTenant.mockResolvedValue(pathTenant);
+    orderSingle.mockResolvedValueOnce({
+      data: { id: 'o1', payment_status: 'paid', razorpay_payment_id: 'pay_1', restaurant_id: 'tenant-a' },
+      error: null,
+    });
+
+    const res = await initiateRefund(ORDER, 100);
+
+    expect(res.success).toBe(true);
+    expect(refund).toHaveBeenCalledWith('pay_1', expect.objectContaining({ amount: 10000 }));
+  });
+
+  it('fails closed when a slug is present but cannot be resolved', async () => {
+    requestTenant.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+
+    const res = await initiateRefund(ORDER);
+
+    expect(res).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(refund).not.toHaveBeenCalled();
   });
 });

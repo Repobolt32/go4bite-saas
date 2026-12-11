@@ -205,6 +205,40 @@ describe('adminActions', () => {
       expect(result.success).toBe(true);
     });
 
+    it('S1-07: stamps accepted_at when the dashboard moves an unaccepted order to preparing', async () => {
+      let captured: Record<string, unknown> = {};
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'paid', payment_method: 'online', rider_id: null, accepted_at: null }, error: null }) }) }) })
+        .mockReturnValueOnce({
+          update: (payload: Record<string, unknown>) => {
+            captured = payload;
+            return { eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'paid' }, error: null }) }) }) }) };
+          },
+        });
+
+      const result = await updateOrderStatus(VALID_ORDER, 'preparing');
+
+      expect(result.success).toBe(true);
+      expect(captured).toMatchObject({ order_status: 'preparing', accepted_at: expect.any(String) });
+    });
+
+    it('S1-07: preserves an accepted_at already stamped by the owner bell', async () => {
+      let captured: Record<string, unknown> = {};
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'paid', payment_method: 'online', rider_id: null, accepted_at: '2026-12-11T09:00:00.000Z' }, error: null }) }) }) })
+        .mockReturnValueOnce({
+          update: (payload: Record<string, unknown>) => {
+            captured = payload;
+            return { eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'paid' }, error: null }) }) }) }) };
+          },
+        });
+
+      const result = await updateOrderStatus(VALID_ORDER, 'preparing');
+
+      expect(result.success).toBe(true);
+      expect(captured).not.toHaveProperty('accepted_at');
+    });
+
     it('VC-5.2: stamps pickup proof when an admin forces out_for_delivery', async () => {
       let captured: unknown;
       mocks.mockFrom

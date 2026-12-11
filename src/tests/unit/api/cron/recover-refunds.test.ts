@@ -63,15 +63,19 @@ describe('cron recover-refunds (HUNT-015a)', () => {
     expect(res.status).toBe(500);
   });
 
-  it('returns 200 with skipped: razorpay-not-configured when RAZORPAY_KEY_ID is missing', async () => {
+  it('runs the sweep even when RAZORPAY_KEY_ID is missing (per-tenant credentials)', async () => {
     delete process.env.RAZORPAY_KEY_ID;
-    mocks.mockIsConfigured.mockResolvedValueOnce(false);
+    mocks.runRefundRecovery.mockResolvedValue({
+      success: true,
+      recovered: 0,
+      reverted: 0,
+      autoRefunded: 0,
+    });
     const res = await GET(req('cron_test_secret'));
     const body = await res.json();
     expect(res.status).toBe(200);
-    expect(body).toEqual({ ok: true, skipped: 'razorpay-not-configured' });
-    expect(mocks.mockIsConfigured).toHaveBeenCalled();
-    expect(mocks.runRefundRecovery).not.toHaveBeenCalled();
+    expect(body.ok).toBe(true);
+    expect(mocks.runRefundRecovery).toHaveBeenCalled();
   });
 
   it('runs the sweep when only KEY_SECRET is missing (deployment gate is KEY_ID-only)', async () => {

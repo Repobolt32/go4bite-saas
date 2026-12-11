@@ -1546,6 +1546,7 @@ authMocks.verifyCustomerSession.mockReset();
       authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
       mocks.mockSingle
         .mockResolvedValueOnce({ data: { id: 'order-1', order_status: 'cancelled', payment_status: 'requires_refund', payment_method: 'online', razorpay_payment_id: 'pay_123' }, error: null })
+        .mockResolvedValueOnce({ data: { payment_status: 'refunded' }, error: null })
         .mockResolvedValueOnce({ data: { id: 'order-1', refund_status: 'refunded', payment_status: 'refunded' }, error: null, count: 1 });
 
       const result = await updateRefundStatus('order-1', 'refunded');
@@ -1555,6 +1556,25 @@ authMocks.verifyCustomerSession.mockReset();
         { count: 'exact' }
       );
       expect(mocks.mockEq).toHaveBeenCalledWith('order_status', 'cancelled');
+    });
+
+    it('refund still pending: reports pending instead of force-closing the order (S1 review #2)', async () => {
+      authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: { id: 'order-1', order_status: 'cancelled', payment_status: 'requires_refund', payment_method: 'online', razorpay_payment_id: 'pay_123' }, error: null })
+        // executeRefund left the row claimed; no provider receipt yet.
+        .mockResolvedValueOnce({ data: { payment_status: 'refund_processing' }, error: null });
+
+      const result = await updateRefundStatus('order-1', 'refunded');
+
+      expect(result.success).toBe(true);
+      expect(result.data?.refund_status).toBe('pending');
+      expect(result.data?.payment_status).toBe('refund_processing');
+      // The claim is never overwritten with a fabricated 'refunded'.
+      expect(mocks.mockUpdate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ payment_status: 'refunded' }),
+        expect.anything()
+      );
     });
 
     it('marks refunded on a COD order: payment_status untouched (F4)', async () => {

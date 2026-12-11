@@ -14,21 +14,9 @@ export async function GET(req: NextRequest) {
     if (auth.status === 503) logger.error(`[cron/recover-refunds] ${auth.error}`);
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
-  if (!process.env.RAZORPAY_KEY_ID) {
-    // Env not set — fall back to owner-saved dashboard credentials.
-    let dashboardConfigured = false;
-    try {
-      const creds = await import('@/lib/razorpayCredentials');
-      dashboardConfigured =
-        typeof creds.isRazorpayConfigured === 'function' && (await creds.isRazorpayConfigured());
-    } catch {
-      dashboardConfigured = false;
-    }
-    if (!dashboardConfigured) {
-      await recordCronHeartbeat('recover-refunds', 'skipped', 'razorpay-not-configured');
-      return NextResponse.json({ ok: true, skipped: 'razorpay-not-configured' });
-    }
-  }
+  // Resolve provider credentials per order inside the sweep. A deployment
+  // gate here would skip tenants that save their own Razorpay keys while the
+  // deployment tenant has none.
   try {
     const { runRefundRecovery } = await import('@/lib/refundRecovery');
     const result = await runRefundRecovery();

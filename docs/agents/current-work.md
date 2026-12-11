@@ -7,12 +7,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `feat/s1-10-verification-handoff` (off `master` at `f9003b01`) — #11 (S1-10
-  verification/handoff) code complete. Gates green locally; the live DB suite and demo need a clean
-  throwaway Supabase (the currently configured project is behind the S1 migrations), documented in
+- **Branch:** `fix/s1-review-money` (off `master` at `2b2026aa`) — post-S1 `/code-review` money fixes.
+  All gates green locally; PR pending. The live DB suite and demo still need a clean throwaway
+  Supabase (the configured project is behind the S1 migrations), documented in
   `docs/agents/s1-verification.md`.
-- **Next step:** merge #11, then the S1 slice is landed; run `/code-review`. The clean-DB demo run is
-  the one remaining operational step (`npm run demo:s1 -- --confirm-throwaway`).
+- **Next step:** open/merge this PR, then close #11 once a clean-DB
+  `npm run demo:s1 -- --confirm-throwaway` transcript exists.
 
 ## Landed on master
 
@@ -26,17 +26,28 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #8 S1-07 cancellation money | #37 | `ecf9ab00` |
 | #9 S1-08 auto-cancel (bell anchor) | #38 | `9a511e8a` |
 | #10 S1-09 A-vs-B isolation + money matrix | #39 | `f9003b01` |
-| #11 S1-10 verification/handoff | this PR | — |
+| #11 S1-10 verification/handoff | #40 | `2b2026aa` |
 
 ## Ticket frontier
 
-- **Open issues:** #11 (S1-10) closes with this PR; no S1 tickets remain.
+- **Open issues:** #11 (S1-10) closes once the clean-DB demo transcript exists; #41 (duplicate-refund
+  risk in recovery) and #42 (global `restaurant_settings` singleton) filed from the S1 review.
 - **Next slice:** S2 (`rider-dispatch`) — no tickets exist yet. S1 clean-DB demo is the one
   operational step left (see `docs/agents/s1-verification.md`).
 - **S2–S6:** no tickets exist. S2 spec only: `.scratch/rider-dispatch/spec.md`. S3–S6 are scope bullets in the slice docs.
 
 ## Decisions / notes
 
+- **S1 review fixes (2026-12-11, `fix/s1-review-money`):** (1) owner Reject / Unable-to-Fulfil pass the
+  lifetime `total_amount` and let `executeRefund` subtract the provider residual once — the old
+  residual pass double-subtracted (`cancellation_refund_amount` stores the entitlement); (2)
+  `updateRefundStatus` never force-writes `refunded` after `initiateRefund` while the provider receipt
+  is still pending — it re-reads and reports `pending`; (3) `auto_reject_expired_orders()` preserves
+  `requires_refund` / `refund_processing` / `refunded` instead of resetting them to `failed`; (4)
+  dashboard `preparing` stamps `accepted_at` when the owner bell did not; (5) `initiateRefund` scopes
+  `executeRefund` to the request-path tenant (invalid slug fails closed, apex keeps the bridge); (6)
+  the recovery sweep no longer pre-checks the deployment-wide Razorpay env config — each order resolves
+  its own tenant client.
 - **S1-09 isolation suite (2026-12-11):** `src/tests/integration/tenancy/a-vs-b-isolation.live.test.ts`
   provisions both tenants and drives `createOrder`, `getCancelPreview`, `getOrderById`,
   `getOrdersForOwner`, owner Reject/Unable-to-Fulfil, admin cancel, `cancelOrder`, `initiateRefund`,
@@ -57,7 +68,8 @@ Read this before exploring or continuing implementation. It is the cached answer
   are deleted; every refund path (`executeRefund`, both `runRefundRecovery` paths, the webhook handler)
   uses the stored amount clamped to the captured residual. Cancel stage is derived from
   `accepted_at` (not a time window): `out_for_delivery` → 3, rider → 2, accepted → 1, else 0.
-  Owner reject refunds `total_amount - refunded_amount` so a prior partial refund is not re-paid.
+  Owner reject/UTF store the lifetime `total_amount` as the entitlement; `executeRefund` subtracts
+  any provider-registered partial once (see the S1 review note below).
 - **S1-06 exit map (2026-12-11):** `cancelled` is removed from `VALID_ORDER_TRANSITIONS` for
   `preparing`, `ready`, and `out_for_delivery`. Post-accept owner exit is only the audited
   `ownerUnableToFulfil(orderId, reason)` (preparing/ready, no rider, full refund, `utf_at`/`utf_by`/

@@ -25,13 +25,22 @@ export type RefundExecutionResult =
 /**
  * Session-free refund core. Callers must authorize the request first.
  *
+ * `expectedTenantId` is the request-path tenant, when one exists. A refund for
+ * an order outside that tenant is refused as not found, so a slug-routed admin
+ * can never reach another tenant's money. Apex callers pass null (legacy
+ * deployment bridge).
+ *
  * Amount precedence:
  * 1. Explicit `amountOverride` (admin cancellation already computed it).
  * 2. `orders.cancellation_refund_amount` (customer cancel / manual mark / cron).
  * 3. Full captured residual (legacy rows).
  * Every path is clamped to `payment.amount - payment.amount_refunded`.
  */
-export async function executeRefund(orderId: string, amountOverride?: number): Promise<RefundExecutionResult> {
+export async function executeRefund(
+  orderId: string,
+  amountOverride?: number,
+  expectedTenantId?: string | null,
+): Promise<RefundExecutionResult> {
   if (!isValidUUID(orderId)) {
     return { success: false, error: 'Invalid order ID' };
   }
@@ -46,6 +55,9 @@ export async function executeRefund(orderId: string, amountOverride?: number): P
   const order = orderRaw as unknown as OrdersRowPatch | null;
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
+  if (expectedTenantId && order.restaurant_id !== expectedTenantId) {
+    return { success: false, error: 'Order not found' };
+  }
   if (order.payment_status !== 'paid' && order.payment_status !== 'requires_refund') {
     return { success: false, error: 'No payment to refund' };
   }

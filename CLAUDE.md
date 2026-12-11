@@ -2,6 +2,8 @@
 
 Multi-tenant restaurant SaaS: one codebase, one Supabase database. Tenants are served at `/<slug>` (storefront), `/<slug>/admin` (owner dashboard), and `/<slug>/rider` (rider surface). Architecture spec and phase plan: `.scratch/multi-tenant-saas/spec.md`.
 
+**Current work:** read `docs/agents/current-work.md` first — it holds the live branch, open PRs, ticket frontier, and next step. Update it at the end of each batch instead of re-deriving state from `git log` and `gh issue list`.
+
 ## Safety core
 
 - Tenant identity comes only from the URL path (proxy-set `x-go4bite-tenant`) — never body, query, or a client-supplied header.

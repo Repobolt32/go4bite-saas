@@ -224,6 +224,29 @@ describe('ownerRejectOrder — bell action (S1-04)', () => {
     expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450);
   });
 
+  it('reject after a prior partial refund passes the lifetime entitlement, not the residual', async () => {
+    const { payloads } = program({
+      data: {
+        ...baseOrder,
+        payment_method: 'online',
+        payment_status: 'paid',
+        paid_at: iso(-60),
+        created_at: iso(-600),
+        total_amount: 450,
+        refunded_amount: 100,
+      },
+      error: null,
+    });
+
+    const res = await ownerRejectOrder(ORDER_ID, REJECTION_REASONS[1]);
+
+    expect(res.success).toBe(true);
+    // executeRefund subtracts the provider residual once; passing 350 here
+    // would subtract the same 100 twice.
+    expect(payloads[0]).toMatchObject({ cancellation_refund_amount: 450 });
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450);
+  });
+
   it('reports a concurrent state change without claiming success', async () => {
     program(
       { data: { ...baseOrder, created_at: iso(-60) }, error: null },
