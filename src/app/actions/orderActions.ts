@@ -1289,9 +1289,10 @@ export async function cancelOrder(orderId: string, reason?: string) {
     const finalReason = reason.trim();
 
 
-    // Resolve the stage first so stages 0-1 (which only use total_amount) do not
-    // need a restaurant_profile lookup. Legacy test doubles often omit that
-    // table; fetching only for stages 2-3 keeps them working and avoids I/O.
+    // Resolve the stage first so a stage-0 cancel (no fee, full refund) never
+    // needs a restaurant_profile lookup. Stages 1+ read tax config: a
+    // percentage policy is charged on food value excluding GST, and inclusive
+    // prices carry GST inside the stored subtotal.
     const stage = resolveCancelStage({
       orderStatus: order.order_status,
       riderId: order.rider_id ?? null,
@@ -1314,7 +1315,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
       gstRate = storedTaxRate > 0 ? storedTaxRate : 5;
     } else {
       taxMode = 'inclusive';
-      if (stage >= 2) {
+      if (stage >= 1) {
         const { data: profile } = await supabaseAdmin
           .from('restaurant_profile')
           .select('tax_enabled, gst_rate')

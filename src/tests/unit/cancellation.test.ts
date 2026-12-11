@@ -219,6 +219,46 @@ describe('S1-05 cancellation policy', () => {
     ).toMatchObject({ refundAmount: 240, cancellationFee: 0 });
   });
 
+  it('applies the percentage to the ex-GST food value for tax-inclusive orders', () => {
+    // Food 500 includes 5% GST (GST = 23.81), so the ex-GST food value is
+    // 476.19; 40% = 190.48. The delivery fee (45) is never in the base.
+    const refund = computeCancellationRefund({
+      stage: 2,
+      itemsSubtotal: 500,
+      discountAmount: 0,
+      deliveryFee: 45,
+      totalAmount: 545,
+      taxEnabled: true,
+      gstRate: 5,
+      taxMode: 'inclusive',
+      policy: { type: 'percentage', value: 40 },
+      cancelledBy: 'customer',
+    });
+    expect(refund).toMatchObject({
+      cancellationFee: 190.48,
+      refundAmount: 354.52,
+      foodGst: 23.81,
+    });
+  });
+
+  it('does not subtract GST when the order stores tax exclusively', () => {
+    // Exclusive item prices are already ex-GST, so the whole food subtotal is
+    // the base: 40% of 500 = 200, never 40% of (500 - 25).
+    const refund = computeCancellationRefund({
+      stage: 2,
+      itemsSubtotal: 500,
+      discountAmount: 0,
+      deliveryFee: 45,
+      totalAmount: 570,
+      taxEnabled: true,
+      gstRate: 5,
+      taxMode: 'exclusive',
+      policy: { type: 'percentage', value: 40 },
+      cancelledBy: 'customer',
+    });
+    expect(refund).toMatchObject({ cancellationFee: 200, refundAmount: 370 });
+  });
+
   it('charges the policy fee only when the actor is the customer', () => {
     const base = {
       stage: 1 as const,

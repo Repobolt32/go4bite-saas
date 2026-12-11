@@ -22,7 +22,10 @@ export default function OrderSettingsForm() {
   const [cancellationType, setCancellationType] = useState<CancellationFeeType>('percentage');
   const [cancellationFee, setCancellationFee] = useState('40');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
-  const [loading, setLoading] = useState(true);
+  // Editing is gated on a successful load: the initial state is the fail-open
+  // default, and saving it over a tenant we failed to read would silently
+  // replace real settings with defaults.
+  const [loaded, setLoaded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -50,13 +53,13 @@ export default function OrderSettingsForm() {
           if (typeof row.min_order_amount === 'number') {
             setMinOrderAmount(String(row.min_order_amount));
           }
-        } else if (!res.success && res.error) {
-          setError(res.error);
+          setLoaded(true);
+        } else if (!res.success) {
+          setError(res.error || 'Failed to load order settings');
         }
-        setLoading(false);
       })
       .catch(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setError('Failed to load order settings');
       });
     return () => {
       cancelled = true;
@@ -65,6 +68,10 @@ export default function OrderSettingsForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!loaded) {
+      setError('Order settings could not be loaded. Reload the page before saving.');
+      return;
+    }
     setError('');
     const parsedFee = parseNonNegativeNumber(cancellationFee);
     if (parsedFee === null) {
@@ -139,7 +146,7 @@ export default function OrderSettingsForm() {
           step={1}
           value={minutes}
           onChange={(e) => setMinutes(Number(e.target.value))}
-          disabled={loading || submitting}
+          disabled={!loaded || submitting}
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
       </label>
@@ -153,7 +160,7 @@ export default function OrderSettingsForm() {
           aria-label="Cancellation fee type"
           value={cancellationType}
           onChange={(e) => setCancellationType(e.target.value as CancellationFeeType)}
-          disabled={loading || submitting}
+          disabled={!loaded || submitting}
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         >
           <option value="percentage">Percentage of food subtotal</option>
@@ -174,7 +181,7 @@ export default function OrderSettingsForm() {
           step={0.01}
           value={cancellationFee}
           onChange={(e) => setCancellationFee(e.target.value)}
-          disabled={loading || submitting}
+          disabled={!loaded || submitting}
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
         <p className="mt-1 text-xs text-slate-500">{feeHelper}</p>
@@ -192,7 +199,7 @@ export default function OrderSettingsForm() {
           step={1}
           value={minOrderAmount}
           onChange={(e) => setMinOrderAmount(e.target.value)}
-          disabled={loading || submitting}
+          disabled={!loaded || submitting}
           className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
         />
         <p className="mt-1 text-xs text-slate-500">
@@ -202,7 +209,7 @@ export default function OrderSettingsForm() {
 
       <button
         type="submit"
-        disabled={loading || submitting}
+        disabled={!loaded || submitting}
         className="inline-flex items-center justify-center rounded-xl bg-primary px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-primary/20 disabled:opacity-50"
       >
         {submitting ? 'Saving…' : 'Save order settings'}

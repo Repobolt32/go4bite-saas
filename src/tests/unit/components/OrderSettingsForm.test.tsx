@@ -146,6 +146,25 @@ describe('OrderSettingsForm', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Database unreachable');
   });
 
+  it('disables saving after a failed load so defaults cannot overwrite stored settings', async () => {
+    vi.mocked(getRestaurantSettings).mockResolvedValueOnce({
+      success: false,
+      error: 'Database unreachable',
+    });
+
+    render(<OrderSettingsForm />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Database unreachable');
+    const save = screen.getByRole('button', { name: /save order settings/i });
+    expect(save).toBeDisabled();
+
+    // Even a direct form submit must not write the fail-open defaults.
+    fireEvent.submit(save.closest('form')!);
+    expect(updateAutoRejectMinutes).not.toHaveBeenCalled();
+    expect(updateCancellationPolicy).not.toHaveBeenCalled();
+    expect(updateMinOrderAmount).not.toHaveBeenCalled();
+  });
+
   it('defaults an unset auto-reject window to 30 minutes', async () => {
     vi.mocked(getRestaurantSettings).mockResolvedValueOnce({
       success: true,
