@@ -91,6 +91,8 @@ import { getOrderById, getOrdersByPhone, getRiderLocationForOrder } from '@/app/
 
 type Row = Record<string, unknown>;
 
+const DEPLOYMENT_TENANT_ID = '11111111-1111-4111-8111-111111111111';
+
 let currentOrder: Row | null = null;
 let currentRider: Row | null = null;
 let currentMenuItems: Row[] = [];
@@ -146,7 +148,16 @@ function tableChain(table: string): Chain {
   q.single = vi.fn().mockImplementation(() => {
     if (table === 'riders') {
       return Promise.resolve({
-        data: currentRider,
+        data: currentRider
+          ? {
+              // S2-03: every rider action resolves the active membership
+              // tenant; the fake mirrors the one-active-membership reality.
+              rider_memberships: [
+                { id: 'membership-1', restaurant_id: DEPLOYMENT_TENANT_ID, status: 'active' },
+              ],
+              ...currentRider,
+            }
+          : null,
         error: currentRider ? null : { message: 'Not found' },
       });
     }
@@ -157,7 +168,9 @@ function tableChain(table: string): Chain {
       return Promise.resolve({ data: currentAppSettings, error: null });
     }
     return Promise.resolve({
-      data: currentOrder,
+      data: currentOrder
+        ? { restaurant_id: DEPLOYMENT_TENANT_ID, ...currentOrder }
+        : null,
       error: currentOrder ? null : { message: 'Not found' },
     });
   });

@@ -29,6 +29,7 @@ interface ActiveOrder {
   friendly_id: string | null;
   order_status: string | null;
   customer_name: string;
+  customer_phone?: string | null;
   delivery_address: string;
   distance_km: number | null;
   rider_earning: number | null;
@@ -186,6 +187,18 @@ export default function TerminalView({
           <span className="text-[#9C9C9C] font-medium tracking-wide">Customer</span>
           <span className="text-white">{order.customer_name || 'Premium Guest'}</span>
         </div>
+        {order.customer_phone ? (
+          <div className="flex justify-between text-xs font-semibold">
+            <span className="text-[#9C9C9C] font-medium tracking-wide">Phone</span>
+            <a
+              href={`tel:${order.customer_phone}`}
+              data-testid={`customer-phone-${order.id}`}
+              className="text-[#E23744] font-bold"
+            >
+              {order.customer_phone}
+            </a>
+          </div>
+        ) : null}
         <div className="flex justify-between text-xs font-semibold">
           <span className="text-[#9C9C9C] font-medium tracking-wide">Address</span>
           <span className="text-white text-right max-w-[200px]">{order.delivery_address || 'Loading...'}</span>

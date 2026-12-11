@@ -19,6 +19,39 @@ export const RIDER_HAS_ACTIVE_ORDER_ERROR =
 /** Stable refusal when there is no active membership to end. */
 export const RIDER_NOT_MEMBER_ERROR = 'You are not an active rider at this restaurant.';
 
+/** Stable refusal when a rider already holds an order at this tenant. */
+export const RIDER_ACTIVE_ORDER_LIMIT_ERROR =
+  'You already have an active order. Only the restaurant can combine a second order.';
+
+export interface ActiveRiderMembership {
+  id: string;
+  restaurantId: string;
+}
+
+interface RiderMembershipRow {
+  id?: unknown;
+  restaurant_id?: unknown;
+  status?: unknown;
+}
+
+/**
+ * Pick the rider's active membership out of a PostgREST embed. A rider has at
+ * most one active membership (partial unique index); a disconnected row is
+ * ignored. Returns null when there is no usable active row.
+ */
+export function pickActiveRiderMembership(value: unknown): ActiveRiderMembership | null {
+  const rows = (Array.isArray(value) ? value : value ? [value] : []) as RiderMembershipRow[];
+  const active = rows.find(
+    (row) =>
+      row &&
+      row.status === 'active' &&
+      typeof row.id === 'string' &&
+      typeof row.restaurant_id === 'string'
+  );
+  if (!active) return null;
+  return { id: active.id as string, restaurantId: active.restaurant_id as string };
+}
+
 /** Stable refusal for a wrong, expired, used, revoked, or other-tenant code. */
 export const RIDER_JOIN_CODE_INVALID_ERROR =
   'That join code is invalid or has expired. Ask the owner for a new one.';

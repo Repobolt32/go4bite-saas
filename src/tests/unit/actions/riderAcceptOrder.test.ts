@@ -50,27 +50,29 @@ function makeQuery(final: QueryFinal) {
   return stub;
 }
 
-/** Rider holds one active solo order; the accepted order is the second (gate path). */
-function programGatePath() {
+const TENANT_ID = '11111111-1111-4111-8111-111111111111';
+const riderRow = {
+  id: RIDER_ID,
+  phone: '9999999999',
+  is_online: true,
+  is_active: true,
+  rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_ID, status: 'active' }],
+};
+
+/** Rider holds no order; the feed/accept path is solo. */
+function programSoloPath(activeOrders: unknown[] = []) {
   const ordersResults: QueryFinal[] = [
-    { data: { rider_id: null, rapido_booked_at: null }, error: null },   // existing check
+    { data: { rider_id: null, rapido_booked_at: null, restaurant_id: TENANT_ID }, error: null }, // existing check
     { data: {                                                           // order fetch
       distance_km: null, duration_seconds: null,
       lat: 24.81, lng: 79.36, prep_deadline: in30min, created_at: nowIso, rider_earning: null, delivery_fee: 41,
     }, error: null },
-    { data: [{                                                          // active orders list
-      id: '44444444-4444-4444-8444-444444444444',
-      lat: 24.80, lng: 79.35, distance_km: null, duration_seconds: null,
-      prep_deadline: in30min, order_status: 'preparing',
-    }], error: null },
+    { data: activeOrders, error: null },                                // active orders
     { data: [{ id: ORDER_ID, order_status: 'preparing' }], error: null }, // final FCFS update
   ];
   vi.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
     if (table === 'riders') {
-      return makeQuery({
-        data: { id: RIDER_ID, phone: '9999999999', is_online: true, is_active: true },
-        error: null,
-      });
+      return makeQuery({ data: riderRow, error: null });
     }
     if (table === 'orders') {
       const next = ordersResults.shift();
@@ -91,8 +93,8 @@ async function acceptTokenOrder() {
 }
 
 describe('rider acceptOrder (BUG-060)', () => {
-  it('second-order gate: 0 direct route calls; trip via estimates; zero Google calls', async () => {
-    programGatePath();
+  it('solo accept: 0 direct route calls; estimate only; zero Google calls', async () => {
+    programSoloPath();
     const res = await acceptTokenOrder();
     expect(res.success).toBe(true);
     expect(getGoogleMapsRouteData).not.toHaveBeenCalled();
@@ -101,13 +103,11 @@ describe('rider acceptOrder (BUG-060)', () => {
     expect(res.distanceKm).toBe(expected.distanceKm);
   });
 
-  it('second accept reuses local estimate — still zero trip API calls', async () => {
-    programGatePath();
-    const res1 = await acceptTokenOrder();
-    expect(res1.success).toBe(true);
-    programGatePath();
-    const res2 = await acceptTokenOrder();
-    expect(res2.success).toBe(true);
+  it('S2-03: a rider holding an order is refused a second solo accept (no trip API call)', async () => {
+    programSoloPath([{ id: '44444444-4444-4444-8444-444444444444', order_status: 'preparing' }]);
+    const res = await acceptTokenOrder();
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/already have an active order/i);
     expect(getGoogleMapsTripRouteData).not.toHaveBeenCalled();
   });
 });
