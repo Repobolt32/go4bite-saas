@@ -925,19 +925,26 @@ describe('Order Lifecycle State Machine Tests', () => {
     };
 
     it('should transition confirmed → preparing', async () => {
-      mocks.mockMaybeSingle.mockResolvedValueOnce({
-        data: { ...releasedOrder, lat: 24.79, lng: 85.01, total_amount: 400 },
+      mocks.mockMaybeSingle
+        .mockResolvedValueOnce({
+          data: { ...releasedOrder, lat: 24.79, lng: 85.01, total_amount: 400 },
+          error: null,
+        })
+        .mockResolvedValueOnce({ data: { prep_time_minutes: 30 }, error: null }); // tenant settings
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER_ID, order_status: 'preparing' },
         error: null,
-      });
-      mocks.mockSingle
-        .mockResolvedValueOnce({ data: { prep_time_minutes: 20 }, error: null }) // settings lookup
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'preparing' }, error: null }); // UPDATE result
+      }); // UPDATE result
 
       distanceMocks.getGoogleMapsRouteData.mockResolvedValueOnce({ distanceKm: 5.0, durationSeconds: 900 });
 
       const result = await ownerAcceptOrder(VALID_ORDER_ID);
       expect(result.success).toBe(true);
       expect(result.data?.order_status).toBe('preparing');
+      // Prep time comes from the path tenant's settings row, not the legacy singleton.
+      expect(mocks.mockFrom).toHaveBeenCalledWith('restaurant_settings_v2');
+      expect(mocks.mockFrom).not.toHaveBeenCalledWith('restaurant_settings');
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
     });
 
     it('should reject if not confirmed', async () => {
@@ -968,20 +975,23 @@ describe('Order Lifecycle State Machine Tests', () => {
     });
 
     it('BUG-031/BUG-060: missing stored distance accepts via haversine estimate — zero Google calls', async () => {
-      mocks.mockMaybeSingle.mockResolvedValueOnce({
-        data: {
-          ...releasedOrder,
-          lat: 24.79,
-          lng: 85.01,
-          total_amount: 400,
-          distance_km: null,
-          duration_seconds: null,
-        },
+      mocks.mockMaybeSingle
+        .mockResolvedValueOnce({
+          data: {
+            ...releasedOrder,
+            lat: 24.79,
+            lng: 85.01,
+            total_amount: 400,
+            distance_km: null,
+            duration_seconds: null,
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({ data: { prep_time_minutes: 20 }, error: null }); // tenant settings
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER_ID, order_status: 'preparing' },
         error: null,
-      });
-      mocks.mockSingle
-        .mockResolvedValueOnce({ data: { prep_time_minutes: 20 }, error: null }) // settings lookup
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'preparing' }, error: null }); // UPDATE result
+      }); // UPDATE result
 
       // Drain any leaked once-values queued by earlier tests, then arm a poison
       // value: the accept path must NOT call Google at all (BUG-060 contract).

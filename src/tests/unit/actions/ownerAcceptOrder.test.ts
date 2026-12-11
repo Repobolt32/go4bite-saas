@@ -76,11 +76,13 @@ const RELEASED_COD = {
 
 const fromMock = vi.mocked(supabaseAdmin.from);
 
-function program(orderQueries: Queued[]) {
-  const settings = makeQuery({ data: { prep_time_minutes: 20 }, error: null });
+let settingsQuery: ReturnType<typeof makeQuery> | null = null;
+
+function program(orderQueries: Queued[], prepTimeMinutes = 20) {
+  settingsQuery = makeQuery({ data: { prep_time_minutes: prepTimeMinutes }, error: null });
   const queue = [...orderQueries];
   fromMock.mockImplementation((table: string) => {
-    if (table === 'restaurant_settings') return settings as never;
+    if (table === 'restaurant_settings_v2') return settingsQuery as never;
     const next = queue.shift();
     if (!next) throw new Error(`Unexpected extra query to ${table}`);
     return makeQuery(next.outcome, next.onUpdate) as never;
@@ -122,7 +124,10 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
     expect(result.success).toBe(true);
     expect(getGoogleMapsRouteData).not.toHaveBeenCalled();
     expect(fromMock).toHaveBeenCalledWith('orders');
-    expect(fromMock).toHaveBeenCalledWith('restaurant_settings');
+    expect(fromMock).toHaveBeenCalledWith('restaurant_settings_v2');
+    // The prep time is the path tenant's, never the deployment singleton.
+    expect(settingsQuery?.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    expect(fromMock).not.toHaveBeenCalledWith('restaurant_settings');
     expect(updatePayload).not.toBeNull();
     expect(updatePayload!.distance_km).toBe(2.9);
     expect(updatePayload!.duration_seconds).toBe(480);
@@ -161,5 +166,39 @@ describe('owner acceptOrder — stored route data, no Google calls (BUG-060)', (
     expect(updatePayload!.distance_km).toBeCloseTo(est.distanceKm, 6);
     expect(updatePayload!.duration_seconds).toBe(Math.round(est.durationSeconds));
     expect(updatePayload!.eta_minutes).not.toBeNull();
+  });
+
+  it('uses the path tenant prep time from restaurant_settings_v2', async () => {
+    const fetchOutcome: Outcome = {
+      data: {
+        id: ORDER_ID,
+        order_status: 'confirmed',
+        lat: DEST.lat,
+        lng: DEST.lng,
+        total_amount: 350,
+        distance_km: 2.9,
+        duration_seconds: 480,
+        ...RELEASED_COD,
+      },
+      error: null,
+    };
+    program([
+      { outcome: fetchOutcome },
+      {
+        outcome: { data: { id: ORDER_ID }, error: null },
+        onUpdate: (p) => { updatePayload = p; },
+      },
+    ], 45);
+
+    const before = Date.now();
+    const result = await acceptOrder(ORDER_ID);
+    const after = Date.now();
+
+    expect(result.success).toBe(true);
+    expect(settingsQuery?.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    const deadline = new Date(updatePayload!.prep_deadline as string).getTime();
+    // 45 minutes from the accept click, not the legacy singleton's 20.
+    expect(deadline).toBeGreaterThanOrEqual(before + 45 * 60_000);
+    expect(deadline).toBeLessThanOrEqual(after + 45 * 60_000);
   });
 });
