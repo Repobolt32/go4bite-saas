@@ -7,12 +7,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `61d19766` (S2-01 #58, S2-02 #59, S2-03 #60, the #41 refund fix, and
+- **Branch:** `master` at `36a3a499` (S2-01 #58, S2-02 #59, S2-03 #60, the #41/#42 fixes, and
   the agent-pipeline commits) — clean except untracked local notes. All gates green locally and
   in CI. The live A-vs-B suite and demo still need a clean throwaway Supabase (the configured
   project is behind the S1 migrations), documented in `docs/agents/s1-verification.md`.
-- **Next step:** #45, #46, #47, and #41 are merged and closed. **#42** is running; after it the
-  chain picks #48 (then #49–#56 as their dependencies clear).
+- **Next step:** #45, #46, #47, #41, and #42 are merged and closed. **#48** is running; then
+  #49–#56 as their dependencies clear.
 - **Agent pipeline:** `.github/workflows/claude-agent.yml` implements `ready-for-agent` tickets
   (or trusted `@claude` follow-ups) in CI at 400 turns / 120 min, `--effort xhigh`, with no
   token or dollar budget. It only fires from `master`; the guard skips parent/spec issues and
@@ -41,11 +41,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #46 S2-02 tenant delivery rate | #59 | `e21c6e97` |
 | #47 S2-03 tenant-scoped offers and solo accept | #60 | `dcc0af76` |
 | #41 refund recovery double-refund | #61 | `61d19766` |
+| #42 operating hours/prep time tenant scoping | #62 | `36a3a499` |
 
 ## Ticket frontier
 
-- **Open issues:** #42 (global `restaurant_settings` singleton, running now), #44 (the S2 parent
-  spec), and #48–#56 (the remaining S2 tickets). #45, #46, #47, and #41 are merged and closed.
+- **Open issues:** #44 (the S2 parent spec) and #48–#56 (the remaining S2 tickets). #45, #46,
+  #47, #41, and #42 are merged and closed.
 - **Next slice:** S2 (`rider-dispatch`). Spec: #44 (`.scratch/rider-dispatch/spec.md` is the local
   copy). S1 clean-DB demo remains an operational step (see `docs/agents/s1-verification.md`).
 - **S3–S6:** no tickets exist; scope bullets are in the slice docs.
