@@ -175,7 +175,7 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06)', () => {
     expect(mocks.closePickupCode).toHaveBeenCalledWith(ORDER_ID, 'cancelled', 'owner');
   });
 
-  it('refunds the captured residual, not the original total', async () => {
+  it('passes the lifetime entitlement so a prior partial refund is subtracted once', async () => {
     const { payloads } = program({
       data: { ...baseOrder, order_status: 'ready', total_amount: 450, refunded_amount: 100 },
       error: null,
@@ -184,8 +184,10 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06)', () => {
     const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[1]);
 
     expect(res.success).toBe(true);
-    expect(payloads[0]).toMatchObject({ cancellation_refund_amount: 350 });
-    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 350);
+    // executeRefund subtracts the provider's amount_refunded once; passing the
+    // residual here would subtract the same 100 twice.
+    expect(payloads[0]).toMatchObject({ cancellation_refund_amount: 450 });
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450);
   });
 
   it('cancels a COD order with nothing to refund', async () => {

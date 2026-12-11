@@ -319,15 +319,16 @@ export async function ownerRejectOrder(orderId: string, reason: string) {
   }
 
   // Owner rejection is a full refund; the customer never pays a fee here.
+  // Store and pass the lifetime entitlement (the order total). executeRefund
+  // subtracts the provider's amount_refunded once; passing a residual here
+  // would subtract a prior partial refund a second time.
   const isCod = order.payment_method === 'cod';
   const moneyCaptured =
     !isCod &&
     (order.payment_status === 'paid' ||
       order.payment_status === 'requires_refund' ||
       (order.payment_status === 'pending' && !!order.razorpay_payment_id));
-  const refundAmount = moneyCaptured
-    ? Math.max(0, Number(order.total_amount ?? 0) - Number(order.refunded_amount ?? 0))
-    : 0;
+  const refundAmount = moneyCaptured ? Math.max(0, Number(order.total_amount ?? 0)) : 0;
 
   const { data: updated, error: updateError } = await supabaseAdmin
     .from('orders')
@@ -417,16 +418,16 @@ export async function ownerUnableToFulfil(orderId: string, reason: string) {
     };
   }
 
-  // Full captured residual: anything already refunded is not refunded twice.
+  // Full captured residual: the order total is the lifetime entitlement. The
+  // provider's amount_refunded is subtracted exactly once inside executeRefund,
+  // so a prior partial refund is never deducted twice.
   const isCod = order.payment_method === 'cod';
   const moneyCaptured =
     !isCod &&
     (order.payment_status === 'paid' ||
       order.payment_status === 'requires_refund' ||
       (order.payment_status === 'pending' && !!order.razorpay_payment_id));
-  const refundAmount = moneyCaptured
-    ? Math.max(0, Number(order.total_amount ?? 0) - Number(order.refunded_amount ?? 0))
-    : 0;
+  const refundAmount = moneyCaptured ? Math.max(0, Number(order.total_amount ?? 0)) : 0;
 
   // Guard on the status and rider we validated against: a concurrent rider
   // assignment or status change leaves the order untouched.
@@ -1663,8 +1664,14 @@ export async function initiateRefund(orderId: string, amountOverride?: number) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  // S1-09 review: the admin session is deployment-wide, so the request path is
+  // the only tenant claim. A slug-routed request may refund only its own
+  // tenant's order; invalid slug fails closed. Apex keeps the legacy bridge.
+  const scope = await ownerReadTenant();
+  if (!scope.ok) return { success: false, error: scope.error };
+
   try {
-    return await executeRefund(orderId, amountOverride);
+    return await executeRefund(orderId, amountOverride, scope.tenantId);
   } catch (err) {
     logger.error('[initiateRefund] Unexpected error:', err);
     return { success: false, error: 'Internal Server Error' };

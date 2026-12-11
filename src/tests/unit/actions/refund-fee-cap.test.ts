@@ -315,6 +315,36 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
     expect(recoveredUpdate).toHaveProperty('refunded_amount', 635);
   });
 
+  it('S1 review #1 — a lifetime entitlement plus a prior partial refund nets once, not twice', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb({ ...orderRow, total_amount: 1000, cancellation_refund_amount: 1000 }, updates);
+
+    // Customer already received 400 of the 1000 entitlement elsewhere.
+    razorpayPkg.fetch.mockResolvedValueOnce({ id: 'pay_cap', amount: 100000, amount_refunded: 40000 });
+    razorpayPkg.refund.mockResolvedValueOnce({ id: 'rfnd_topup', status: 'processed' });
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111', 1000);
+
+    // The caller passes the lifetime entitlement; the provider residual is
+    // subtracted here exactly once.
+    expect(razorpayPkg.refund).toHaveBeenCalledWith('pay_cap', expect.objectContaining({ amount: 60000 }));
+    expect(result.success).toBe(true);
+    const close = updates.find((u) => u.payment_status === 'refunded');
+    expect(close).toHaveProperty('refunded_amount', 1000);
+  });
+
+  it('S1 review #5 — refuses an order outside the expected tenant without touching the provider', async () => {
+    const updates: Record<string, unknown>[] = [];
+    stubDb({ ...orderRow, restaurant_id: 'tenant-a' }, updates);
+
+    const result = await executeRefund('a1111111-1111-4111-8111-111111111111', undefined, 'tenant-b');
+
+    expect(result).toEqual({ success: false, error: 'Order not found' });
+    expect(razorpayPkg.fetch).not.toHaveBeenCalled();
+    expect(razorpayPkg.refund).not.toHaveBeenCalled();
+    expect(updates).toHaveLength(0);
+  });
+
   it('stage-3 stored refund is paid in full — the gateway fee is never netted', async () => {
     const updates: Record<string, unknown>[] = [];
     stubDb({ ...orderRow, cancellation_stage: 3 }, updates);

@@ -221,3 +221,32 @@ There is no Playwright E2E seam in this slice. The existing suite is tenant-unaw
 - Definition of done: the scripted demo runs from a clean throwaway environment with two tenants, tenant B's payment captured under B's keys, the 30-second release and five-minute bell observed, stage 0 and stage 1 cancels correct, Reject, Unable-to-Fulfil, dashboard cancel, and auto-cancel all full refunds, COD producing no refund, cross-tenant ids not found, the preview matching the applied refund, and same-key idempotency independent per tenant. The A-versus-B suite and money matrix are green with no skipped money tests, and the payment approval was recorded before the payment work started.
 - Terminology: the release window is not the billing grace period; auto-cancel is the outcome and auto-reject window is the owner's five-minute decision window; Unable-to-Fulfil is the audited owner-caused exit, not a cancel button.
 - Migration ordering: additive columns, backfill, and unique-index replacements first; the static gate later; no NOT NULL or RLS changes in this slice.
+
+## Amendments recorded during implementation (2026-12-11)
+
+These are the decisions the code made where the spec left a choice open, so the
+spec and the implementation stay aligned.
+
+- **Session tenant (S1-04):** the admin session is still global
+  (`signAdminSession()` carries `{ role, token_version }`, no `restaurant_id`).
+  S1 asserts the **path tenant against the order tenant** at the action boundary
+  and treats cross-tenant ids as not found. The session-level tenant claim is
+  deferred to the accounts/auth slice, as the spec already allows.
+- **Stage resolution (S1-07):** stage comes from the server-recorded
+  `accepted_at`, not a wall-clock window: `out_for_delivery` → 3, rider → 2,
+  accepted → 1, otherwise 0. Stages 2/3 stay dormant.
+- **Gateway fee (S1-07):** the merchant absorbs the provider fee in every path.
+  `resolveStageRefundAmountPaise` and the provider-fee lookup are deleted; refund
+  execution, both recovery paths, and the webhook handler share
+  `resolveRefundAmountPaise` (stored amount clamped to the captured residual).
+- **Post-Accept exits (S1-06):** `cancelled` is removed from the generic
+  transition map for `preparing`, `ready`, and `out_for_delivery`. The audited
+  `ownerUnableToFulfil(orderId, reason)` is the only post-Accept owner exit, and
+  it stores `utf_at`, `utf_by`, `utf_reason`.
+- **Auto-cancel (S1-08):** unaccepted `confirmed` orders cancel at
+  `COALESCE(paid_at, created_at) + 30 seconds + 5 minutes` with an
+  `accepted_at IS NULL` guard. `auto_reject_minutes` is no longer read at
+  runtime; the column and default remain for a future setting.
+- **Demo seam (S1-09/S1-10):** the scripted demo is the verbose live A-vs-B
+  suite, run with `npm run demo:s1 -- --confirm-throwaway`; it tees a transcript
+  to `.scratch/s1-demo-transcript.txt`. No Playwright seam is added.

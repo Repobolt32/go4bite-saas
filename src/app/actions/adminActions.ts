@@ -157,6 +157,7 @@ export async function updateOrderStatus(
     cancel_reason?: string;
     rider_id?: string | null;
     delivered_at?: string | null;
+    accepted_at?: string;
     payment_status?: string;
     cancellation_stage?: number;
     cancellation_fee_amount?: number;
@@ -165,6 +166,16 @@ export async function updateOrderStatus(
     manual_dispatch?: boolean;
     manual_dispatch_note?: string;
   } = { order_status: status };
+
+  // S1-07: the cancellation stage is derived from accepted_at. The dashboard
+  // "preparing" transition is an acceptance, so stamp the server time when the
+  // order was not accepted through the owner bell.
+  if (
+    status === 'preparing' &&
+    !(order as { accepted_at?: string | null }).accepted_at
+  ) {
+    updateData.accepted_at = new Date().toISOString();
+  }
 
   if (status === 'out_for_delivery') {
     // VC-5.2: deliver_order refuses rows without pickup proof. An admin

@@ -1637,6 +1637,28 @@ export async function updateRefundStatus(orderId: string, status: 'pending' | 'r
           logger.error(`[updateRefundStatus] FAILURE: Provider refund failed for order ${orderId}:`, refundRes.error);
           return { success: false, error: refundRes.error || 'Failed to process refund with payment provider' };
         }
+
+        // BUG-A: a submitted refund is not a completed one. executeRefund keeps
+        // the row in refund_processing until the provider receipt is
+        // 'processed'. Never overwrite that claim with 'refunded' here.
+        const { data: fresh } = await supabaseAdmin
+          .from('orders')
+          .select('payment_status')
+          .eq('id', orderId)
+          .single();
+        if (fresh?.payment_status !== 'refunded') {
+          logger.log(
+            `[updateRefundStatus] Provider refund for ${orderId} is still pending (${fresh?.payment_status ?? 'unknown'}) — not closing the order.`,
+          );
+          return {
+            success: true,
+            data: {
+              id: orderId,
+              refund_status: 'pending',
+              payment_status: fresh?.payment_status ?? null,
+            },
+          };
+        }
       } else if (order.payment_method !== 'cod' && allowedPaidStates.includes(order.payment_status ?? '') && !order.razorpay_payment_id) {
         return { success: false, error: 'Cannot mark refunded: missing payment provider transaction id' };
       }
