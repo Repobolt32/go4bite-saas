@@ -1677,34 +1677,6 @@ export async function recoverStuckRefunds(): Promise<{ success: boolean; error?:
   return runRefundRecovery();
 }
 
-
-export async function updateAutoRejectMinutes(minutes: number) {
-  const auth = await verifyAdminSession();
-  if (!auth.success) return { success: false, error: auth.error };
-
-  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 10 || minutes > 120) {
-    return { success: false, error: 'Auto-reject window must be a whole number between 10 and 120 minutes.' };
-  }
-
-  const tenantRes = await resolveAdminTenant();
-  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
-
-  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
-    'restaurant_settings_v2',
-    {
-      restaurant_id: tenantRes.tenant.id,
-      auto_reject_minutes: minutes,
-      updated_at: new Date().toISOString(),
-    },
-    'restaurant_id',
-  );
-
-  if (error) return { success: false, error: error.message };
-  revalidatePath('/admin/settings');
-  revalidatePath('/admin/orders');
-  return { success: true };
-}
-
 type NonNegativeRestaurantSettingColumn = 'min_order_amount';
 
 async function updateNumericRestaurantSetting(

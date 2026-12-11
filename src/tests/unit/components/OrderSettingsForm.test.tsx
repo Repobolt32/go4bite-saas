@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import OrderSettingsForm from '@/components/admin/OrderSettingsForm';
 import {
   getRestaurantSettings,
-  updateAutoRejectMinutes,
   updateCancellationPolicy,
   updateMinOrderAmount,
 } from '@/app/actions/ownerActions';
@@ -12,7 +11,6 @@ const mockPush = vi.hoisted(() => vi.fn());
 
 vi.mock('@/app/actions/ownerActions', () => ({
   getRestaurantSettings: vi.fn(),
-  updateAutoRejectMinutes: vi.fn(),
   updateCancellationPolicy: vi.fn(),
   updateMinOrderAmount: vi.fn(),
 }));
@@ -27,13 +25,11 @@ describe('OrderSettingsForm', () => {
     vi.mocked(getRestaurantSettings).mockResolvedValue({
       success: true,
       data: {
-        auto_reject_minutes: 15,
         cancellation_fee_type: 'percentage',
         cancellation_fee: 25,
         min_order_amount: 199,
       },
     } as never);
-    vi.mocked(updateAutoRejectMinutes).mockResolvedValue({ success: true });
     vi.mocked(updateCancellationPolicy).mockResolvedValue({
       success: true,
       data: { type: 'percentage', value: 25 },
@@ -45,15 +41,14 @@ describe('OrderSettingsForm', () => {
     render(<OrderSettingsForm />);
 
     expect(screen.getByRole('heading', { name: 'Order handling' })).toBeInTheDocument();
-    expect(screen.getByText(/COD orders are confirmed immediately/i)).toBeInTheDocument();
+    expect(screen.getByText(/ring the owner bell for five minutes/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Auto-reject after minutes')).not.toBeInTheDocument();
 
-    const autoReject = await screen.findByLabelText('Auto-reject after minutes');
     const feeType = await screen.findByLabelText('Cancellation fee type');
     const fee = await screen.findByLabelText('Cancellation fee');
     const min = await screen.findByLabelText('Minimum order value');
 
     await waitFor(() => {
-      expect(autoReject).toHaveValue(15);
       expect(feeType).toHaveValue('percentage');
       expect(fee).toHaveValue(25);
       expect(min).toHaveValue(199);
@@ -65,7 +60,6 @@ describe('OrderSettingsForm', () => {
     fireEvent.click(screen.getByRole('button', { name: /save order settings/i }));
 
     await waitFor(() => {
-      expect(updateAutoRejectMinutes).toHaveBeenCalledWith(15);
       expect(updateCancellationPolicy).toHaveBeenCalledWith('flat', 30);
       expect(updateMinOrderAmount).toHaveBeenCalledWith(200);
     });
@@ -103,7 +97,6 @@ describe('OrderSettingsForm', () => {
       'Cancellation percentage must be between 0 and 100.',
     );
     expect(updateCancellationPolicy).not.toHaveBeenCalled();
-    expect(updateAutoRejectMinutes).not.toHaveBeenCalled();
   });
 
   it('shows an error alert and skips success toast when any save action returns failure', async () => {
@@ -160,33 +153,22 @@ describe('OrderSettingsForm', () => {
 
     // Even a direct form submit must not write the fail-open defaults.
     fireEvent.submit(save.closest('form')!);
-    expect(updateAutoRejectMinutes).not.toHaveBeenCalled();
     expect(updateCancellationPolicy).not.toHaveBeenCalled();
     expect(updateMinOrderAmount).not.toHaveBeenCalled();
   });
 
-  it('defaults an unset auto-reject window to 30 minutes', async () => {
-    vi.mocked(getRestaurantSettings).mockResolvedValueOnce({
-      success: true,
-      data: {
-        auto_reject_minutes: null,
-        cancellation_fee_type: null,
-        cancellation_fee: null,
-        min_order_amount: null,
-      },
-    } as never);
-
+  it('does not offer a configurable auto-reject window — the bell window is fixed', async () => {
     render(<OrderSettingsForm />);
 
-    const autoReject = await screen.findByLabelText('Auto-reject after minutes');
-    await waitFor(() => expect(autoReject).toHaveValue(30));
+    await screen.findByLabelText('Cancellation fee type');
+    expect(screen.queryByLabelText('Auto-reject after minutes')).not.toBeInTheDocument();
+    expect(screen.queryByRole('spinbutton', { name: /auto-reject/i })).not.toBeInTheDocument();
   });
 
   it('defaults a missing cancellation policy to percentage 40', async () => {
     vi.mocked(getRestaurantSettings).mockResolvedValueOnce({
       success: true,
       data: {
-        auto_reject_minutes: 5,
         cancellation_fee_type: null,
         cancellation_fee: null,
         min_order_amount: null,
@@ -207,7 +189,6 @@ describe('OrderSettingsForm', () => {
     vi.mocked(getRestaurantSettings).mockResolvedValueOnce({
       success: true,
       data: {
-        auto_reject_minutes: 5,
         cancellation_fee_type: 'flat',
         cancellation_fee: 0,
         min_order_amount: 0,
@@ -226,7 +207,6 @@ describe('OrderSettingsForm', () => {
     fireEvent.submit(fee.closest('form')!);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Cancellation fee must be 0 or greater.');
-    expect(updateAutoRejectMinutes).not.toHaveBeenCalled();
     expect(updateCancellationPolicy).not.toHaveBeenCalled();
     expect(updateMinOrderAmount).not.toHaveBeenCalled();
   });

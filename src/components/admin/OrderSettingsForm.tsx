@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react';
 import {
   getRestaurantSettings,
-  updateAutoRejectMinutes,
   updateCancellationPolicy,
   updateMinOrderAmount,
 } from '@/app/actions/ownerActions';
@@ -18,7 +17,6 @@ function parseNonNegativeNumber(raw: string): number | null {
 
 export default function OrderSettingsForm() {
   const { push } = useToast();
-  const [minutes, setMinutes] = useState(30);
   const [cancellationType, setCancellationType] = useState<CancellationFeeType>('percentage');
   const [cancellationFee, setCancellationFee] = useState('40');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
@@ -36,12 +34,10 @@ export default function OrderSettingsForm() {
         if (cancelled) return;
         if (res.success && res.data) {
           const row = res.data as {
-            auto_reject_minutes?: number | null;
             cancellation_fee_type?: string | null;
             cancellation_fee?: number | null;
             min_order_amount?: number | null;
           };
-          if (typeof row.auto_reject_minutes === 'number') setMinutes(row.auto_reject_minutes);
           // A missing or malformed pair resolves to the same fail-open policy
           // the cancellation loader uses: percentage 40.
           const policy = normalizeCancellationPolicy({
@@ -91,7 +87,6 @@ export default function OrderSettingsForm() {
     setSubmitting(true);
     try {
       const results = await Promise.all([
-        updateAutoRejectMinutes(minutes),
         updateCancellationPolicy(cancellationType, parsedFee),
         updateMinOrderAmount(parsedMin),
       ]);
@@ -121,8 +116,9 @@ export default function OrderSettingsForm() {
       <div>
         <h2 className="font-heading text-xl font-bold tracking-tight text-slate-900">Order handling</h2>
         <p className="mt-1 text-sm text-slate-500">
-          New orders that nobody accepts within this window are cancelled automatically. COD orders
-          are confirmed immediately, so choose a window long enough to cover busy periods.
+          New orders ring the owner bell for five minutes after a 30-second release window. If nobody
+          accepts or rejects in time, the order auto-cancels and the customer is refunded in full.
+          COD orders are confirmed immediately, so the bell starts as soon as they arrive.
         </p>
         <p className="mt-1 text-sm text-slate-500">
           Order alerts only fire while this dashboard is open or the Resto desktop app is running.
@@ -135,21 +131,6 @@ export default function OrderSettingsForm() {
           {error}
         </p>
       )}
-
-      <label className="block text-xs font-bold uppercase text-slate-500">
-        Auto-reject after (minutes)
-        <input
-          aria-label="Auto-reject after minutes"
-          type="number"
-          min={10}
-          max={120}
-          step={1}
-          value={minutes}
-          onChange={(e) => setMinutes(Number(e.target.value))}
-          disabled={!loaded || submitting}
-          className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
-        />
-      </label>
 
       <div>
         <label htmlFor="cancellation-fee-type" className="block text-xs font-bold uppercase text-slate-500">
