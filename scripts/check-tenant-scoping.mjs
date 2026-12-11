@@ -20,13 +20,21 @@ const TENANT_TABLES = [
   'orders',
   'payments',
   'restaurant_settings_v2',
+  // S2 rider membership: both tables carry restaurant_id.
+  'rider_join_codes',
+  'rider_memberships',
   'taxes',
   'variations',
 ];
 
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
-// later S1 ticket adds its lifecycle RPC here.
-const TENANT_RPCS = ['create_order_with_items'];
+// later S1/S2 ticket adds its tenant-aware RPC here.
+const TENANT_RPCS = [
+  'create_order_with_items',
+  'create_rider_join_code',
+  'disconnect_rider_membership',
+  'redeem_rider_join_code',
+];
 
 // Pre-approved debt, each with its conversion phase. Converted in P2+; remove
 // an entry in the same change that converts the file. Never add one without a
@@ -130,6 +138,10 @@ check('R3: tenant RPC calls pass p_restaurant_id', () => {
     lines.forEach((line, index) => {
       const match = rpcPattern.exec(line);
       if (!match || !TENANT_RPCS.includes(match[1])) return;
+      // A tenantDb(...).rpc(...) call is scoped by construction: tenantDb
+      // injects p_restaurant_id even though the caller never writes it.
+      const prefix = line.slice(0, match.index);
+      if (/tenantDb\s*\(/.test(prefix)) return;
       const window = lines.slice(index, index + 10).join('\n');
       if (!/p_restaurant_id/.test(window)) {
         offenders.push(`${rel}:${index + 1} (${match[1]})`);

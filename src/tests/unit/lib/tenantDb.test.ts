@@ -143,6 +143,21 @@ describe('tenantDb', () => {
     });
   });
 
+  it('injects p_restaurant_id into the rider membership RPCs', () => {
+    for (const [name, args] of [
+      ['create_rider_join_code', { p_code_hash: 'hash', p_expires_at: '2026-12-11T10:10:00.000Z' }],
+      ['redeem_rider_join_code', { p_rider_id: 'rider', p_code_hash: 'hash' }],
+      ['disconnect_rider_membership', { p_rider_id: 'rider' }],
+    ] as const) {
+      vi.clearAllMocks();
+      tenantDb(TENANT).rpc(name, args);
+      expect(mocks.mockRpc).toHaveBeenCalledWith(name, {
+        ...args,
+        p_restaurant_id: TENANT,
+      });
+    }
+  });
+
   it('still rejects RPCs outside the tenant allow-list', () => {
     expect(() => tenantDb(TENANT).rpc('deliver_order')).toThrow('not tenant-scoped');
   });
@@ -151,13 +166,25 @@ describe('tenantDb', () => {
     expect(() => tenantDb('')).toThrow('tenantId is required');
   });
 
-  it('exposes the tenant table set, including the S1-01 order graph', () => {
+  it('exposes the tenant table set, including the S1-01 order graph and S2 rider membership', () => {
     expect(TENANT_TABLES.has('menu_items')).toBe(true);
     expect(TENANT_TABLES.has('restaurant_settings_v2')).toBe(true);
     expect(TENANT_TABLES.has('orders')).toBe(true);
     expect(TENANT_TABLES.has('order_items')).toBe(true);
     expect(TENANT_TABLES.has('payments')).toBe(true);
     expect(TENANT_TABLES.has('customers')).toBe(true);
+    expect(TENANT_TABLES.has('rider_memberships')).toBe(true);
+    expect(TENANT_TABLES.has('rider_join_codes')).toBe(true);
+    // riders stays a global identity.
     expect(TENANT_TABLES.has('riders' as unknown as TenantTable)).toBe(false);
+  });
+
+  it('scopes rider membership reads and writes to the tenant', () => {
+    for (const table of ['rider_memberships', 'rider_join_codes'] as const) {
+      vi.clearAllMocks();
+      tenantDb(TENANT).select(table);
+      expect(mocks.mockFrom).toHaveBeenCalledWith(table);
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', TENANT);
+    }
   });
 });

@@ -763,6 +763,26 @@ isOneToOne: true
                   Relationships: [
                     
                   ]
+                },"rider_join_codes": {
+                  Row: {
+                    "code_hash": string,"consumed_at": string | null,"created_at": string,"created_by": string | null,"expires_at": string,"id": string,"restaurant_id": string,"revoked_at": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "code_hash": string,"consumed_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"expires_at": string,"id"?: string,"restaurant_id": string,"revoked_at"?: string | null
+                  }
+                  Update: {
+                    "code_hash"?: string,"consumed_at"?: string | null,"created_at"?: string,"created_by"?: string | null,"expires_at"?: string,"id"?: string,"restaurant_id"?: string,"revoked_at"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "rider_join_codes_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"rider_locations": {
                   Row: {
                     "created_at": string,"id": string,"lat": number | null,"lng": number | null,"location": NonNullable<Json>,"rider_id": string | null
@@ -783,6 +803,38 @@ isOneToOne: false
       referencedColumns: ["id"]
     },{
       foreignKeyName: "rider_locations_rider_id_fkey"
+      columns: ["rider_id"]
+isOneToOne: false
+      referencedRelation: "riders_tracking"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"rider_memberships": {
+                  Row: {
+                    "created_at": string,"ended_at": string | null,"id": string,"joined_at": string,"membership_epoch": number,"restaurant_id": string,"rider_id": string,"status": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"ended_at"?: string | null,"id"?: string,"joined_at"?: string,"membership_epoch"?: number,"restaurant_id": string,"rider_id": string,"status"?: string,"updated_at"?: string
+                  }
+                  Update: {
+                    "created_at"?: string,"ended_at"?: string | null,"id"?: string,"joined_at"?: string,"membership_epoch"?: number,"restaurant_id"?: string,"rider_id"?: string,"status"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "rider_memberships_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_memberships_rider_id_fkey"
+      columns: ["rider_id"]
+isOneToOne: false
+      referencedRelation: "riders"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_memberships_rider_id_fkey"
       columns: ["rider_id"]
 isOneToOne: false
       referencedRelation: "riders_tracking"
@@ -1079,6 +1131,11 @@ isOneToOne: false
                            } |
 { Args: { "p_items": Json,"p_order": Json,"p_restaurant_id": string }; Returns: string
                            },
+"create_rider_join_code":
+{ Args: { "p_code_hash": string,"p_created_by"?: string,"p_expires_at": string,"p_restaurant_id": string }; Returns: {
+              "expires_at": string,"join_code_id": string
+            }[]
+                           },
 "db_now":
 { Args: Record<PropertyKey, never>; Returns: string
                            },
@@ -1089,6 +1146,11 @@ isOneToOne: false
 { Args: { "p_order_id": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
                            } |
 { Args: { "p_order_id": string,"p_override_by": string,"p_override_reason": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
+                           },
+"disconnect_rider_membership":
+{ Args: { "p_restaurant_id": string,"p_rider_id": string }; Returns: {
+              "epoch": number,"outcome": string
+            }[]
                            },
 "dispatch_pickup_order":
 { Args: { "p_dispatched_by"?: string,"p_order_ids": (string)[] }; Returns: {
@@ -1141,6 +1203,11 @@ isOneToOne: false
                            },
 "record_rider_location":
 { Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_rider_id": string }; Returns: undefined
+                           },
+"redeem_rider_join_code":
+{ Args: { "p_code_hash": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
+              "epoch": number,"membership_id": string,"outcome": string
+            }[]
                            },
 "settle_rider_week":
 { Args: { "p_notes": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
