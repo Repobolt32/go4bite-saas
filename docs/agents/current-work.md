@@ -7,15 +7,18 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `ff79698` (S2-01 through S2-11 plus the #41/#42 fixes and the
-  agent-pipeline commits) — clean except untracked local notes. S2-12 (#56) is the open PR.
-  Every local gate is green (395 unit files / 3545 tests, typecheck, lint, 21 static gates,
-  3/3 DB migration tests, build, regenerated types). The live two-tenant suite and the S2 demo
-  transcript still need a clean throwaway Supabase (none is configured in CI), documented in
-  `docs/agents/s2-verification.md`.
-- **Next step:** S2 is complete once #56 merges. S3–S6 have no tickets yet; the remaining
-  operational step is the clean-DB acceptance run for S1 and S2 (`docs/agents/s1-verification.md`,
-  `docs/agents/s2-verification.md`).
+- **Branch:** `master` at `f2357d13` (S2-01 through S2-12 plus the #41/#42 fixes and the
+  agent-pipeline commits) — clean except untracked local notes. **S2 is complete and merged**
+  (#58–#71); #44 is closed. Every local gate is green (395 unit files / 3545 tests, typecheck,
+  lint, 21 static gates, 3/3 DB migration tests, build, regenerated types). The live two-tenant
+  suite and the S2 demo transcript still need a clean throwaway Supabase (none is configured in
+  CI), documented in `docs/agents/s2-verification.md`.
+- **Next step:** S3–S6 have no tickets yet; the remaining operational step is the clean-DB
+  acceptance run for S1 and S2 (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
+- **Known red CI job:** `Build Android APK (Capacitor)` fails on every `master` push because
+  `CAPACITOR_SERVER_URL` (and the optional `ANDROID_KEYSTORE_BASE64` signing set) are not
+  configured as repo secrets; it refuses to build without a target URL. `CI` and `Security Scan`
+  are green.
 - **Agent pipeline:** `.github/workflows/claude-agent.yml` implements `ready-for-agent` tickets
   (or trusted `@claude` follow-ups) in CI at 400 turns / 120 min, `--effort xhigh`, with no
   token or dollar budget. It only fires from `master`; the guard skips parent/spec issues and
@@ -56,12 +59,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #53 S2-09 tenant-scoped settlement | #68 | `db6f19b3` |
 | #54 S2-10 tenant-scoped owner-combined batching | #69 | `7c747618` |
 | #55 S2-11 tenant-scoped rider location/push/caches | #70 | `ff79698` |
-| #56 S2-12 verification: gate, live suite, demo/docs | this PR | squash on merge |
+| #56 S2-12 verification: gate, live suite, demo/docs | #71 | `f2357d13` |
 
 ## Ticket frontier
 
-- **Open issues:** #44 (the S2 parent spec) only; #45–#56, #41, and #42 are merged and closed
-  (the #56 closure lands with the S2-12 PR).
+- **Open issues:** none. #41–#56 are merged and closed, and the #44 S2 parent/spec issue is
+  closed as completed.
 - **Next slice:** S3–S6 have no tickets yet; scope bullets are in the slice docs. The clean-DB
   acceptance run for S1/S2 remains an operational step (`docs/agents/s1-verification.md`,
   `docs/agents/s2-verification.md`).
