@@ -26,6 +26,7 @@ export type TenantTable =
   | 'restaurant_settings_v2'
   | 'rider_join_codes'
   | 'rider_memberships'
+  | 'rider_settlements'
   | 'taxes'
   | 'variations';
 
@@ -46,6 +47,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'restaurant_settings_v2',
   'rider_join_codes',
   'rider_memberships',
+  'rider_settlements',
   'taxes',
   'variations',
 ]);
@@ -63,6 +65,7 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'dispatch_pickup_order',
   'record_pickup_code_failure',
   'redeem_rider_join_code',
+  'settle_rider_week',
   'verify_delivery_code',
   'verify_pickup_code',
 ]);

@@ -901,6 +901,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       const { data: settlement, error: settlementError } = await admin
         .from('rider_settlements')
         .select('total_earnings, total_amount, total_deliveries')
+        .eq('restaurant_id', tenantA)
         .eq('rider_id', riderA)
         .eq('week_start', weekStart)
         .single();
@@ -908,6 +909,146 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(Number(settlement?.total_earnings)).toBe(40);
       expect(Number(settlement?.total_amount)).toBe(40);
       expect(Number(settlement?.total_deliveries)).toBe(0);
+    }, 30000);
+  });
+
+  describe('S2-09 tenant-scoped settlement and money matrix', () => {
+    it('settles only the path tenant: delivered, stage 3, owner UTF minus penalties; never a return leg', async () => {
+      asTenantPath(slugA);
+      const riderA = await seedRider('settle-a');
+      const riderB = await seedRider('settle-b');
+      const now = new Date().toISOString();
+
+      const deliveredA = await seedOrder(tenantA, {
+        order_status: 'delivered',
+        rider_id: riderA,
+        rider_earning: 40,
+        delivery_fee: 40,
+        delivered_at: now,
+      });
+      await seedOrder(tenantA, {
+        order_status: 'cancelled',
+        cancelled_by: 'customer',
+        cancellation_stage: 3,
+        rider_id: riderA,
+        rider_earning: 40,
+        delivery_fee: 40,
+        updated_at: now,
+      });
+      await seedOrder(tenantA, {
+        order_status: 'cancelled',
+        cancelled_by: 'owner',
+        cancellation_stage: 2,
+        utf_at: now,
+        utf_reason: 'Out of stock',
+        rider_id: riderA,
+        rider_earning: 40,
+        delivery_fee: 40,
+        updated_at: now,
+      });
+      // Customer stage 2: the rider never dispatched, so it must not pay even
+      // if a stale earning is present.
+      await seedOrder(tenantA, {
+        order_status: 'cancelled',
+        cancelled_by: 'customer',
+        cancellation_stage: 2,
+        rider_id: riderA,
+        rider_earning: 50,
+        delivery_fee: 50,
+        updated_at: now,
+      });
+      await seedOrder(tenantB, {
+        order_status: 'delivered',
+        rider_id: riderB,
+        rider_earning: 99,
+        delivery_fee: 99,
+        delivered_at: now,
+      });
+      await seedOrder(tenantB, {
+        order_status: 'cancelled',
+        cancelled_by: 'customer',
+        cancellation_stage: 3,
+        rider_id: riderB,
+        rider_earning: 99,
+        delivery_fee: 99,
+        updated_at: now,
+      });
+
+      // A completed return with a leg earning and an owner penalty: the leg is
+      // never paid, the penalty is deducted.
+      const { error: returnError } = await admin.from('order_returns').insert({
+        order_id: deliveredA,
+        rider_id: riderA,
+        restaurant_id: tenantA,
+        status: 'returned',
+        return_leg_earning: 30,
+        penalty_amount: 10,
+        penalty_reason: 'Food spilled in transit',
+        evidence_url: 'https://example.test/evidence.jpg',
+        confirmed_at: now,
+      } as never);
+      expect(returnError).toBeNull();
+
+      const { weekStart, weekEnd } = getCurrentWeekRange();
+
+      // A's path settles A's rider from A's data only.
+      asTenantPath(slugA);
+      const settlementA = await settleWeeklyPayout({ riderId: riderA, weekStart, weekEnd });
+      expect(settlementA.success).toBe(true);
+      const { data: rowA } = await admin
+        .from('rider_settlements')
+        .select('restaurant_id, total_earnings, total_amount, total_deliveries')
+        .eq('restaurant_id', tenantA)
+        .eq('rider_id', riderA)
+        .eq('week_start', weekStart)
+        .single();
+      expect(rowA).toMatchObject({ restaurant_id: tenantA });
+      // delivered 40 + stage-3 40 + owner-UTF 40 - penalty 10 = 110.
+      // The customer stage-2 (50) and the return leg (30) pay nothing.
+      expect(Number(rowA?.total_earnings)).toBe(110);
+      expect(Number(rowA?.total_amount)).toBe(110);
+      expect(Number(rowA?.total_deliveries)).toBe(1);
+
+      // B's path settles B's rider from B's data only.
+      asTenantPath(slugB);
+      const settlementB = await settleWeeklyPayout({ riderId: riderB, weekStart, weekEnd });
+      expect(settlementB.success).toBe(true);
+      const { data: rowB } = await admin
+        .from('rider_settlements')
+        .select('restaurant_id, total_earnings, total_amount')
+        .eq('restaurant_id', tenantB)
+        .eq('rider_id', riderB)
+        .eq('week_start', weekStart)
+        .single();
+      expect(rowB).toMatchObject({ restaurant_id: tenantB });
+      expect(Number(rowB?.total_amount)).toBe(198);
+
+      // No settlement row crosses tenants for A's rider.
+      const { data: aRows } = await admin
+        .from('rider_settlements')
+        .select('restaurant_id')
+        .eq('rider_id', riderA)
+        .eq('week_start', weekStart);
+      expect(aRows).toEqual([{ restaurant_id: tenantA }]);
+
+      // The new key permits the same rider+week at a second restaurant.
+      const { error: keyError } = await admin.from('rider_settlements').insert({
+        restaurant_id: tenantB,
+        rider_id: riderA,
+        week_start: weekStart,
+        week_end: weekEnd,
+        total_deliveries: 0,
+        total_earnings: 0,
+        total_bonus: 0,
+        total_amount: 0,
+        notes: `key-${tag}`,
+      } as never);
+      expect(keyError).toBeNull();
+      await admin
+        .from('rider_settlements')
+        .delete()
+        .eq('rider_id', riderA)
+        .eq('restaurant_id', tenantB);
     }, 30000);
   });
 

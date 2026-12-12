@@ -96,6 +96,14 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => ({
+    kind: 'path',
+    tenant: { id: 'tenant-1', slug: 'tenant-1', name: 'Tenant 1', status: 'active' },
+  })),
+  resolveOrderTenant: vi.fn(async () => ({ tenantId: 'tenant-1', source: 'path' })),
+}));
+
 vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
   getGoogleMapsTripRouteData: distanceMocks.getGoogleMapsTripRouteData,
@@ -1933,11 +1941,13 @@ describe('riderActions', () => {
 
     const historyChain = ({ data, error = null }: { data: unknown; error?: unknown }) => ({
       select: () => ({
-        is: () => ({
-          eq: () => ({
+        eq: () => ({
+          is: () => ({
             eq: () => ({
-              gte: () => ({
-                order: () => Promise.resolve({ data, error }),
+              eq: () => ({
+                gte: () => ({
+                  order: () => Promise.resolve({ data, error }),
+                }),
               }),
             }),
           }),
@@ -1948,9 +1958,11 @@ describe('riderActions', () => {
     const returnsChain = ({ data, error = null }: { data: unknown; error?: unknown }) => ({
       select: () => ({
         eq: () => ({
-          in: () => ({
-            gte: () => ({
-              order: () => Promise.resolve({ data, error }),
+          eq: () => ({
+            in: () => ({
+              gte: () => ({
+                order: () => Promise.resolve({ data, error }),
+              }),
             }),
           }),
         }),
@@ -1959,12 +1971,14 @@ describe('riderActions', () => {
 
     const cancelledChain = ({ data, error = null }: { data: unknown; error?: unknown }) => ({
       select: () => ({
-        is: () => ({
-          eq: () => ({
+        eq: () => ({
+          is: () => ({
             eq: () => ({
-              not: () => ({
-                gte: () => ({
-                  lte: () => Promise.resolve({ data, error }),
+              eq: () => ({
+                not: () => ({
+                  gte: () => ({
+                    lte: () => Promise.resolve({ data, error }),
+                  }),
                 }),
               }),
             }),
@@ -1977,7 +1991,9 @@ describe('riderActions', () => {
       select: () => ({
         eq: () => ({
           eq: () => ({
-            maybeSingle: () => Promise.resolve({ data, error }),
+            eq: () => ({
+              maybeSingle: () => Promise.resolve({ data, error }),
+            }),
           }),
         }),
       }),
@@ -2016,6 +2032,8 @@ describe('riderActions', () => {
           data: [{
             id: 'c-1',
             rider_earning: 50,
+            cancellation_stage: 3,
+            utf_at: null,
             updated_at: '2026-11-09T04:30:00.000Z',
           }],
         }))
@@ -2039,9 +2057,10 @@ describe('riderActions', () => {
         date: '2026-11-09',
         deliveredEarnings: 100,
         cancelledEarnings: 50,
-        otherEarnings: 20,
+        // A return leg is never paid.
+        otherEarnings: 0,
         penaltyTotal: 30,
-        netTotal: 140,
+        netTotal: 120,
         deliveries: 1,
       });
       expect(data.monthWeeks.map((week) => week.label)).toEqual([
@@ -2059,9 +2078,9 @@ describe('riderActions', () => {
         label: 'W3',
         deliveredEarnings: 100,
         cancelledEarnings: 50,
-        otherEarnings: 20,
+        otherEarnings: 0,
         penaltyTotal: 30,
-        netTotal: 140,
+        netTotal: 120,
         deliveries: 1,
       });
       expect(data.monthWeeks[5]).toEqual({
@@ -2160,7 +2179,7 @@ describe('riderActions', () => {
         { id: 'd-3', friendly_id: 'D3', rider_earning: 50, distance_km: 3, delivered_at: '2026-11-09T04:20:00.000Z' },
       ];
       const cancelledRows = [
-        { id: 'c-1', rider_earning: 49, updated_at: '2026-11-09T04:30:00.000Z' },
+        { id: 'c-1', rider_earning: 49, cancellation_stage: 3, utf_at: null, updated_at: '2026-11-09T04:30:00.000Z' },
       ];
       const returnRows = [
         {
@@ -2210,7 +2229,7 @@ describe('riderActions', () => {
       expect(week).toEqual({
         deliveredEarnings: expected.deliveredEarnings,
         cancelledEarnings: expected.cancelledLegEarnings,
-        otherEarnings: expected.returnLegEarnings,
+        otherEarnings: 0,
         penaltyTotal: expected.penaltyTotal,
         netTotal: expected.netTotal,
         deliveries: deliveredRows.length,

@@ -29,6 +29,16 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
   }),
 }));
 
+const TENANT = 'tenant-a';
+
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => ({
+    kind: 'path',
+    tenant: { id: TENANT, slug: 'tenant-a', name: 'Tenant A', status: 'active' },
+  })),
+  resolveOrderTenant: vi.fn(async () => ({ tenantId: TENANT, source: 'path' })),
+}));
+
 import { getRiderEarningHistory } from '@/app/actions/riderActions';
 import { getWeeklyRiderPayouts } from '@/app/actions/ownerActions';
 import { getCurrentWeekRange } from '@/lib/weekRange';
@@ -51,6 +61,7 @@ const delivered: DbRow[] = [
     id: 'dddddddd-1111-2222-3333-000000000001',
     friendly_id: 'A11',
     rider_id: RIDER_ID,
+    restaurant_id: TENANT,
     order_status: 'delivered',
     rider_earning: 167,
     distance_km: 2.0,
@@ -63,6 +74,7 @@ const delivered: DbRow[] = [
     id: 'dddddddd-1111-2222-3333-000000000002',
     friendly_id: null,
     rider_id: RIDER_ID,
+    restaurant_id: TENANT,
     order_status: 'delivered',
     rider_earning: 99,
     distance_km: 2.0,
@@ -75,6 +87,7 @@ const delivered: DbRow[] = [
     id: 'dddddddd-1111-2222-3333-000000000003',
     friendly_id: null,
     rider_id: RIDER_ID,
+    restaurant_id: TENANT,
     order_status: 'delivered',
     rider_earning: null,
     distance_km: 4,
@@ -84,12 +97,39 @@ const delivered: DbRow[] = [
   },
 ];
 const cancelled: DbRow[] = [
+  // Stage 3 customer cancel: the delivery fee is paid once.
   {
     id: 'cccccccc-1111-2222-3333-000000000001',
     rider_id: RIDER_ID,
+    restaurant_id: TENANT,
     order_status: 'cancelled',
-    cancellation_stage: 'after_pickup',
+    cancellation_stage: 3,
+    utf_at: null,
     rider_earning: 49,
+    updated_at: nowIso,
+    deleted_at: null,
+  },
+  // Customer stage 2: must never be paid, even with a stored earning.
+  {
+    id: 'cccccccc-1111-2222-3333-000000000004',
+    rider_id: RIDER_ID,
+    restaurant_id: TENANT,
+    order_status: 'cancelled',
+    cancellation_stage: 2,
+    utf_at: null,
+    rider_earning: 77,
+    updated_at: nowIso,
+    deleted_at: null,
+  },
+  // Owner Unable-to-Fulfil at stage 2: paid at the delivery fee.
+  {
+    id: 'cccccccc-1111-2222-3333-000000000005',
+    rider_id: RIDER_ID,
+    restaurant_id: TENANT,
+    order_status: 'cancelled',
+    cancellation_stage: 2,
+    utf_at: nowIso,
+    rider_earning: 40,
     updated_at: nowIso,
     deleted_at: null,
   },
@@ -97,8 +137,10 @@ const cancelled: DbRow[] = [
   {
     id: 'cccccccc-1111-2222-3333-000000000002',
     rider_id: RIDER_ID,
+    restaurant_id: TENANT,
     order_status: 'cancelled',
-    cancellation_stage: 'after_pickup',
+    cancellation_stage: 3,
+    utf_at: null,
     rider_earning: 91,
     updated_at: futureIso,
     deleted_at: null,
@@ -107,17 +149,32 @@ const cancelled: DbRow[] = [
   {
     id: 'cccccccc-1111-2222-3333-000000000003',
     rider_id: RIDER_ID,
+    restaurant_id: TENANT,
     order_status: 'cancelled',
-    cancellation_stage: 'after_pickup',
+    cancellation_stage: 3,
+    utf_at: null,
     rider_earning: 140,
     updated_at: nowIso,
     deleted_at: nowIso,
+  },
+  // Another tenant's stage-3 line must never enter this settlement.
+  {
+    id: 'cccccccc-1111-2222-3333-000000000006',
+    rider_id: RIDER_ID,
+    restaurant_id: 'tenant-b',
+    order_status: 'cancelled',
+    cancellation_stage: 3,
+    utf_at: null,
+    rider_earning: 500,
+    updated_at: nowIso,
+    deleted_at: null,
   },
 ];
 const returns = [
   {
     id: 'rrrrrrrr-1111-2222-3333-000000000001',
     rider_id: RIDER_ID,
+    restaurant_id: TENANT,
     order_id: ORDER_ID,
     status: 'returned',
     return_leg_earning: 49,
@@ -129,6 +186,7 @@ const returns = [
 ];
 const settlement = {
   rider_id: RIDER_ID,
+  restaurant_id: TENANT,
   week_start: weekStart,
   total_amount: 69,
   settled_at: weekIso(4),
@@ -250,7 +308,7 @@ describe('rider/owner settlement parity', () => {
     const ownerResult = await getWeeklyRiderPayouts();
     const ownerRow = ownerResult.data!.find((row) => row.riderId === RIDER_ID)!;
 
-    const expectedNet = 167 + 48 + 49 + 49 - 410;
+    const expectedNet = 167 + 48 + 49 + 40 - 410;
 
     const week = riderResult.weekDays.reduce(
       (total, day) => ({
@@ -273,8 +331,9 @@ describe('rider/owner settlement parity', () => {
 
     expect(week.deliveries).toBe(2);
     expect(week.deliveredEarnings).toBe(215);
-    expect(week.cancelledEarnings).toBe(49);
-    expect(week.otherEarnings).toBe(49);
+    expect(week.cancelledEarnings).toBe(89);
+    // A return leg is never paid.
+    expect(week.otherEarnings).toBe(0);
     expect(week.penaltyTotal).toBe(410);
     expect(week.netTotal).toBe(expectedNet);
 

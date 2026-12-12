@@ -1,18 +1,21 @@
 'use server';
 
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession, verifyRiderSession, verifyRiderToken } from '@/lib/auth';
 import { isValidUUID } from '@/lib/validation';
 import {
   computeSettlementBreakdown,
   DEFAULT_RIDER_PAYOUT,
   hasSettlementActivity,
+  isSettlementPayableCancellation,
   type RiderPayoutConfig,
+  type SettlementCancelledRow,
   type SettlementReturnRow,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { isMondayDate } from '@/lib/weekRange';
 import { logger } from '@/lib/logger';
+import { tenantDb } from '@/lib/tenantDb';
+import { resolveOrderTenant } from '@/lib/requestTenant';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -21,6 +24,27 @@ interface SettlePayload {
   weekStart: string;
   weekEnd: string;
   notes?: string;
+}
+
+interface TenantResult {
+  ok: true;
+  tenantId: string;
+}
+
+/**
+ * Settlement is tenant money. The tenant comes from the request path (or the
+ * deployment bridge at apex), fails closed on an unresolvable slug, and is
+ * never accepted from the client payload.
+ */
+async function resolveSettlementTenant(): Promise<TenantResult | { ok: false; error: string }> {
+  try {
+    const ctx = await resolveOrderTenant();
+    if (!ctx) return { ok: false, error: 'Unknown restaurant' };
+    return { ok: true, tenantId: ctx.tenantId };
+  } catch (err) {
+    logger.error('[SettlementActions] tenant resolution failed', err);
+    return { ok: false, error: 'Unknown restaurant' };
+  }
 }
 
 const inFlightSettlements = new Map<string, Promise<{ success: boolean; data?: unknown; error?: string }>>();
@@ -42,7 +66,13 @@ export async function settleWeeklyPayout(payload: SettlePayload) {
     return { success: false, error: 'weekStart must be a Monday (YYYY-MM-DD) and weekEnd a valid date' };
   }
 
-  const flightKey = `${riderId}:${weekStart}`;
+  const tenantRes = await resolveSettlementTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenantId;
+
+  // The in-process lock is tenant-keyed: the same rider can settle the same
+  // week at two different restaurants.
+  const flightKey = `${tenantId}:${riderId}:${weekStart}`;
   const existingFlight = inFlightSettlements.get(flightKey);
   if (existingFlight) {
     return existingFlight;
@@ -50,7 +80,7 @@ export async function settleWeeklyPayout(payload: SettlePayload) {
 
   const execPromise = (async () => {
     try {
-      return await executeSettlement(payload);
+      return await executeSettlement(payload, tenantId);
     } finally {
       inFlightSettlements.delete(flightKey);
     }
@@ -60,27 +90,28 @@ export async function settleWeeklyPayout(payload: SettlePayload) {
   return execPromise;
 }
 
-export type { SettlementBreakdown, SettlementReturnRow } from '@/lib/riderPayout';
+export type { SettlementBreakdown, SettlementCancelledRow, SettlementReturnRow } from '@/lib/riderPayout';
 
 export async function computeSettlementEarnings(
   delivered: Array<{ rider_earning?: number | null; distance_km?: number | null }>,
-  cancelledAfterPickup: Array<{ rider_earning?: number | null }> = [],
+  cancelledAfterPickup: SettlementCancelledRow[] = [],
   returns: SettlementReturnRow[] = [],
   payoutConfig: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
 ): Promise<number> {
   return computeSettlementBreakdown(delivered, cancelledAfterPickup, returns, payoutConfig).netTotal;
 }
 
-async function executeSettlement(payload: SettlePayload) {
+async function executeSettlement(payload: SettlePayload, tenantId: string) {
   const { riderId, weekStart, weekEnd, notes } = payload;
   const weekStartIso = new Date(`${weekStart}T00:00:00+05:30`).toISOString();
   const weekEndIso = new Date(`${weekEnd}T23:59:59+05:30`).toISOString();
+  const db = tenantDb(tenantId);
 
   // F5: reject overlapping windows. Same-key (week_start === payload.weekStart)
   // rows are allowed through — the RPC's advisory lock + delta converge them.
-  const { data: overlapping, error: overlapError } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('id')
+  // Every read below is tenant-scoped by tenantDb.
+  const { data: overlapping, error: overlapError } = await db
+    .select('rider_settlements', 'id')
     .eq('rider_id', riderId)
     .neq('week_start', weekStart)
     .lt('week_start', weekEnd)
@@ -95,9 +126,8 @@ async function executeSettlement(payload: SettlePayload) {
     return { success: false, error: 'Week overlaps an existing settlement for this rider' };
   }
 
-  const { data: orders, error: ordersError } = await supabaseAdmin
-    .from('orders')
-    .select('id, rider_id, rider_earning, distance_km, delivered_at, batch_id')
+  const { data: orders, error: ordersError } = await db
+    .select('orders', 'id, rider_id, rider_earning, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .eq('rider_id', riderId)
@@ -110,12 +140,11 @@ async function executeSettlement(payload: SettlePayload) {
     return { success: false, error: 'Failed to validate settlement inputs' };
   }
 
-  const deliveredRows = orders ?? [];
+  const deliveredRows = (orders ?? []) as unknown as SettlementOrder[];
 
-  // Ensure the rider has no active orders in flight
-  const { data: activeOrders, error: activeOrdersError } = await supabaseAdmin
-    .from('orders')
-    .select('id')
+  // Ensure the rider has no active orders in flight at this tenant.
+  const { data: activeOrders, error: activeOrdersError } = await db
+    .select('orders', 'id')
     .eq('rider_id', riderId)
     .not('order_status', 'in', '("delivered","cancelled")');
 
@@ -154,11 +183,12 @@ async function executeSettlement(payload: SettlePayload) {
     };
   }
 
-  // Part C: a cancelled-after-assignment order and any completed return legs
-  // also pay the rider for this week.
-  const { data: cancelledRows, error: cancelledError } = await supabaseAdmin
-    .from('orders')
-    .select('id, rider_earning')
+  // ADR-0003/0004: only a stage-3 customer cancel or an owner Unable-to-Fulfil
+  // that was declared after a rider was assigned pays the delivery fee. A
+  // customer stage-0/1/2 cancel pays nothing (its `rider_earning` is 0 or is
+  // deliberately ignored), and a return leg is never paid.
+  const { data: cancelledRows, error: cancelledError } = await db
+    .select('orders', 'id, rider_earning, cancellation_stage, utf_at')
     .is('deleted_at', null)
     .eq('order_status', 'cancelled')
     .eq('rider_id', riderId)
@@ -166,9 +196,8 @@ async function executeSettlement(payload: SettlePayload) {
     .gte('updated_at', weekStartIso)
     .lte('updated_at', weekEndIso);
 
-  const { data: returnRows, error: returnsError } = await supabaseAdmin
-    .from('order_returns')
-    .select('id, status, return_leg_earning, penalty_amount')
+  const { data: returnRows, error: returnsError } = await db
+    .select('order_returns', 'id, status, penalty_amount')
     .eq('rider_id', riderId)
     .in('status', ['returned', 'force_closed'])
     .gte('confirmed_at', weekStartIso)
@@ -179,12 +208,14 @@ async function executeSettlement(payload: SettlePayload) {
     return { success: false, error: 'Failed to validate settlement inputs' };
   }
   if (returnsError) {
-    logger.error('[SettlementActions] return earnings read failed', returnsError);
+    logger.error('[SettlementActions] return penalty read failed', returnsError);
     return { success: false, error: 'Failed to validate settlement inputs' };
   }
 
-  const cancelled = cancelledRows ?? [];
-  const returns = returnRows ?? [];
+  const cancelled = ((cancelledRows ?? []) as unknown as SettlementCancelledRow[]).filter(
+    isSettlementPayableCancellation,
+  );
+  const returns = (returnRows ?? []) as unknown as SettlementReturnRow[];
 
   if (!hasSettlementActivity(deliveredRows, cancelled, returns)) {
     return {
@@ -207,9 +238,8 @@ async function executeSettlement(payload: SettlePayload) {
 
   // Fetch existing notes only — the ledger delta is computed atomically
   // inside settle_rider_week, so this read cannot race the balance.
-  const { data: existingSettlement, error: notesError } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('notes')
+  const { data: existingSettlement, error: notesError } = await db
+    .select('rider_settlements', 'notes')
     .eq('rider_id', riderId)
     .eq('week_start', weekStart)
     .maybeSingle();
@@ -218,14 +248,15 @@ async function executeSettlement(payload: SettlePayload) {
     logger.error('[SettlementActions] existing settlement notes read failed', notesError);
     return { success: false, error: 'Failed to validate settlement inputs' };
   }
+  const existingNotes = (existingSettlement as unknown as { notes: string | null } | null)?.notes;
 
-  // HUNT-008: one atomic authority — the settlement-row upsert AND the ledger
-  // delta happen in a single settle_rider_week RPC call (advisory xact lock on
-  // rider+week, previous total read FOR UPDATE, delta applied in the same
-  // transaction). No second roundtrip, so concurrent settles cannot
-  // double-credit riders.total_settled.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error: rpcError } = await supabaseAdmin.rpc('settle_rider_week' as any, {
+  // HUNT-008/S2-09: one atomic authority — the settlement-row upsert AND the
+  // ledger delta happen in a single tenant-aware settle_rider_week RPC call
+  // (advisory xact lock on tenant+rider+week, previous total read FOR UPDATE,
+  // delta applied in the same transaction). tenantDb injects p_restaurant_id.
+  // No second roundtrip, so concurrent settles cannot double-credit
+  // riders.total_settled.
+  const { error: rpcError } = await tenantDb(tenantId).rpc('settle_rider_week', {
     p_rider_id: riderId,
     p_week_start: weekStart,
     p_week_end: weekEnd,
@@ -233,7 +264,7 @@ async function executeSettlement(payload: SettlePayload) {
     p_total_earnings: totalEarnings,
     p_total_bonus: totalBonus,
     p_total_amount: calculatedTotalAmount,
-    p_notes: notes || existingSettlement?.notes || null,
+    p_notes: notes || existingNotes || null,
   });
 
   if (rpcError) {
@@ -244,9 +275,8 @@ async function executeSettlement(payload: SettlePayload) {
     return { success: false, error: 'Failed to update rider settlement balance' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('rider_settlements')
-    .select()
+  const { data, error } = await db
+    .select('rider_settlements')
     .eq('rider_id', riderId)
     .eq('week_start', weekStart)
     .single();
@@ -262,9 +292,11 @@ export async function getSettlementHistory(riderId?: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  let query = supabaseAdmin
-    .from('rider_settlements')
-    .select('*, riders(name, phone)')
+  const tenantRes = await resolveSettlementTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  let query = tenantDb(tenantRes.tenantId)
+    .select('rider_settlements', '*, riders(name, phone)')
     .order('week_start', { ascending: false });
 
   if (riderId) {
@@ -280,9 +312,11 @@ export async function getAdminSettlementStatus(riderIds: string[], weekStart: st
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  const { data, error } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('rider_id, week_start')
+  const tenantRes = await resolveSettlementTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { data, error } = await tenantDb(tenantRes.tenantId)
+    .select('rider_settlements', 'rider_id, week_start')
     .in('rider_id', riderIds)
     .eq('week_start', weekStart);
 
@@ -298,9 +332,11 @@ export async function getRiderWeekSettlementStatus(riderId: string, weekStart: s
     return { success: false, error: 'Forbidden' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('id, settled_at, total_amount, notes')
+  const tenantRes = await resolveSettlementTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { data, error } = await tenantDb(tenantRes.tenantId)
+    .select('rider_settlements', 'id, settled_at, total_amount, notes')
     .eq('rider_id', riderId)
     .eq('week_start', weekStart)
     .maybeSingle();
@@ -333,13 +369,18 @@ export async function getRiderSettlementHistory(
   }
 
   const safeLimit = Math.min(Math.max(Math.trunc(limit) || 8, 1), 50);
-  const { data, error } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('week_start, week_end, total_amount, total_deliveries, settled_at, notes')
+  const tenantRes = await resolveSettlementTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { data, error } = await tenantDb(tenantRes.tenantId)
+    .select(
+      'rider_settlements',
+      'week_start, week_end, total_amount, total_deliveries, settled_at, notes',
+    )
     .eq('rider_id', riderId)
     .order('week_start', { ascending: false })
     .limit(safeLimit);
 
   if (error) return { success: false, error: error.message };
-  return { success: true, data: (data ?? []) as RiderSettlementHistoryRow[] };
+  return { success: true, data: (data ?? []) as unknown as RiderSettlementHistoryRow[] };
 }

@@ -31,19 +31,39 @@ export function calculateRiderPayout(
   return Math.ceil(config.perKmRate * distanceKm - 1e-9);
 }
 
-export interface SettlementReturnRow { status?: string | null; return_leg_earning?: number | null; penalty_amount?: number | null; }
+/**
+ * A cancelled order line is payable only when the rider's trip was committed
+ * to under the S2 rules:
+ * - stage 3 (customer cancel after dispatch) pays the delivery fee once;
+ * - an owner Unable-to-Fulfil at stage 2 (`utf_at` stamped) pays the same fee
+ *   at the owner's expense;
+ * - customer stage 0/1/2 cancellations pay nothing.
+ */
+export interface SettlementCancelledRow {
+  rider_earning?: number | null;
+  cancellation_stage?: number | string | null;
+  utf_at?: string | null;
+}
+
+export function isSettlementPayableCancellation(row: SettlementCancelledRow): boolean {
+  const stage = Number(row.cancellation_stage);
+  if (stage === 3) return true;
+  return stage === 2 && row.utf_at != null;
+}
+
+/** A return leg is never paid; only its capped penalty is deducted. */
+export interface SettlementReturnRow { status?: string | null; penalty_amount?: number | null; }
 
 export interface SettlementBreakdown {
   deliveredEarnings: number;
   cancelledLegEarnings: number;
-  returnLegEarnings: number;
   penaltyTotal: number;
   netTotal: number;
 }
 
 export function computeSettlementBreakdown(
   delivered: Array<{ rider_earning?: number | null; distance_km?: number | null }>,
-  cancelledAfterPickup: Array<{ rider_earning?: number | null }> = [],
+  cancelledAfterPickup: SettlementCancelledRow[] = [],
   returns: SettlementReturnRow[] = [],
   payoutConfig: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
 ): SettlementBreakdown {
@@ -53,35 +73,33 @@ export function computeSettlementBreakdown(
       o.rider_earning ?? (o.distance_km != null ? calculateRiderPayout(o.distance_km, payoutConfig) : 0);
   }
 
-  const cancelledLegEarnings = cancelledAfterPickup.reduce(
-    (sum, o) => sum + Number(o.rider_earning ?? 0),
-    0,
-  );
+  const cancelledLegEarnings = cancelledAfterPickup
+    .filter(isSettlementPayableCancellation)
+    .reduce((sum, o) => sum + Number(o.rider_earning ?? 0), 0);
 
-  let returnLegEarnings = 0;
-  let penaltyTotal = 0;
-  for (const r of returns) {
-    if (r.status === 'returned') returnLegEarnings += Number(r.return_leg_earning ?? 0);
-    penaltyTotal += Number(r.penalty_amount ?? 0);
-  }
+  // ADR-0003/0005: a return leg is never paid. The owner's capped, evidenced
+  // penalty is the only return-related money line, and it is deducted.
+  const penaltyTotal = returns.reduce((sum, r) => sum + Number(r.penalty_amount ?? 0), 0);
 
   return {
     deliveredEarnings,
     cancelledLegEarnings,
-    returnLegEarnings,
     penaltyTotal,
-    netTotal: deliveredEarnings + cancelledLegEarnings + returnLegEarnings - penaltyTotal,
+    netTotal: deliveredEarnings + cancelledLegEarnings - penaltyTotal,
   };
 }
 
 export function hasSettlementActivity(
   delivered: ReadonlyArray<{ rider_earning?: number | null; distance_km?: number | null }>,
-  cancelledAfterPickup: ReadonlyArray<{ rider_earning?: number | null }> = [],
-  returns: ReadonlyArray<SettlementReturnRow> = [],
+  cancelledAfterPickup: ReadonlyArray<SettlementCancelledRow> = [],
+  _returns: ReadonlyArray<SettlementReturnRow> = [],
 ): boolean {
   if (delivered.length > 0) return true;
-  if (cancelledAfterPickup.some((o) => Number(o.rider_earning ?? 0) !== 0)) return true;
-  return returns.some((r) => r.status === 'returned' && Number(r.return_leg_earning ?? 0) !== 0);
+  // Penalties alone do not create a payable week; they are deducted from a
+  // week that already earned something.
+  return cancelledAfterPickup.some(
+    (o) => isSettlementPayableCancellation(o) && Number(o.rider_earning ?? 0) !== 0,
+  );
 }
 
 export function validateRiderPayoutConfig(config: RiderPayoutConfig): string | null {

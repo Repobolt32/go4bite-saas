@@ -2137,6 +2137,18 @@ export async function getWeeklyRiderPayouts() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  // S2-09: the preview is tenant money. The tenant is the request path (or the
+  // deployment bridge at apex) and is never accepted from the client.
+  let tenantRes: Awaited<ReturnType<typeof resolveOrderTenant>>;
+  try {
+    tenantRes = await resolveOrderTenant();
+  } catch (err) {
+    logger.error('[OwnerActions] weekly payouts tenant resolution failed', err);
+    return { success: false, error: 'Unknown restaurant' };
+  }
+  if (!tenantRes) return { success: false, error: 'Unknown restaurant' };
+  const db = tenantDb(tenantRes.tenantId);
+
   // Calculate Monday 00:00 IST of current calendar week
   const now = new Date();
   const indiaTime = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
@@ -2149,9 +2161,8 @@ export async function getWeeklyRiderPayouts() {
   const mondayDd = String(mondayIndia.getUTCDate()).padStart(2, '0');
   const mondayIso = new Date(`${mondayYyyy}-${mondayMm}-${mondayDd}T00:00:00+05:30`).toISOString();
 
-  const { data: orders, error: ordersError } = await supabaseAdmin
-    .from('orders')
-    .select('rider_id, rider_earning, distance_km, delivered_at, batch_id')
+  const { data: orders, error: ordersError } = await db
+    .select('orders', 'rider_id, rider_earning, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .not('rider_id', 'is', null)
@@ -2164,18 +2175,16 @@ export async function getWeeklyRiderPayouts() {
   }
 
   const [cancelledRes, returnsRes, payoutConfig] = await Promise.all([
-    supabaseAdmin
-      .from('orders')
-      .select('rider_id, rider_earning')
+    db
+      .select('orders', 'rider_id, rider_earning, cancellation_stage, utf_at')
       .is('deleted_at', null)
       .eq('order_status', 'cancelled')
       .not('rider_id', 'is', null)
       .not('cancellation_stage', 'is', null)
       .gte('updated_at', mondayIso)
       .lte('updated_at', new Date().toISOString()),
-    supabaseAdmin
-      .from('order_returns')
-      .select('rider_id, status, return_leg_earning, penalty_amount')
+    db
+      .select('order_returns', 'rider_id, status, penalty_amount')
       .in('status', ['returned', 'force_closed'])
       .gte('confirmed_at', mondayIso),
     getRiderPayoutConfig(),
@@ -2191,9 +2200,8 @@ export async function getWeeklyRiderPayouts() {
   }
 
   const weekStartDate = `${mondayYyyy}-${mondayMm}-${mondayDd}`;
-  const { data: settlements, error: settlementsError } = await supabaseAdmin
-    .from('rider_settlements')
-    .select('rider_id, total_amount, settled_at')
+  const { data: settlements, error: settlementsError } = await db
+    .select('rider_settlements', 'rider_id, total_amount, settled_at')
     .eq('week_start', weekStartDate);
 
   if (settlementsError) {
@@ -2202,6 +2210,35 @@ export async function getWeeklyRiderPayouts() {
   }
 
   // Group delivered by rider
+  type DeliveredRow = {
+    rider_id: string | null;
+    rider_earning: number | null;
+    distance_km: number | null;
+    delivered_at: string | null;
+    batch_id: string | null;
+  };
+  type CancelledRow = {
+    rider_id: string | null;
+    rider_earning: number | null;
+    cancellation_stage: number | null;
+    utf_at: string | null;
+  };
+  type ReturnRow = {
+    rider_id: string | null;
+    status: string | null;
+    penalty_amount: number | null;
+  };
+  type SettlementRow = {
+    rider_id: string;
+    total_amount: number | null;
+    settled_at: string | null;
+  };
+
+  const deliveredRows = (orders ?? []) as unknown as DeliveredRow[];
+  const cancelledRows = (cancelledRes.data ?? []) as unknown as CancelledRow[];
+  const returnRows = (returnsRes.data ?? []) as unknown as ReturnRow[];
+  const settlementRows = (settlements ?? []) as unknown as SettlementRow[];
+
   const riderMap = new Map<string, {
     deliveries: number;
     deliveryFees: number;
@@ -2209,7 +2246,7 @@ export async function getWeeklyRiderPayouts() {
     earnings: number;
   }>();
 
-  for (const order of orders || []) {
+  for (const order of deliveredRows) {
     if (!order.rider_id) continue;
     let rider = riderMap.get(order.rider_id);
     if (!rider) {
@@ -2223,32 +2260,38 @@ export async function getWeeklyRiderPayouts() {
     rider.pickupPay += 0;
   }
 
-  const cancelledByRider = new Map<string, Array<{ rider_earning: number | null }>>();
-  for (const o of cancelledRes.data ?? []) {
+  const cancelledByRider = new Map<string, Array<{
+    rider_earning: number | null;
+    cancellation_stage: number | null;
+    utf_at: string | null;
+  }>>();
+  for (const o of cancelledRows) {
     if (!o.rider_id) continue;
     const list = cancelledByRider.get(o.rider_id) ?? [];
-    list.push({ rider_earning: o.rider_earning });
+    list.push({
+      rider_earning: o.rider_earning,
+      cancellation_stage: o.cancellation_stage,
+      utf_at: o.utf_at,
+    });
     cancelledByRider.set(o.rider_id, list);
   }
 
   const returnsByRider = new Map<string, Array<{
     status: string | null;
-    return_leg_earning: number | null;
     penalty_amount: number | null;
   }>>();
-  for (const r of returnsRes.data ?? []) {
+  for (const r of returnRows) {
     if (!r.rider_id) continue;
     const list = returnsByRider.get(r.rider_id) ?? [];
     list.push({
       status: r.status,
-      return_leg_earning: r.return_leg_earning,
       penalty_amount: r.penalty_amount,
     });
     returnsByRider.set(r.rider_id, list);
   }
 
   const settlementMap = new Map(
-    (settlements ?? []).map((s) => [
+    settlementRows.map((s) => [
       s.rider_id,
       { totalAmount: Number(s.total_amount ?? 0), settledAt: s.settled_at ?? null },
     ]),
@@ -2279,7 +2322,7 @@ export async function getWeeklyRiderPayouts() {
     Array.from(allRiderIds).map(async (riderId) => {
       const stats = riderMap.get(riderId) ?? { deliveries: 0, deliveryFees: 0, pickupPay: 0 };
       const riderInfo = riderLookup.get(riderId);
-      const riderDelivered = (orders ?? []).filter((o) => o.rider_id === riderId);
+      const riderDelivered = deliveredRows.filter((o) => o.rider_id === riderId);
       const riderCancelled = cancelledByRider.get(riderId) ?? [];
       const riderReturns = returnsByRider.get(riderId) ?? [];
       const breakdown = computeSettlementBreakdown(

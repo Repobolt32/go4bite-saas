@@ -21,9 +21,11 @@ const WEEK_END = '2026-11-22';
 
 let riderId: string;
 let orderId: string;
+let restaurantId: string;
 
 async function settle(totalAmount: number, deliveries = 2, earnings = totalAmount, bonus = 0) {
   return supabase.rpc('settle_rider_week', {
+    p_restaurant_id: restaurantId,
     p_rider_id: riderId,
     p_week_start: WEEK_START,
     p_week_end: WEEK_END,
@@ -41,6 +43,7 @@ async function readState() {
     supabase
       .from('rider_settlements')
       .select('total_amount')
+      .eq('restaurant_id', restaurantId)
       .eq('rider_id', riderId)
       .eq('week_start', WEEK_START)
       .maybeSingle(),
@@ -79,9 +82,17 @@ test.describe.serial('e2e rider money (settlement ledger)', () => {
     if (error || !rider) throw new Error(`Failed to create rider: ${error?.message}`);
     riderId = rider.id;
 
+    const { data: tenantId, error: tenantError } = await supabase.rpc('provision_tenant', {
+      p_slug: `e2e-money-${TIMESTAMP}`,
+      p_name: TEST_PREFIX,
+    });
+    if (tenantError || !tenantId) throw new Error(`Failed to create tenant: ${tenantError?.message}`);
+    restaurantId = tenantId as string;
+
     const { data: order, error: orderErr } = await supabase
       .from('orders')
       .insert({
+        restaurant_id: restaurantId,
         customer_name: `${TEST_PREFIX}_C`,
         customer_phone: '9000000002',
         delivery_address: '5 Ledger Lane, Test City',
@@ -113,6 +124,7 @@ test.describe.serial('e2e rider money (settlement ledger)', () => {
       await supabase.from('orders').delete().eq('id', orderId);
       await supabase.from('riders').delete().eq('id', riderId);
     }
+    if (restaurantId) await supabase.from('restaurants').delete().eq('id', restaurantId);
   });
 
   test('C-RIDER-03 first settlement stores the amount and moves the counter', async () => {

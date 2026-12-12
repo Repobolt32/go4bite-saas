@@ -14,6 +14,7 @@ const isDBConfigured =
 const TAG = `ZZ-VERIFY-H008-${Date.now()}`;
 let admin: SupabaseClient;
 let riderId = '';
+let restaurantId = '';
 
 async function settle(params: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -42,7 +43,15 @@ describe.skipIf(!isDBConfigured)('HUNT-008 atomic settlement (live)', () => {
     expect(riderError).toBeNull();
     riderId = (rider as { id: string }).id;
 
+    const { data: restaurant, error: restaurantError } = await admin.rpc('provision_tenant', {
+      p_slug: `zz-settle-atomic-${Date.now().toString(36)}`,
+      p_name: TAG,
+    });
+    expect(restaurantError).toBeNull();
+    restaurantId = restaurant as string;
+
     const args = {
+      p_restaurant_id: restaurantId,
       p_rider_id: riderId,
       p_week_start: '2026-06-15',
       p_week_end: '2026-06-21',
@@ -57,7 +66,11 @@ describe.skipIf(!isDBConfigured)('HUNT-008 atomic settlement (live)', () => {
     }
 
     const { data: row } = await admin.from('riders').select('total_settled').eq('id', riderId).single();
-    const { data: ledger } = await admin.from('rider_settlements').select('total_amount').eq('rider_id', riderId);
+    const { data: ledger } = await admin
+      .from('rider_settlements')
+      .select('total_amount')
+      .eq('restaurant_id', restaurantId)
+      .eq('rider_id', riderId);
     const sum = (ledger as Array<{ total_amount: number }>).reduce((a, s) => a + Number(s.total_amount), 0);
     expect(Number((row as { total_settled: number }).total_settled)).toBe(50);
     expect(sum).toBe(50);
@@ -68,6 +81,7 @@ describe.skipIf(!isDBConfigured)('HUNT-008 atomic settlement (live)', () => {
     const svc = createClient(supabaseUrl, serviceKey);
     await svc.from('rider_settlements').delete().eq('rider_id', riderId);
     await svc.from('riders').delete().eq('id', riderId);
+    if (restaurantId) await svc.from('restaurants').delete().eq('id', restaurantId);
     const { count: rc } = await svc.from('riders').select('id', { count: 'exact', head: true }).eq('id', riderId);
     const { count: sc } = await svc
       .from('rider_settlements')
