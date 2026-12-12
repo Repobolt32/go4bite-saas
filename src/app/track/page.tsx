@@ -19,10 +19,6 @@ export default async function TrackPage() {
     requestTenant.kind === 'path' ? `/${requestTenant.tenant.slug}/track` : '/track';
 
   const result = await verifyCustomerSession();
-  if (result.success && result.session?.phone) {
-    redirect(`${trackBase}/${encodeURIComponent(result.session.phone)}`);
-  }
-
   if (result.success && (result.session?.orderIds.length ?? 0) > 0) {
     let orders: Awaited<ReturnType<typeof getRecentOrdersForSession>> = [];
     try {
@@ -31,7 +27,14 @@ export default async function TrackPage() {
       logger.error('[TrackPage] getRecentOrdersForSession failed:', err);
       orders = [];
     }
+
+    // Decide from the rows actually returned, not the signed order-ID count: a
+    // session whose orders were deleted must fall through to recovery rather
+    // than redirect to an empty "Recent Orders" page.
     if (orders.length > 0) {
+      if (result.session?.phone) {
+        redirect(`${trackBase}/${encodeURIComponent(result.session.phone)}`);
+      }
       return (
         <div className="customer-type min-h-screen bg-gray-50 flex flex-col">
           <Header variant="light" />
