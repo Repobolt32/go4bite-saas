@@ -234,16 +234,27 @@ export async function verifyCustomerSession(): Promise<{ success: boolean; error
   }
 }
 
+const DEFAULT_CUSTOMER_SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+
 export async function signCustomerSession(
   phone: string,
   orderIds: string[],
-  phoneVerified = false
+  phoneVerified = false,
+  ttlSeconds: number = DEFAULT_CUSTOMER_SESSION_TTL_SECONDS
 ): Promise<string> {
+  // jose treats a numeric expiration as an absolute UNIX timestamp, not a
+  // relative duration. Convert the bounded TTL explicitly so recovery can mint
+  // a 30-minute session while checkout keeps the seven-day default.
+  const boundedTtl = Number.isFinite(ttlSeconds)
+    ? Math.max(1, Math.floor(ttlSeconds))
+    : DEFAULT_CUSTOMER_SESSION_TTL_SECONDS;
+  const now = Math.floor(Date.now() / 1000);
   const token = await new SignJWT({ phone, orderIds, role: 'customer', phone_verified: phoneVerified })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(JWT_ISSUER)
     .setAudience(ROLE_AUDIENCE.customer)
-    .setExpirationTime('7d')
+    .setIssuedAt(now)
+    .setExpirationTime(now + boundedTtl)
     .sign(getRoleSecret('customer'));
   return token;
 }
