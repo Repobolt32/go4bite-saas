@@ -128,6 +128,8 @@ jobs:
 
             The contract is the issue's `## Agent Brief` section when present (in the body, or in a comment if the tracker used one); otherwise the issue body itself is the contract. The rest of the issue and other comments are context.
 
+            Use the repo's `implement` skill for the coding work. First create and check out a feature branch for this issue (never master), then invoke the `Skill` tool with `implement`, passing this issue number as the ticket reference. The issue's acceptance criteria are the pre-agreed test seams, so do not stop for seam confirmation. The delivery steps below (verification, PR, CI, review, merge, hand-off) remain binding.
+
             Read `docs/agents/current-work.md` first for the live branch and frontier. If the issue references a spec file, read it once. If the file is missing, proceed from the issue body and note the missing spec in the PR; do not spend turns searching for files that do not exist.
 
             The repo's CLAUDE.md is authoritative. Its safety core in particular:
@@ -147,7 +149,7 @@ jobs:
               npm run build when the change affects runtime behavior
             If node_modules is missing, run npm ci first. A criterion with no evidence means this run failed — stop and post a comment on the issue instead of opening a PR that claims it.
 
-            Then create a branch (never master), commit, and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must include a "Verification" table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. Do not add a per-ticket review label; reviews run at cluster boundaries under the project's risk-gated policy.
+            Then commit on that feature branch — if you have not created one, create it now (never master) — and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must include a "Verification" table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. Do not add a per-ticket review label; reviews run at cluster boundaries under the project's risk-gated policy.
 
             Drive the PR to merge yourself:
             1. Wait for CI: `gh pr checks <number> --watch --interval 15`. If a check fails, fix it on the branch, push, and re-run.
