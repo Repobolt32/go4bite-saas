@@ -56,7 +56,6 @@ vi.mock('@/lib/distanceRoutes', () => ({
 }));
 
 import { getLostBatchAlerts, combineHeldPair } from '@/app/actions/ownerActions';
-import { calculateRiderPayout } from '@/lib/riderPayout';
 import { clearTripRouteCaches, matrixLegKey } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 
@@ -77,6 +76,9 @@ const heldRowA = {
   prep_deadline: null,
   rider_accepted_at: '2026-05-31T10:00:00.000Z',
   food_ready_at: null,
+  delivery_fee: 24,
+  eta_minutes: 10,
+  restaurant_id: 'tenant-1',
 };
 const heldRowB = {
   id: ORDER_B_ID,
@@ -90,6 +92,9 @@ const heldRowB = {
   prep_deadline: '2099-01-01T00:00:00.000Z',
   rider_accepted_at: null,
   food_ready_at: null,
+  delivery_fee: 36,
+  eta_minutes: 12,
+  restaurant_id: 'tenant-1',
 };
 const activeRiderRow = {
   id: RIDER_ID,
@@ -98,6 +103,7 @@ const activeRiderRow = {
   current_location: { lat: 24.791, lng: 85.011 },
   is_online: true,
   is_active: true,
+  rider_memberships: [{ id: 'membership-1', restaurant_id: 'tenant-1', status: 'active' }],
 };
 
 // held solos: select → in → not → is → is (promise)
@@ -452,10 +458,7 @@ describe('combineHeldPair', () => {
     const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
     expect(result.success).toBe(true);
 
-    // A batch pays each stop its own slab payout; no dead-mile term.
-    const feeA = calculateRiderPayout(1.5);
-    const feeB = calculateRiderPayout(2.2);
-
+    // S2-10 / ADR-0005: each stop is paid its own stored delivery fee.
     expect(mocks.mockRpc).toHaveBeenCalledWith(
       'join_batch_held_pair',
       expect.objectContaining({
@@ -463,8 +466,8 @@ describe('combineHeldPair', () => {
         p_order_b_id: ORDER_B_ID,
         p_rider_id: RIDER_ID,
         p_stop_order: [ORDER_A_ID, ORDER_B_ID],
-        p_earning_a: feeA,
-        p_earning_b: feeB,
+        p_earning_a: 24,
+        p_earning_b: 36,
         p_trip_km: tripRoute.distanceKm,
         p_batched_eta_min_stop2: 400 / 60,
         p_solo_eta_min_stop2: 5,

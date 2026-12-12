@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   mockOrder: vi.fn(),
   mockInsert: vi.fn(),
   mockUpdate: vi.fn(),
+  mockDelete: vi.fn(),
   mockSingle: vi.fn(),
   mockMaybeSingle: vi.fn(),
   mockFrom: vi.fn(),
@@ -164,6 +165,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     select: mocks.mockSelect,
     insert: mocks.mockInsert,
     update: mocks.mockUpdate,
+    delete: mocks.mockDelete,
     eq: mocks.mockEq,
     neq: mocks.mockNeq,
     is: mocks.mockIs,
@@ -196,6 +198,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     mocks.mockSelect.mockReturnValue(chain);
     mocks.mockInsert.mockReturnValue(chain);
     mocks.mockUpdate.mockReturnValue(chain);
+    mocks.mockDelete.mockReturnValue(chain);
     mocks.mockEq.mockReturnValue(chain);
     mocks.mockNeq.mockReturnValue(chain);
     mocks.mockIs.mockReturnValue(chain);
@@ -588,6 +591,103 @@ describe('Order Lifecycle State Machine Tests', () => {
       // stored, so the rider is paid nothing by settlement.
       expect(mocks.mockInsert).not.toHaveBeenCalled();
       expect(mocks.mockUpdate.mock.calls[0][0]).toHaveProperty('rider_earning', 0);
+    });
+
+    it('S2-10: a pre-dispatch (stage-2) cancel dissolves the batch and restores the survivor solo pay + ETA', async () => {
+      const SURVIVOR_ID = '99999999-8888-4777-8666-555555555555';
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'preparing',
+            payment_status: 'pending',
+            payment_method: 'cod',
+            customer_phone: CUSTOMER_PHONE,
+            rider_id: VALID_RIDER_ID,
+            created_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            total_amount: 240,
+            items: [{ price: 200, quantity: 1 }],
+            delivery_fee: 36,
+            discount_amount: 0,
+            restaurant_id: TENANT_ID,
+            distance_km: 3,
+            batch_id: 'batch-1',
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: { id: VALID_ORDER_ID, order_status: 'cancelled', payment_status: 'pending', cancelled_by: 'customer' },
+          error: null,
+        });
+      // Cancellation policy, then restaurant profile (GST), then the batch
+      // audit row carrying the pre-batch solo ETA for the later stop.
+      mocks.mockMaybeSingle
+        .mockResolvedValueOnce({ data: null, error: null })
+        .mockResolvedValueOnce({ data: null, error: null })
+        .mockResolvedValueOnce({
+          data: {
+            solo_eta_snapshot: {
+              [SURVIVOR_ID]: { duration_seconds: 480, eta_minutes: 12 },
+            },
+          },
+          error: null,
+        });
+      // The surviving stop still carries its own delivery fee.
+      mocks.mockNeq.mockResolvedValueOnce({
+        data: [{ id: SURVIVOR_ID, order_status: 'preparing', delivery_fee: '36' }],
+        error: null,
+      });
+
+      const result = await cancelOrder(VALID_ORDER_ID, 'Changed my mind');
+
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate).toHaveBeenCalledWith({
+        batch_id: null,
+        batch_index: null,
+        rider_earning: 36,
+        duration_seconds: 480,
+        eta_minutes: 12,
+      });
+      expect(mocks.mockDelete).toHaveBeenCalledWith();
+      // The stage-2 cancel itself pays the rider nothing.
+      expect(mocks.mockUpdate.mock.calls[0][0]).toHaveProperty('rider_earning', 0);
+      expect(mocks.mockInsert).not.toHaveBeenCalled();
+    });
+
+    it('S2-10: a post-dispatch (stage-3) cancel is a no-op for the batch survivor', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: {
+            id: VALID_ORDER_ID,
+            order_status: 'out_for_delivery',
+            payment_status: 'pending',
+            payment_method: 'cod',
+            customer_phone: CUSTOMER_PHONE,
+            rider_id: VALID_RIDER_ID,
+            created_at: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+            total_amount: 240,
+            items: [{ price: 200, quantity: 1 }],
+            delivery_fee: 40,
+            discount_amount: 0,
+            restaurant_id: TENANT_ID,
+            distance_km: 3,
+            batch_id: 'batch-1',
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: { id: VALID_ORDER_ID, order_status: 'cancelled', payment_status: 'pending', cancelled_by: 'customer' },
+          error: null,
+        });
+
+      const result = await cancelOrder(VALID_ORDER_ID, 'Rider too far');
+
+      expect(result.success).toBe(true);
+      // No survivor lookup/update and no batch delete on a committed trip.
+      expect(mocks.mockDelete).not.toHaveBeenCalled();
+      expect(mocks.mockNeq).not.toHaveBeenCalled();
+      expect(mocks.mockUpdate).toHaveBeenCalledTimes(1);
+      expect(mocks.mockUpdate.mock.calls[0][0]).not.toHaveProperty('batch_id', null);
     });
 
     it('allows customer cancel from out_for_delivery, creates a stage-3 return record, and defers refund', async () => {

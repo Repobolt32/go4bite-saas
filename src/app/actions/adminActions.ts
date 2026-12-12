@@ -9,8 +9,6 @@ import type { Tenant } from '@/lib/tenant';
 import { getRequestTenant } from '@/lib/requestTenant';
 import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
-import { calculateRiderPayout } from '@/lib/riderPayout';
-import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { initiateRefund } from '@/app/actions/ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { notifyRidersOfOrder } from '@/lib/riderPush';
@@ -64,10 +62,9 @@ const VALID_PAYMENT_TRANSITIONS: Record<string, string[]> = {
 // audit row; a harmless no-op while Phase 0 never writes one.
 async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const payoutConfig = await getRiderPayoutConfig();
     const { data: survivors, error: selectError } = await supabaseAdmin
       .from('orders')
-      .select('id, distance_km, order_status')
+      .select('id, distance_km, delivery_fee, order_status')
       .eq('batch_id', batchId)
       .neq('id', excludedOrderId);
 
@@ -76,11 +73,13 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
     }
 
     for (const row of survivors ?? []) {
-      const survivor = row as { id: string; distance_km: number | null; order_status: string | null };
+      const survivor = row as { id: string; delivery_fee: number | null; order_status: string | null };
       if (survivor.order_status === 'delivered' || survivor.order_status === 'cancelled') continue;
       const updateData: { batch_id: null; batch_index: null; rider_earning?: number } = { batch_id: null, batch_index: null };
-      if (typeof survivor.distance_km === 'number') {
-        updateData.rider_earning = calculateRiderPayout(survivor.distance_km, payoutConfig);
+      // S2-10 / ADR-0005: the survivor's solo pay is its own delivery fee.
+      const soloFee = Number(survivor.delivery_fee);
+      if (survivor.delivery_fee != null && Number.isFinite(soloFee) && soloFee >= 0) {
+        updateData.rider_earning = soloFee;
       }
       const { error: updateError } = await supabaseAdmin
         .from('orders')
@@ -272,7 +271,7 @@ export async function updateOrderStatus(
     void closePickupCode(orderId, 'cancelled', 'admin');
   }
 
-  if (status === 'cancelled' && (order as { batch_id?: string | null }).batch_id) {
+  if (status === 'cancelled' && (order as { batch_id?: string | null }).batch_id && (cancelStage ?? 0) < 3) {
     const cleanup = await cleanupBatchSurvivors((order as { batch_id: string }).batch_id, orderId);
     if (!cleanup.success) {
       logger.error('[cancelOrder] batch cleanup failed:', cleanup.error);
@@ -420,7 +419,7 @@ export async function deleteOrder(orderId: string) {
   // Only allow soft deletion of delivered or cancelled orders
   const { data: order } = await supabaseAdmin
     .from('orders')
-    .select('order_status, batch_id')
+    .select('order_status, batch_id, restaurant_id, cancellation_stage')
     .eq('id', orderId)
     .single();
 
@@ -439,7 +438,14 @@ export async function deleteOrder(orderId: string) {
     return { success: false, error: error.message };
   }
 
-  if ((order as { batch_id?: string | null }).batch_id) {
+  // S2-10: only a pre-dispatch cancellation dissolves the pair. A delivered
+  // order or a stage-3 (dispatched) cancellation must leave the survivor's
+  // batched pay and ETA untouched.
+  const cancelledStage = Number((order as { cancellation_stage?: number | null }).cancellation_stage);
+  const preDispatchCancel =
+    order.order_status === 'cancelled' &&
+    !((order as { cancellation_stage?: number | null }).cancellation_stage != null && cancelledStage >= 3);
+  if (preDispatchCancel && (order as { batch_id?: string | null }).batch_id) {
     const cleanup = await cleanupBatchSurvivors((order as { batch_id: string }).batch_id, orderId);
     if (!cleanup.success) {
       logger.error('[deleteOrder] batch cleanup failed:', cleanup.error);

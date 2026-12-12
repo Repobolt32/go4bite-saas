@@ -115,14 +115,14 @@ isOneToOne: false
                   ]
                 },"batches": {
                   Row: {
-                    "completed_at": string | null,"created_at": string | null,"created_by": string | null,"id": string,"order_ids": (string)[],"restaurant_id": string | null,"rider_id": string | null,"rider_phone": string | null,"started_at": string | null,"status": string | null,"stop_order": NonNullable<Json>,"tracking_url": string | null,"trip_dead_miles": number | null,"trip_distance_km": number | null
+                    "completed_at": string | null,"created_at": string | null,"created_by": string | null,"id": string,"order_ids": (string)[],"restaurant_id": string | null,"rider_id": string | null,"rider_phone": string | null,"started_at": string | null,"status": string | null,"solo_eta_snapshot": Json | null,"stop_order": NonNullable<Json>,"tracking_url": string | null,"trip_dead_miles": number | null,"trip_distance_km": number | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"started_at"?: string | null,"status"?: string | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
+                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"started_at"?: string | null,"status"?: string | null,"solo_eta_snapshot"?: Json | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
                   }
                   Update: {
-                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"started_at"?: string | null,"status"?: string | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
+                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"started_at"?: string | null,"status"?: string | null,"solo_eta_snapshot"?: Json | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
                   }
                   Relationships: [
                     {

@@ -1,29 +1,27 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
+import { isDBConfigured, makeAdmin, provisionTenant, tenantTag } from './tenancy/tenant-helpers';
 
 // Live proofs for join_batch (owner pairs a held order A with an unassigned
 // ready order B). The vitest action tests mock this RPC; these exercise the
-// real SQL transaction: happy path, rollback atomicity, the 2-active cap, and
-// two owners racing for the same B. Skipped when no DB is configured.
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const serviceKey =
-  process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-const isDBConfigured =
-  supabaseUrl &&
-  !supabaseUrl.includes('your-project') &&
-  serviceKey !== '' &&
-  serviceKey !== 'placeholder';
+// real SQL transaction: happy path, rollback atomicity, the 2-active cap, two
+// owners racing for the same B, and the S2-10 tenant/membership backstops.
+// Skipped when no DB is configured.
+const TAG = tenantTag();
 
 describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
   let admin: SupabaseClient;
+  let tenantA = '';
+  let tenantB = '';
   const riderIds: string[] = [];
   const orderIds: string[] = [];
   const batchIds: string[] = [];
-  const tag = `JBRPC${Date.now().toString(36)}`;
 
-  beforeAll(() => {
-    admin = createClient(supabaseUrl, serviceKey);
+  beforeAll(async () => {
+    admin = makeAdmin();
+    tenantA = await provisionTenant(admin, `${TAG}a`, 'S2-10 Batch A');
+    tenantB = await provisionTenant(admin, `${TAG}b`, 'S2-10 Batch B');
   });
 
   afterAll(async () => {
@@ -31,17 +29,18 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
     if (orderIds.length > 0) await admin.from('orders').delete().in('id', orderIds);
     if (batchIds.length > 0) await admin.from('batches').delete().in('id', batchIds);
     for (const rid of riderIds) {
+      await admin.from('rider_memberships').delete().eq('rider_id', rid);
       await admin.from('riders').delete().eq('id', rid);
     }
   });
 
-  async function makeRider(suffix: string): Promise<string> {
+  async function makeRider(suffix: string, restaurantId: string, status = 'active'): Promise<string> {
     const { data, error } = await admin
       .from('riders')
       .insert({
-        name: `TEST JB ${tag} ${suffix}`,
-        phone: `90001${suffix}-${tag}`,
-        username: `test_jb_${tag}_${suffix}`,
+        name: `TEST JB ${TAG} ${suffix}`,
+        phone: `90001${suffix}-${TAG}`,
+        username: `test_jb_${TAG}_${suffix}`,
         password_hash: 'x',
         is_active: true,
         is_online: true,
@@ -50,6 +49,13 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
       .single();
     if (error || !data) throw new Error(`rider setup failed: ${error?.message}`);
     riderIds.push(data.id);
+
+    const membership = await admin
+      .from('rider_memberships')
+      .insert({ rider_id: data.id, restaurant_id: restaurantId, status })
+      .select('id')
+      .single();
+    if (membership.error) throw new Error(`membership setup failed: ${membership.error.message}`);
     return data.id;
   }
 
@@ -60,11 +66,12 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
     lat: number,
     lng: number,
     distKm: number,
+    restaurantId: string,
   ): Promise<string> {
     const { data, error } = await admin
       .from('orders')
       .insert({
-        customer_name: `TEST JB ${tag} ${suffix}`,
+        customer_name: `TEST JB ${TAG} ${suffix}`,
         customer_phone: '9000000000',
         delivery_address: `TEST JB address ${suffix}`,
         payment_method: 'cod',
@@ -77,7 +84,8 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
         distance_km: distKm,
         duration_seconds: 300,
         prep_deadline: '2099-01-01T00:00:00.000Z',
-        friendly_id: `TEST-${tag}-${suffix}`,
+        friendly_id: `TEST-${TAG}-${suffix}`,
+        restaurant_id: restaurantId,
       })
       .select('id')
       .single();
@@ -123,9 +131,9 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
   }
 
   it('merges a held A with an unassigned ready B, assigning stop indexes and audit row', async () => {
-    const riderId = await makeRider('61');
-    const a = await makeOrder(riderId, 'A61', 'preparing', 24.8, 85.02, 1.5);
-    const b = await makeOrder(null, 'B61', 'ready', 24.806, 85.026, 2.2);
+    const riderId = await makeRider('61', tenantA);
+    const a = await makeOrder(riderId, 'A61', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    const b = await makeOrder(null, 'B61', 'ready', 24.806, 85.026, 2.2, tenantA);
     const batchId = randomUUID();
     batchIds.push(batchId);
 
@@ -153,11 +161,53 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
     expect(Number(audit[0].trip_distance_km)).toBe(2.0);
   });
 
+  it('S2-10: rejects an A+B pair from different restaurants', async () => {
+    const riderId = await makeRider('62x', tenantA);
+    const a = await makeOrder(riderId, 'A62x', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    const b = await makeOrder(null, 'B62x', 'ready', 24.806, 85.026, 2.2, tenantB);
+    const batchId = randomUUID();
+    batchIds.push(batchId);
+
+    const { error } = await admin.rpc('join_batch', rpcArgs(batchId, a, b, riderId, 2.0));
+    expect(error).not.toBeNull();
+    expect(error!.message).toMatch(/different restaurants/i);
+    expect(await batchIdOf(a)).toBeNull();
+    expect(await batchIdOf(b)).toBeNull();
+  });
+
+  it('S2-10: rejects a rider who is not an active member of the order tenant', async () => {
+    // Rider is an active member of B only; both orders belong to A.
+    const riderId = await makeRider('62m', tenantB);
+    const a = await makeOrder(riderId, 'A62m', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    const b = await makeOrder(null, 'B62m', 'ready', 24.806, 85.026, 2.2, tenantA);
+    const batchId = randomUUID();
+    batchIds.push(batchId);
+
+    const { error } = await admin.rpc('join_batch', rpcArgs(batchId, a, b, riderId, 2.0));
+    expect(error).not.toBeNull();
+    expect(error!.message).toMatch(/not an active member/i);
+    expect(await batchIdOf(a)).toBeNull();
+    expect(await batchIdOf(b)).toBeNull();
+    expect(await batchRow(batchId)).toHaveLength(0);
+  });
+
+  it('S2-10: rejects a disconnected membership', async () => {
+    const riderId = await makeRider('62d', tenantA, 'disconnected');
+    const a = await makeOrder(riderId, 'A62d', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    const b = await makeOrder(null, 'B62d', 'ready', 24.806, 85.026, 2.2, tenantA);
+    const batchId = randomUUID();
+    batchIds.push(batchId);
+
+    const { error } = await admin.rpc('join_batch', rpcArgs(batchId, a, b, riderId, 2.0));
+    expect(error).not.toBeNull();
+    expect(error!.message).toMatch(/not an active member/i);
+  });
+
   it('rolls back atomically when B is claimed between read and RPC', async () => {
-    const riderId = await makeRider('62');
-    const otherRiderId = await makeRider('62o');
-    const a = await makeOrder(riderId, 'A62', 'preparing', 24.8, 85.02, 1.5);
-    const b = await makeOrder(otherRiderId, 'B62', 'ready', 24.806, 85.026, 2.2);
+    const riderId = await makeRider('62', tenantA);
+    const otherRiderId = await makeRider('62o', tenantA);
+    const a = await makeOrder(riderId, 'A62', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    const b = await makeOrder(otherRiderId, 'B62', 'ready', 24.806, 85.026, 2.2, tenantA);
     const batchId = randomUUID();
     batchIds.push(batchId);
 
@@ -178,10 +228,10 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
   });
 
   it('rejects the join when the rider already holds 2 active orders', async () => {
-    const riderId = await makeRider('63');
-    const a = await makeOrder(riderId, 'A63', 'preparing', 24.8, 85.02, 1.5);
-    await makeOrder(riderId, 'C63', 'preparing', 24.81, 85.03, 1.6);
-    const b = await makeOrder(null, 'B63', 'ready', 24.806, 85.026, 2.2);
+    const riderId = await makeRider('63', tenantA);
+    const a = await makeOrder(riderId, 'A63', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    await makeOrder(riderId, 'C63', 'preparing', 24.81, 85.03, 1.6, tenantA);
+    const b = await makeOrder(null, 'B63', 'ready', 24.806, 85.026, 2.2, tenantA);
     const batchId = randomUUID();
     batchIds.push(batchId);
 
@@ -195,9 +245,9 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
   });
 
   it('rejects a non held/ready A without partial state', async () => {
-    const riderId = await makeRider('64');
-    const a = await makeOrder(riderId, 'A64', 'confirmed', 24.8, 85.02, 1.5);
-    const b = await makeOrder(null, 'B64', 'ready', 24.806, 85.026, 2.2);
+    const riderId = await makeRider('64', tenantA);
+    const a = await makeOrder(riderId, 'A64', 'confirmed', 24.8, 85.02, 1.5, tenantA);
+    const b = await makeOrder(null, 'B64', 'ready', 24.806, 85.026, 2.2, tenantA);
     const batchId = randomUUID();
     batchIds.push(batchId);
 
@@ -211,9 +261,9 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
   });
 
   it('rejects a delay-gate violation without partial state', async () => {
-    const riderId = await makeRider('65');
-    const a = await makeOrder(riderId, 'A65', 'preparing', 24.8, 85.02, 1.5);
-    const b = await makeOrder(null, 'B65', 'ready', 24.806, 85.026, 2.2);
+    const riderId = await makeRider('65', tenantA);
+    const a = await makeOrder(riderId, 'A65', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    const b = await makeOrder(null, 'B65', 'ready', 24.806, 85.026, 2.2, tenantA);
     const batchId = randomUUID();
     batchIds.push(batchId);
 
@@ -230,11 +280,11 @@ describe.skipIf(!isDBConfigured)('Batch RPC: join_batch', () => {
   });
 
   it('lets exactly one of two concurrent combines claim the same B', async () => {
-    const rider1 = await makeRider('66a');
-    const rider2 = await makeRider('66b');
-    const a1 = await makeOrder(rider1, 'A66a', 'preparing', 24.8, 85.02, 1.5);
-    const a2 = await makeOrder(rider2, 'A66b', 'preparing', 24.79, 85.01, 1.4);
-    const b = await makeOrder(null, 'B66', 'ready', 24.806, 85.026, 2.2);
+    const rider1 = await makeRider('66a', tenantA);
+    const rider2 = await makeRider('66b', tenantA);
+    const a1 = await makeOrder(rider1, 'A66a', 'preparing', 24.8, 85.02, 1.5, tenantA);
+    const a2 = await makeOrder(rider2, 'A66b', 'preparing', 24.79, 85.01, 1.4, tenantA);
+    const b = await makeOrder(null, 'B66', 'ready', 24.806, 85.026, 2.2, tenantA);
     const batch1 = randomUUID();
     const batch2 = randomUUID();
     batchIds.push(batch1, batch2);

@@ -111,7 +111,6 @@ vi.mock('@/lib/orderRoute', () => ({
 
 import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
-import { calculateRiderPayout } from '@/lib/riderPayout';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
 
@@ -1460,6 +1459,8 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: '2026-05-31T10:00:00.000Z',
       food_ready_at: null,
+      delivery_fee: 24,
+      eta_minutes: 10,
       restaurant_id: 'tenant-1',
     };
     const orderBRow = {
@@ -1474,6 +1475,8 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: null,
       food_ready_at: null,
+      delivery_fee: 36,
+      eta_minutes: 12,
       restaurant_id: 'tenant-1',
     };
     const riderRow = {
@@ -1483,6 +1486,7 @@ describe('ownerActions', () => {
       current_location: { lat: 24.791, lng: 85.011 },
       is_online: true,
       is_active: true,
+      rider_memberships: [{ id: 'membership-1', restaurant_id: 'tenant-1', status: 'active' }],
     };
     const tripRoute = {
       distanceKm: 3.2,
@@ -1547,6 +1551,36 @@ describe('ownerActions', () => {
       const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Rider is offline or inactive');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('S2-10: rejects a rider whose active membership is at another restaurant', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: orderARow, error: null })
+        .mockResolvedValueOnce({ data: orderBRow, error: null })
+        .mockResolvedValueOnce({
+          data: {
+            ...riderRow,
+            rider_memberships: [{ id: 'membership-2', restaurant_id: 'tenant-2', status: 'active' }],
+          },
+          error: null,
+        });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/not an active member/i);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('S2-10: rejects a rider with no active membership at all', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: orderARow, error: null })
+        .mockResolvedValueOnce({ data: orderBRow, error: null })
+        .mockResolvedValueOnce({ data: { ...riderRow, rider_memberships: [] }, error: null });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/not an active member/i);
       expect(mocks.mockRpc).not.toHaveBeenCalled();
     });
 
@@ -1653,10 +1687,7 @@ describe('ownerActions', () => {
       const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
       expect(result.success).toBe(true);
 
-      // A batch pays each stop its own slab payout; no dead-mile term.
-      const feeA = calculateRiderPayout(1.5);
-      const feeB = calculateRiderPayout(2.2);
-
+      // S2-10 / ADR-0005: each stop is paid its own stored delivery fee.
       expect(mocks.mockRpc).toHaveBeenCalledWith(
         'join_batch',
         expect.objectContaining({
@@ -1664,8 +1695,8 @@ describe('ownerActions', () => {
           p_order_b_id: ORDER_B_ID,
           p_rider_id: RIDER_ID,
           p_stop_order: [ORDER_A_ID, ORDER_B_ID],
-          p_earning_a: feeA,
-          p_earning_b: feeB,
+          p_earning_a: 24,
+          p_earning_b: 36,
           p_trip_km: successRoute.distanceKm,
           p_batched_eta_min_stop2: 600 / 60,
           p_solo_eta_min_stop2: 480 / 60,
@@ -1713,16 +1744,14 @@ describe('ownerActions', () => {
 
       const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
       expect(result.success).toBe(true);
-      const feeA = calculateRiderPayout(1.5);
-      const feeB = calculateRiderPayout(2.2);
       expect(mocks.mockRpc).toHaveBeenCalledWith(
         'join_batch',
         expect.objectContaining({
           p_order_a_id: ORDER_B_ID,
           p_order_b_id: ORDER_A_ID,
           p_stop_order: [ORDER_B_ID, ORDER_A_ID],
-          p_earning_a: feeB,
-          p_earning_b: feeA,
+          p_earning_a: 36,
+          p_earning_b: 24,
         }),
       );
     });
@@ -2234,6 +2263,8 @@ describe('ownerActions', () => {
       distance_km: 1.5,
       duration_seconds: 300,
       prep_deadline: '2099-01-01T00:00:00.000Z',
+      delivery_fee: 24,
+      eta_minutes: 10,
       restaurant_id: 'tenant-1',
     };
 
@@ -2247,6 +2278,8 @@ describe('ownerActions', () => {
       distance_km: 2.2,
       duration_seconds: 480,
       prep_deadline: '2099-01-01T00:00:00.000Z',
+      delivery_fee: 36,
+      eta_minutes: 12,
       restaurant_id: 'tenant-1',
     };
 
@@ -2257,6 +2290,7 @@ describe('ownerActions', () => {
       current_location: { lat: 24.79, lng: 85.01 },
       is_online: true,
       is_active: true,
+      rider_memberships: [{ id: 'membership-1', restaurant_id: 'tenant-1', status: 'active' }],
     };
 
     it('should reject invalid order UUIDs or matching IDs', async () => {
@@ -2288,6 +2322,24 @@ describe('ownerActions', () => {
       const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Rider is inactive');
+    });
+
+    it('S2-10: rejects a rider whose active membership is at another restaurant', async () => {
+      mocks.mockSingle
+        .mockResolvedValueOnce({ data: orderAHeld, error: null })
+        .mockResolvedValueOnce({ data: orderBHeld, error: null })
+        .mockResolvedValueOnce({
+          data: {
+            ...riderHeld,
+            rider_memberships: [{ id: 'membership-2', restaurant_id: 'tenant-2', status: 'active' }],
+          },
+          error: null,
+        });
+
+      const result = await combineHeldPair(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/not an active member/i);
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
     });
 
     it('should block when route API fails', async () => {

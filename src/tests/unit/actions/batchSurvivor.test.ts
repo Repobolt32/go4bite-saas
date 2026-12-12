@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { calculateRiderPayout } from '@/lib/riderPayout';
 
 const mocks = vi.hoisted(() => ({
   mockFrom: vi.fn(),
@@ -63,8 +62,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
 
   it('cancel: survivor gets batch_id NULL, batch_index NULL, solo earning restored', async () => {
     let capturedSurvivorUpdate: Record<string, unknown> | null = null;
-    const distanceKm = 2.5;
-    const expectedSolo = calculateRiderPayout(distanceKm);
+    const soloFee = 45;
 
     mocks.mockFrom
       .mockReturnValueOnce({
@@ -96,7 +94,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             neq: () =>
               Promise.resolve({
-                data: [{ id: SURVIVOR_ID, distance_km: distanceKm, order_status: 'ready' }],
+                data: [{ id: SURVIVOR_ID, delivery_fee: soloFee, order_status: 'ready' }],
                 error: null,
               }),
           }),
@@ -115,7 +113,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
     expect(capturedSurvivorUpdate).toEqual({
       batch_id: null,
       batch_index: null,
-      rider_earning: expectedSolo,
+      rider_earning: soloFee,
     });
     // audit: batch_id IS NULL AND batch_index IS NOT NULL must be zero survivors
     // i.e., captured update has no stale index
@@ -125,8 +123,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
 
   it('deleteOrder (soft-delete): survivor gets batch_id NULL, batch_index NULL, solo earning restored', async () => {
     let capturedSurvivorUpdate: Record<string, unknown> | null = null;
-    const distanceKm = 4.0;
-    const expectedSolo = calculateRiderPayout(distanceKm);
+    const soloFee = 48;
 
     const mockSingle = vi.fn().mockResolvedValue({ data: { order_status: 'cancelled', batch_id: BATCH_ID }, error: null });
     const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
@@ -143,7 +140,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             neq: () =>
               Promise.resolve({
-                data: [{ id: SURVIVOR_ID, distance_km: distanceKm, order_status: 'confirmed' }],
+                data: [{ id: SURVIVOR_ID, delivery_fee: soloFee, order_status: 'confirmed' }],
                 error: null,
               }),
           }),
@@ -162,7 +159,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
     expect(capturedSurvivorUpdate).toEqual({
       batch_id: null,
       batch_index: null,
-      rider_earning: expectedSolo,
+      rider_earning: soloFee,
     });
   });
 

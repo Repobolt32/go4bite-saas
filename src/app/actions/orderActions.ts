@@ -43,6 +43,7 @@ import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
+import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
 import { buildDeliveryCode } from '@/lib/deliveryCode';
 
 async function kickWhatsAppOutboxSafe(restaurantId?: string | null): Promise<void> {
@@ -1431,6 +1432,28 @@ export async function cancelOrder(orderId: string, reason?: string) {
       void closePickupCode(orderId, 'cancelled', 'customer');
     }
 
+    // S2-10: a pre-dispatch cancellation (stage 2, rider assigned but not
+    // dispatched) dissolves the pair. The survivor returns to solo pay/ETA.
+    // A stage-3 cancellation changes nothing: the trip is already committed.
+    let batchDissolveWarning: string | null = null;
+    if (stage === 2 && order.batch_id) {
+      if (!order.restaurant_id) {
+        batchDissolveWarning =
+          'Order cancelled, but the batch could not be dissolved because the order has no restaurant. Contact support.';
+      } else {
+        const dissolution = await dissolveBatchOnPreDispatchCancel({
+          batchId: order.batch_id,
+          cancelledOrderId: orderId,
+          restaurantId: order.restaurant_id,
+        });
+        if (!dissolution.success) {
+          logger.error(`[cancelOrder] Batch dissolution failed for order ${orderId}:`, dissolution.error);
+          batchDissolveWarning =
+            'Order cancelled, but the paired batch could not be restored. Contact support to fix the rider pay/ETA.';
+        }
+      }
+    }
+
     // A payment can be captured between the SELECT above and the guarded UPDATE
     // (webhook race). The guarded update's returned row is authoritative; flag
     // it only when a refund is actually owed (BUG-4).
@@ -1487,6 +1510,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
       (updatedOrder.payment_status === 'pending' && !!updatedOrder.razorpay_payment_id);
 
     const warnings: string[] = [];
+    if (batchDissolveWarning) warnings.push(batchDissolveWarning);
     if (returnLegFailed) {
       if (order.payment_method !== 'cod' && moneyCaptured && refundAmount > 0) {
         warnings.push(

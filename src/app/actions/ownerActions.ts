@@ -37,7 +37,7 @@ import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
 import { closePickupCode, mintPickupCode } from '@/lib/pickupCode';
 import { decryptPickupOtp } from '@/lib/pickupOtp';
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import { pickActiveRiderMembership } from '@/lib/riderMembership';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
 import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
@@ -991,11 +991,13 @@ interface BatchOrderRow {
   prep_deadline: string | null;
   rider_accepted_at: string | null;
   food_ready_at: string | null;
+  delivery_fee: number | null;
+  eta_minutes: number | null;
   restaurant_id?: string | null;
 }
 
 const BATCH_ORDER_COLS =
-  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, restaurant_id';
+  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, delivery_fee, eta_minutes, restaurant_id';
 
 function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
   return {
@@ -1229,12 +1231,25 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
 
     const { data: rider } = await supabaseAdmin
       .from('riders')
-      .select('id, name, phone, current_location, is_online, is_active')
+      .select('id, name, phone, current_location, is_online, is_active, rider_memberships(id, restaurant_id, status)')
       .eq('id', orderA.rider_id)
       .single();
 
     if (!rider || rider.is_online !== true || rider.is_active === false) {
       return { success: false, error: 'Rider is offline or inactive' };
+    }
+
+    // S2-10: the tenant is the request path tenant (never an order payload);
+    // the rider must be an active member of it. The RPC re-asserts both.
+    const batchTenantId = tenantRes.tenant?.id ?? orderA.restaurant_id ?? null;
+    if (!batchTenantId) {
+      return { success: false, error: 'Orders do not belong to a restaurant' };
+    }
+    const membership = pickActiveRiderMembership(
+      (rider as { rider_memberships?: unknown }).rider_memberships,
+    );
+    if (membership?.restaurantId !== batchTenantId) {
+      return { success: false, error: 'Rider is not an active member of this restaurant' };
     }
 
     const batchableA = toBatchableOrder(orderA);
@@ -1300,8 +1315,6 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     if (distA === null || distB === null) {
       return { success: false, error: 'Could not determine delivery distance — refresh and try again' };
     }
-    const distFirstLeg = firstId === orderA.id ? distA : distB;
-    const distSecondLeg = firstId === orderA.id ? distB : distA;
     const isSecondA = secondId === orderA.id;
     const secondRow = isSecondA ? orderA : orderB;
     const secondStop = isSecondA ? batchableA : batchableB;
@@ -1325,13 +1338,37 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     if (!isDelayBatchable(batchedEtaMinEffective, soloEtaMin, promiseMin)) {
       return { success: false, error: 'Combine blocked: stop-2 would miss its promise' };
     }
-    const payoutConfig = await getRiderPayoutConfig();
-    const { feeA: feeFirst, feeB: feeSecond, tripDeadMiles: tripDead } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
+    // S2-10: each stop earns its own stored delivery fee (the fee checkout
+    // charged the customer). No trip discount, no dead-mile term.
+    const firstFee = Number(firstRow.delivery_fee);
+    const secondFee = Number(secondRow.delivery_fee);
+    if (
+      firstRow.delivery_fee == null ||
+      secondRow.delivery_fee == null ||
+      !Number.isFinite(firstFee) ||
+      !Number.isFinite(secondFee) ||
+      firstFee < 0 ||
+      secondFee < 0
+    ) {
+      return { success: false, error: 'Delivery fee unavailable for a stop — refresh and try again' };
+    }
+    const { feeA: earningFirstStop, feeB: earningSecondStop, tripDeadMiles: tripDead } = priceTrip(
+      firstFee,
+      secondFee,
+    );
 
-    // Split: fee(stop) + trip dead miles ride on the final stop (settlement
-    // convention: 2nd stop carries no separate pickup pay).
-    const earningFirstStop = feeFirst;
-    const earningSecondStop = feeSecond + tripDead;
+    // The combine rewrites stop-2's ETA to the batched trip. Keep the solo
+    // values on the batch audit row so a pre-dispatch cancellation can restore
+    // the survivor exactly (S2-10).
+    const soloEtaSnapshot =
+      secondRow.duration_seconds != null || secondRow.eta_minutes != null
+        ? {
+            [secondId]: {
+              duration_seconds: secondRow.duration_seconds,
+              eta_minutes: secondRow.eta_minutes,
+            },
+          }
+        : null;
 
     const batchId = randomUUID();
     const { error: rpcError } = await supabaseAdmin.rpc('join_batch', {
@@ -1352,6 +1389,17 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     });
 
     if (rpcError) return { success: false, error: rpcError.message };
+
+    if (soloEtaSnapshot) {
+      const { error: snapshotError } = await supabaseAdmin
+        .from('batches')
+        .update({ solo_eta_snapshot: soloEtaSnapshot })
+        .eq('id', batchId)
+        .eq('restaurant_id', batchTenantId);
+      if (snapshotError) {
+        logger.error(`[combineAndDispatch] failed to store solo ETA snapshot for batch ${batchId}:`, snapshotError);
+      }
+    }
 
     // F9: stop-2 customers must not keep the solo ETA (solo + 5) after the trip
     // was batched — align the display with the gate allowance (solo+10 basis,
@@ -1517,11 +1565,15 @@ export async function getLostBatchAlerts(): Promise<{
     );
 
     const alerts: LostBatchAlert[] = [];
-    const payoutConfig = await getRiderPayoutConfig();
     for (const p of pairs) {
       const verdict = verdicts.get(p.key);
       if (!verdict || !verdict.feasible) continue;
       const riderId = riderByPairKey.get(p.key)!;
+      const rowA = heldRowById.get(p.orderA.id) as BatchOrderRow | undefined;
+      const rowB = heldRowById.get(p.orderB.id) as BatchOrderRow | undefined;
+      // S2-10: each stop pays its own stored delivery fee — no slab formula.
+      const feeA = Number(rowA?.delivery_fee ?? 0);
+      const feeB = Number(rowB?.delivery_fee ?? 0);
       alerts.push({
         kind: 'merge',
         riderId,
@@ -1529,9 +1581,9 @@ export async function getLostBatchAlerts(): Promise<{
         orderAId: p.orderA.id,
         orderBId: p.orderB.id,
         tripKm: Math.round(verdict.tripKm * 100) / 100,
-        soloA: calculateRiderPayout(verdict.distA, payoutConfig),
-        soloB: calculateRiderPayout(verdict.distB, payoutConfig),
-        tripEarning: priceTrip(verdict.distA, verdict.distB, payoutConfig).tripEarning,
+        soloA: Number.isFinite(feeA) ? feeA : 0,
+        soloB: Number.isFinite(feeB) ? feeB : 0,
+        tripEarning: (Number.isFinite(feeA) ? feeA : 0) + (Number.isFinite(feeB) ? feeB : 0),
       });
     }
     return { success: true, data: alerts };
@@ -1630,12 +1682,24 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
 
     const { data: rider } = await supabaseAdmin
       .from('riders')
-      .select('id, name, phone, current_location, is_online, is_active')
+      .select('id, name, phone, current_location, is_online, is_active, rider_memberships(id, restaurant_id, status)')
       .eq('id', orderA.rider_id)
       .single();
 
     if (!rider || rider.is_active === false) {
       return { success: false, error: 'Rider is inactive' };
+    }
+
+    // S2-10: same tenant + active-membership assertion as combineAndDispatch.
+    const batchTenantId = tenantRes.tenant?.id ?? orderA.restaurant_id ?? null;
+    if (!batchTenantId) {
+      return { success: false, error: 'Orders do not belong to a restaurant' };
+    }
+    const membership = pickActiveRiderMembership(
+      (rider as { rider_memberships?: unknown }).rider_memberships,
+    );
+    if (membership?.restaurantId !== batchTenantId) {
+      return { success: false, error: 'Rider is not an active member of this restaurant' };
     }
 
     const batchableA = toBatchableOrder(orderA);
@@ -1701,8 +1765,6 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     if (distA === null || distB === null) {
       return { success: false, error: 'Could not determine delivery distance — refresh and try again' };
     }
-    const distFirstLeg = firstId === orderA.id ? distA : distB;
-    const distSecondLeg = firstId === orderA.id ? distB : distA;
     const isSecondA = secondId === orderA.id;
     const secondRow = isSecondA ? orderA : orderB;
     const secondStop = isSecondA ? batchableA : batchableB;
@@ -1726,12 +1788,34 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     if (!isDelayBatchable(batchedEtaMinEffective, soloEtaMin, promiseMin)) {
       return { success: false, error: 'Merge blocked: stop-2 would miss its promise' };
     }
-    const payoutConfig = await getRiderPayoutConfig();
-    const { feeA: feeFirst, feeB: feeSecond, tripDeadMiles: tripDead } = priceTrip(distFirstLeg, distSecondLeg, payoutConfig);
-    // Split: fee(stop) + trip dead miles ride on the final stop (settlement
-    // convention: 2nd stop carries no separate pickup pay).
-    const earningFirstStop = feeFirst;
-    const earningSecondStop = feeSecond + tripDead;
+    // S2-10: each stop earns its own stored delivery fee (the fee checkout
+    // charged the customer). No trip discount, no dead-mile term.
+    const firstFee = Number(firstRow.delivery_fee);
+    const secondFee = Number(secondRow.delivery_fee);
+    if (
+      firstRow.delivery_fee == null ||
+      secondRow.delivery_fee == null ||
+      !Number.isFinite(firstFee) ||
+      !Number.isFinite(secondFee) ||
+      firstFee < 0 ||
+      secondFee < 0
+    ) {
+      return { success: false, error: 'Delivery fee unavailable for a stop — refresh and try again' };
+    }
+    const { feeA: earningFirstStop, feeB: earningSecondStop, tripDeadMiles: tripDead } = priceTrip(
+      firstFee,
+      secondFee,
+    );
+
+    const soloEtaSnapshot =
+      secondRow.duration_seconds != null || secondRow.eta_minutes != null
+        ? {
+            [secondId]: {
+              duration_seconds: secondRow.duration_seconds,
+              eta_minutes: secondRow.eta_minutes,
+            },
+          }
+        : null;
 
     const batchId = randomUUID();
     const { error: rpcError } = await supabaseAdmin.rpc('join_batch_held_pair', {
@@ -1752,6 +1836,17 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     });
 
     if (rpcError) return { success: false, error: rpcError.message };
+
+    if (soloEtaSnapshot) {
+      const { error: snapshotError } = await supabaseAdmin
+        .from('batches')
+        .update({ solo_eta_snapshot: soloEtaSnapshot })
+        .eq('id', batchId)
+        .eq('restaurant_id', batchTenantId);
+      if (snapshotError) {
+        logger.error(`[combineHeldPair] failed to store solo ETA snapshot for batch ${batchId}:`, snapshotError);
+      }
+    }
 
     // F9: stop-2 customers must not keep the solo ETA (solo + 5) after the trip
     // was batched — align the display with the gate allowance (solo+10 basis,
