@@ -65,6 +65,10 @@ jobs:
       ANTHROPIC_DEFAULT_HAIKU_MODEL: opencode-go/hy4-flash
       CLAUDE_CODE_SUBAGENT_MODEL: opencode-go/deepseek-v4.1-flash
       API_TIMEOUT_MS: '600000'
+      # Non-secret test value (same as ci.yml). The live recovery suite signs
+      # customer sessions; NODE_ENV is not production inside the job, so the
+      # placeholder is accepted by jwtSecrets' strength check.
+      JWT_SECRET: ci-build-placeholder-jwt-secret-key-must-be-long-enough
     steps:
       - name: Frontier guard — skip parents and blocked tickets
         id: frontier
@@ -105,6 +109,31 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
+
+      - name: Start a throwaway Supabase
+        if: steps.frontier.outputs.skip != 'true'
+        # Live tenant-isolation tests need a real Postgres with RLS. The safety
+        # core forbids probing a deployed project, so the job runs the Supabase
+        # CLI's local stack and exports its credentials to later steps.
+        # `db reset --no-seed` applies supabase/migrations from scratch, so the
+        # schema the agent tests against is exactly what the migrations build.
+        run: |
+          set -euo pipefail
+          npx --yes supabase@latest start
+          npx --yes supabase@latest db reset --no-seed
+          npx --yes supabase@latest status -o env \
+            | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=' \
+            | sed 's/^/export /' > "$RUNNER_TEMP/supabase-env.sh"
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/supabase-env.sh"
+          {
+            echo "NEXT_PUBLIC_SUPABASE_URL=${API_URL}"
+            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY}"
+            echo "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${ANON_KEY}"
+            echo "SUPABASE_SECRET_KEY=${SERVICE_ROLE_KEY}"
+            echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY}"
+          } >> "$GITHUB_ENV"
+          echo "Throwaway Supabase ready at ${API_URL}"
 
       - name: Run Claude Code
         id: claude
