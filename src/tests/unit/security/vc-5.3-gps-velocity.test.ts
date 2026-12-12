@@ -32,6 +32,7 @@ function riderQuery(result: QueryResult): Record<string, unknown> {
 }
 
 const RIDER_ID = '22222222-2222-2222-2222-222222222222';
+const TENANT_ID = '33333333-3333-4333-8333-333333333333';
 const PREV = { lat: 24.79, lng: 85.01 };
 const NOW = Date.parse('2026-10-19T12:00:00.000Z');
 
@@ -61,7 +62,7 @@ describe('VC-5.3 rider GPS velocity cap', () => {
     const spoofed = { lat: 24.79, lng: 85.03 };
     expect(haversineKm(PREV, spoofed) * 60).toBeGreaterThan(120);
 
-    const result = await recordRiderLocation(RIDER_ID, spoofed.lat, spoofed.lng);
+    const result = await recordRiderLocation(RIDER_ID, spoofed.lat, spoofed.lng, TENANT_ID);
 
     expect(result.success).toBe(false);
     expect(result.rejected).toBe(true);
@@ -83,7 +84,7 @@ describe('VC-5.3 rider GPS velocity cap', () => {
     const legit = { lat: 24.79, lng: 85.025 };
     expect(haversineKm(PREV, legit) * 60).toBeLessThan(120);
 
-    const result = await recordRiderLocation(RIDER_ID, legit.lat, legit.lng);
+    const result = await recordRiderLocation(RIDER_ID, legit.lat, legit.lng, TENANT_ID);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalledWith(
@@ -95,7 +96,7 @@ describe('VC-5.3 rider GPS velocity cap', () => {
   it('allows the first ping when there is no trusted previous location', async () => {
     routeTables({ data: { current_location: null, location_updated_at: null }, error: null });
 
-    const result = await recordRiderLocation(RIDER_ID, 24.79, 85.01);
+    const result = await recordRiderLocation(RIDER_ID, 24.79, 85.01, TENANT_ID);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalled();

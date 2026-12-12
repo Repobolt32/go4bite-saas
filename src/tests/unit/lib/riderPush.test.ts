@@ -15,33 +15,83 @@ import type { PushSubscriptionRow } from '@/types/push';
 
 const fromMock = vi.mocked(supabaseAdmin.from);
 
-function q(result: { data?: unknown; error?: unknown }) {
+const TENANT_ID = '11111111-1111-4111-8111-111111111111';
+const RIDER_A = '715b7303-df37-4d14-a005-fbc5131ddd76';
+const RIDER_B = '715b7303-df37-4d14-a005-fbc5131ddd77';
+
+function orderQuery(result: { data?: unknown; error?: unknown }) {
   const chain = {
     select: vi.fn(() => chain),
     eq: vi.fn(() => chain),
-    update: vi.fn(() => chain),
-    delete: vi.fn(() => chain),
     maybeSingle: vi.fn(async () => result),
   };
   return chain;
 }
 
-const NATIVE_SUB: PushSubscriptionRow = {
-  id: 'aaaa1111-0000-4000-8000-000000000001',
-  rider_id: '715b7303-df37-4d14-a005-fbc5131ddd76',
-  platform: 'native',
-  token: 'fcm-token-abc',
-  p256dh: null,
-  auth: null,
-  created_at: '2026-01-01T00:00:00Z',
-  updated_at: '2026-01-01T00:00:00Z',
-  last_error_at: null,
-  error_count: 0,
-};
+/** tenantDb(...).select('rider_memberships').eq(...).eq(...) */
+function membershipQuery(rows: unknown[]) {
+  const eq = vi.fn(() => chain);
+  const chain: Record<string, unknown> = { eq };
+  chain.then = (resolve: (v: unknown) => void) => resolve({ data: rows, error: null });
+  return { select: vi.fn(() => chain), eq };
+}
 
+interface PushTableOptions {
+  subs?: PushSubscriptionRow[];
+  selectError?: unknown;
+  deleteError?: unknown;
+  updateError?: unknown;
+}
+
+function pushTable(options: PushTableOptions = {}) {
+  return {
+    select: vi.fn((cols?: string) => {
+      if (cols === 'error_count') {
+        return { eq: () => ({ maybeSingle: async () => ({ data: { error_count: 0 }, error: null }) }) };
+      }
+      return {
+        in: vi.fn(async (column: string, values: string[]) => ({
+          data:
+            column === 'rider_id'
+              ? (options.subs ?? []).filter((sub) => values.includes(sub.rider_id))
+              : (options.subs ?? []),
+          error: options.selectError ?? null,
+        })),
+      };
+    }),
+    delete: vi.fn(() => ({ eq: vi.fn(async () => ({ error: options.deleteError ?? null })) })),
+    update: vi.fn(() => ({ eq: vi.fn(async () => ({ error: options.updateError ?? null })) })),
+  };
+}
+
+function nativeSub(id: string, riderId: string, token: string): PushSubscriptionRow {
+  return {
+    id,
+    rider_id: riderId,
+    platform: 'native',
+    token,
+    p256dh: null,
+    auth: null,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    last_error_at: null,
+    error_count: 0,
+  };
+}
+
+const NATIVE_SUB = nativeSub(
+  'aaaa1111-0000-4000-8000-000000000001',
+  RIDER_A,
+  'fcm-token-a',
+);
+const NATIVE_SUB_B = nativeSub(
+  'aaaa1111-0000-4000-8000-000000000002',
+  RIDER_B,
+  'fcm-token-b',
+);
 const WEB_SUB: PushSubscriptionRow = {
-  id: 'aaaa1111-0000-4000-8000-000000000002',
-  rider_id: '715b7303-df37-4d14-a005-fbc5131ddd76',
+  id: 'aaaa1111-0000-4000-8000-000000000003',
+  rider_id: RIDER_A,
   platform: 'web',
   token: 'https://fcm.googleapis.com/fcm/send/web-endpoint-1',
   p256dh: 'p256dh-key',
@@ -51,6 +101,34 @@ const WEB_SUB: PushSubscriptionRow = {
   last_error_at: null,
   error_count: 0,
 };
+
+const ORDER = {
+  id: 'o1',
+  payment_method: 'cod',
+  total_amount: 685,
+  distance_km: 3.95,
+  restaurant_id: TENANT_ID,
+};
+
+function mockDb(options: {
+  order?: unknown;
+  members?: unknown[];
+  subs?: PushSubscriptionRow[];
+  push?: PushTableOptions;
+} = {}) {
+  const order = orderQuery({
+    data: options.order === undefined ? ORDER : options.order,
+  });
+  const members = membershipQuery(options.members ?? [{ rider_id: RIDER_A }]);
+  const push = pushTable({ subs: options.subs ?? [NATIVE_SUB, WEB_SUB], ...options.push });
+  fromMock.mockImplementation((table: string) => {
+    if (table === 'orders') return order as never;
+    if (table === 'rider_memberships') return members as never;
+    if (table === 'push_subscriptions') return push as never;
+    throw new Error(`unexpected table: ${table}`);
+  });
+  return { order, members, push };
+}
 
 beforeEach(() => {
   process.env.FCM_PROJECT_ID = 'proj-1';
@@ -67,91 +145,99 @@ afterEach(() => {
 });
 
 describe('notifyRidersOfOrder', () => {
-  it('fans an order out to native and web subscriptions', async () => {
-    const orderQ = q({ data: { id: 'o1', payment_method: 'cod', total_amount: 685, distance_km: 3.95 } });
-    const subsQ = { select: vi.fn(async () => ({ data: [NATIVE_SUB, WEB_SUB], error: null })) };
-    fromMock.mockImplementation((table: string) => (table === 'orders' ? orderQ : subsQ));
-
+  it('fans an order out to native and web subscriptions of the active tenant', async () => {
+    const db = mockDb();
     const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
     vi.stubGlobal('fetch', fcmRes);
 
     await notifyRidersOfOrder('o1');
 
+    expect(db.members.eq).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
+    expect(db.members.eq).toHaveBeenCalledWith('status', 'active');
     expect(fcmRes).toHaveBeenCalledTimes(1);
-    const [url, init] = fcmRes.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fcmRes.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain('https://fcm.googleapis.com/v1/projects/proj-1/messages:send');
-    expect(String(init?.body)).toContain('"token":"fcm-token-abc"');
+    expect(String(init?.body)).toContain('"token":"fcm-token-a"');
     expect(sendNotification).toHaveBeenCalledTimes(1);
-    const [sub] = sendNotification.mock.calls[0];
+    const [sub] = sendNotification.mock.calls[0] as unknown as [{ endpoint: string }];
     expect(sub.endpoint).toBe(WEB_SUB.token);
   });
 
+  it('never rings a rider whose active membership is another tenant', async () => {
+    // The order is tenant A. Only rider A is an active member there; B's
+    // subscription row exists but must be filtered out before delivery.
+    const db = mockDb({ members: [{ rider_id: RIDER_A }], subs: [NATIVE_SUB, NATIVE_SUB_B] });
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    await notifyRidersOfOrder('o1');
+
+    expect(db.push.select).toHaveBeenCalled();
+    const selectSub = (db.push.select.mock.calls[0] as unknown[])[0];
+    expect(selectSub).toBe('*');
+    const subsIn = (db.push.select.mock.results[0].value as { in: ReturnType<typeof vi.fn> }).in;
+    expect(subsIn).toHaveBeenCalledWith('rider_id', [RIDER_A]);
+
+    expect(fcmRes).toHaveBeenCalledTimes(1);
+    const [, init] = fcmRes.mock.calls[0] as unknown as [string, RequestInit];
+    expect(String(init?.body)).toContain('fcm-token-a');
+    expect(String(init?.body)).not.toContain('fcm-token-b');
+  });
+
+  it('sends nothing when the order tenant has no active riders', async () => {
+    const db = mockDb({ members: [], subs: [NATIVE_SUB] });
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    await notifyRidersOfOrder('o1');
+
+    expect(db.push.select).not.toHaveBeenCalled();
+    expect(fcmRes).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the order has no tenant', async () => {
+    const db = mockDb({ order: { ...ORDER, restaurant_id: null } });
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    await notifyRidersOfOrder('o1');
+
+    expect(db.members.select).not.toHaveBeenCalled();
+    expect(fcmRes).not.toHaveBeenCalled();
+  });
+
   it('deletes a web subscription after a 410 from the push service', async () => {
-    const orderQ = q({ data: { id: 'o1', payment_method: 'cod', total_amount: 685, distance_km: 3.95 } });
-    const subsQ = { select: vi.fn(async () => ({ data: [WEB_SUB], error: null })) };
-    const deadQ = {
-      delete: vi.fn(() => deadQ),
-      eq: vi.fn(async () => ({ error: null })),
-    };
-    fromMock.mockImplementation((table: string) => {
-      if (table === 'orders') return orderQ;
-      if (table === 'push_subscriptions') return { select: subsQ.select, delete: deadQ.delete } as never;
-      return q({});
-    });
+    const db = mockDb({ subs: [WEB_SUB] });
     sendNotification.mockImplementationOnce(async () => {
       throw Object.assign(new Error('gone'), { statusCode: 410 });
     });
 
     await notifyRidersOfOrder('o1');
 
-    expect(deadQ.delete).toHaveBeenCalled();
+    expect(db.push.delete).toHaveBeenCalled();
   });
 
   it('stamps last_error_at on a transient failure instead of throwing', async () => {
-    const orderQ = q({ data: { id: 'o1', payment_method: 'cod', total_amount: 685, distance_km: 3.95 } });
-    const errQ = q({ data: { error_count: 0 } });
-    const subsQ = {
-      select: vi.fn((cols?: string) => {
-        if (cols === 'error_count') return errQ;
-        return Promise.resolve({ data: [WEB_SUB], error: null });
-      }),
-      update: vi.fn(() => errQ),
-      eq: errQ.eq,
-    };
-    fromMock.mockImplementation((table: string) => {
-      if (table === 'orders') return orderQ;
-      if (table === 'push_subscriptions') return subsQ as never;
-      return q({});
-    });
+    const db = mockDb({ subs: [WEB_SUB] });
     sendNotification.mockImplementationOnce(async () => {
       throw Object.assign(new Error('boom'), { statusCode: 503 });
     });
 
     await expect(notifyRidersOfOrder('o1')).resolves.toBeUndefined();
-    expect(subsQ.update).toHaveBeenCalled();
+    expect(db.push.update).toHaveBeenCalled();
   });
 
   it('is silent when there are no subscriptions and when the order is missing', async () => {
-    fromMock.mockImplementation(() => q({ data: null }));
+    mockDb({ order: null });
     await expect(notifyRidersOfOrder('missing')).resolves.toBeUndefined();
 
-    const orderQ = q({ data: null });
-    const subsQ = { select: vi.fn(async () => ({ data: [], error: null })) };
-    fromMock.mockImplementation((table: string) => (table === 'orders' ? orderQ : subsQ));
+    mockDb({ subs: [] });
     await expect(notifyRidersOfOrder('o1')).resolves.toBeUndefined();
     expect(sendNotification).not.toHaveBeenCalled();
   });
 
   it('never throws when the push fetch rejects', async () => {
-    const orderQ = q({ data: { id: 'o1', payment_method: 'cod', total_amount: 685, distance_km: 3.95 } });
-    const subsQ = { select: vi.fn(async () => ({ data: [NATIVE_SUB], error: null })) };
-    const errQ = q({ data: { error_count: 0 } });
-    const updateQ = { update: vi.fn(() => errQ), eq: vi.fn(async () => ({ error: null })) };
-    fromMock.mockImplementation((table: string) => {
-      if (table === 'orders') return orderQ;
-      if (table === 'push_subscriptions') return { select: subsQ.select, update: updateQ.update, eq: errQ.eq } as never;
-      return q({});
-    });
+    mockDb({ subs: [NATIVE_SUB] });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
 
     await expect(notifyRidersOfOrder('o1')).resolves.toBeUndefined();

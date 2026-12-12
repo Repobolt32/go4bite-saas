@@ -785,17 +785,23 @@ isOneToOne: false
                   ]
                 },"rider_locations": {
                   Row: {
-                    "created_at": string,"id": string,"lat": number | null,"lng": number | null,"location": NonNullable<Json>,"rider_id": string | null
+                    "created_at": string,"id": string,"lat": number | null,"lng": number | null,"location": NonNullable<Json>,"restaurant_id": string | null,"rider_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location": NonNullable<Json>,"rider_id"?: string | null
+                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location": NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
                   }
                   Update: {
-                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location"?: NonNullable<Json>,"rider_id"?: string | null
+                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location"?: NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
                   }
                   Relationships: [
                     {
+      foreignKeyName: "rider_locations_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "rider_locations_rider_id_fkey"
       columns: ["rider_id"]
 isOneToOne: false
@@ -843,14 +849,14 @@ isOneToOne: false
                   ]
                 },"rider_offer_rejections": {
                   Row: {
-                    "order_id": string,"rejected_at": string,"rider_id": string
+                    "order_id": string,"rejected_at": string,"restaurant_id": string | null,"rider_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "order_id": string,"rejected_at"?: string,"rider_id": string
+                    "order_id": string,"rejected_at"?: string,"restaurant_id"?: string | null,"rider_id": string
                   }
                   Update: {
-                    "order_id"?: string,"rejected_at"?: string,"rider_id"?: string
+                    "order_id"?: string,"rejected_at"?: string,"restaurant_id"?: string | null,"rider_id"?: string
                   }
                   Relationships: [
                     {
@@ -870,6 +876,12 @@ isOneToOne: false
       columns: ["order_id"]
 isOneToOne: false
       referencedRelation: "orders_tracking"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_offer_rejections_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
       referencedColumns: ["id"]
     },{
       foreignKeyName: "rider_offer_rejections_rider_id_fkey"
@@ -1194,13 +1206,16 @@ isOneToOne: false
 "purge_old_rider_locations":
 { Args: Record<PropertyKey, never>; Returns: number
                            },
+"purge_rider_offer_rejections":
+{ Args: { "p_cutoff": string }; Returns: number
+                           },
 "record_pickup_code_failure":
 { Args: { "p_lockout_seconds": number,"p_max_attempts": number,"p_order_id": string,"p_restaurant_id": string }; Returns: {
               "attempts": number,"locked_until": string
             }[]
                            },
 "record_rider_location":
-{ Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_rider_id": string }; Returns: undefined
+{ Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_restaurant_id": string,"p_rider_id": string }; Returns: undefined
                            },
 "redeem_rider_join_code":
 { Args: { "p_code_hash": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {

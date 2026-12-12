@@ -16,6 +16,7 @@ vi.mock('@/lib/rateLimit', () => ({ rateLimit: hoisted.rateLimit }));
 import { POST } from '@/app/api/rider/location/route';
 
 const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 
 function makeRequest(body: unknown, headers: Record<string, string> = {}): NextRequest {
   return new NextRequest('http://localhost/api/rider/location', {
@@ -33,7 +34,10 @@ describe('POST /api/rider/location', () => {
       success: true,
       session: { id: RIDER_ID, name: 'Rider', phone: '9999999999' },
     });
-    hoisted.verifyRiderExists.mockResolvedValue({ success: true });
+    hoisted.verifyRiderExists.mockResolvedValue({
+      success: true,
+      membership: { id: 'membership-a', restaurantId: TENANT_ID },
+    });
     hoisted.recordRiderLocation.mockResolvedValue({ success: true });
   });
 
@@ -42,7 +46,7 @@ describe('POST /api/rider/location', () => {
 
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({ success: true });
-    expect(hoisted.recordRiderLocation).toHaveBeenCalledWith(RIDER_ID, 24.79, 85.01);
+    expect(hoisted.recordRiderLocation).toHaveBeenCalledWith(RIDER_ID, 24.79, 85.01, TENANT_ID);
   });
 
   it('returns 500 when the shared writer fails', async () => {
@@ -65,6 +69,31 @@ describe('POST /api/rider/location', () => {
     const res = await POST(makeRequest({ lat: 24.79, lng: 85.01 }));
 
     expect(res.status).toBe(401);
+    expect(hoisted.recordRiderLocation).not.toHaveBeenCalled();
+  });
+
+  it('resolves the tenant from the active membership, never the body', async () => {
+    const res = await POST(
+      makeRequest(
+        { lat: 24.79, lng: 85.01, restaurantId: 'body-tenant', tenantId: 'body-tenant' },
+        { authorization: 'Bearer tok' },
+      ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(hoisted.recordRiderLocation).toHaveBeenCalledWith(RIDER_ID, 24.79, 85.01, TENANT_ID);
+  });
+
+  it('refuses a rider with no active membership', async () => {
+    hoisted.verifyRiderExists.mockResolvedValueOnce({ success: true, membership: null });
+
+    const res = await POST(makeRequest({ lat: 24.79, lng: 85.01 }, { authorization: 'Bearer tok' }));
+
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      error: 'No active restaurant membership',
+    });
     expect(hoisted.recordRiderLocation).not.toHaveBeenCalled();
   });
 });

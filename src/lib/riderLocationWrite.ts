@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { decodePolyline, remainingEtaMinutes } from '@/lib/polyline';
 import { ASSUMED_TWO_WHEELER_KMPH, ROAD_FACTOR_KM, haversineKm } from '@/lib/batch';
@@ -37,11 +38,16 @@ export async function recordRiderLocation(
   riderId: string,
   lat: number,
   lng: number,
+  tenantId: string,
 ): Promise<RiderLocationWriteResult> {
+  if (typeof tenantId !== 'string' || tenantId.trim() === '') {
+    return { success: false, rejected: true, error: 'No active restaurant membership' };
+  }
+
   try {
     const { data: rider, error: riderError } = await supabaseAdmin
       .from('riders')
-      .select('current_location, location_updated_at')
+      .select('current_location, location_updated_at, rider_memberships(restaurant_id, status, joined_at)')
       .eq('id', riderId)
       .maybeSingle();
 
@@ -54,9 +60,25 @@ export async function recordRiderLocation(
     const prevLat = previous?.lat;
     const prevLng = previous?.lng;
     const prevStamp = rider?.location_updated_at;
+
+    // S2-11: the trusted fix is global identity state. When the rider has just
+    // switched restaurants, the old tenant's last fix is not a valid velocity
+    // anchor for the new tenant's first ping.
+    const memberships = (rider as {
+      rider_memberships?: { restaurant_id?: unknown; status?: unknown; joined_at?: unknown }[];
+    } | null)?.rider_memberships;
+    const activeMembership = (memberships ?? []).find(
+      (m) => m.restaurant_id === tenantId && m.status === 'active',
+    );
+    const joinedMs = typeof activeMembership?.joined_at === 'string'
+      ? Date.parse(activeMembership.joined_at)
+      : NaN;
+
     if (typeof prevLat === 'number' && typeof prevLng === 'number' && Number.isFinite(prevLat) && Number.isFinite(prevLng)) {
       const prevMs = typeof prevStamp === 'string' ? Date.parse(prevStamp) : NaN;
-      if (Number.isFinite(prevMs)) {
+      const previousFixPredatesMembership =
+        Number.isFinite(prevMs) && Number.isFinite(joinedMs) && prevMs < joinedMs;
+      if (Number.isFinite(prevMs) && !previousFixPredatesMembership) {
         const elapsedHours = (Date.now() - prevMs) / 3_600_000;
         const km = haversineKm({ lat: prevLat, lng: prevLng }, { lat, lng });
         const impossible =
@@ -80,6 +102,7 @@ export async function recordRiderLocation(
       .from('orders')
       .select('id, route_polyline, duration_seconds, distance_km, lat, lng')
       .eq('rider_id', riderId)
+      .eq('restaurant_id', tenantId)
       .eq('order_status', 'out_for_delivery');
 
     if (readError) {
@@ -113,7 +136,9 @@ export async function recordRiderLocation(
       return [];
     });
 
-    const { error: rpcError } = await supabaseAdmin.rpc('record_rider_location', {
+    // tenantDb injects p_restaurant_id; the RPC re-asserts the rider's active
+    // membership and stamps only this tenant's orders.
+    const { error: rpcError } = await tenantDb(tenantId).rpc('record_rider_location', {
       p_rider_id: riderId,
       p_lat: lat,
       p_lng: lng,

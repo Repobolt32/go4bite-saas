@@ -32,6 +32,8 @@ interface RiderSession {
   name: string;
   phone: string;
   token: string;
+  /** S2-11: active tenant, used to key the dashboard cache. */
+  restaurantId: string | null;
 }
 
 interface RiderStats {
@@ -157,15 +159,6 @@ export default function RiderDashboardPage() {
       // The native splash must not wait for the session round trip.
       void hideRiderSplash();
 
-      const cached = readDashCache();
-      if (cached) {
-        setRider({ id: cached.rider.id, name: cached.rider.name, phone: cached.rider.phone, token: '' });
-        setStats(cached.stats as RiderStats);
-        // activeOrders are intentionally NOT cached/hydrated — they carry
-        // actionable order_status (e.g. an already-delivered stop) that must
-        // only ever come from a fresh server read. See stale-order regression.
-      }
-
       const result = await getRiderSession();
       if (cancelled) return;
       if (!result.success || !result.rider || !result.token) {
@@ -173,7 +166,25 @@ export default function RiderDashboardPage() {
         router.push('/rider/login');
         return;
       }
-      setRider({ id: result.rider.id, name: result.rider.name, phone: result.rider.phone, token: result.token });
+
+      // S2-11: the cache is keyed by the rider's active tenant. The tenant is
+      // only known after the session resolves, so the previous tenant's stats
+      // can never seed this dashboard. activeOrders are intentionally NOT
+      // cached/hydrated — they carry actionable order_status that must only
+      // ever come from a fresh server read.
+      const tenantId = result.rider.restaurantId ?? null;
+      const cached = readDashCache(tenantId);
+      if (cached && cached.rider.id === result.rider.id) {
+        setStats(cached.stats as RiderStats);
+      }
+
+      setRider({
+        id: result.rider.id,
+        name: result.rider.name,
+        phone: result.rider.phone,
+        token: result.token,
+        restaurantId: tenantId,
+      });
 
       hydrateOnline(result.rider.is_online === true);
     })();
@@ -242,8 +253,8 @@ export default function RiderDashboardPage() {
       if (res.pendingReturns !== undefined) setPendingReturns(res.pendingReturns);
       if (res.penaltyNotice !== undefined) setPenaltyNotice(res.penaltyNotice);
 
-      if (!isLoggingOutRef.current) {
-        writeDashCache({
+      if (!isLoggingOutRef.current && currentRider.restaurantId) {
+        writeDashCache(currentRider.restaurantId, {
           rider: { id: currentRider.id, name: currentRider.name, phone: currentRider.phone },
           stats: res.stats ?? null,
         });

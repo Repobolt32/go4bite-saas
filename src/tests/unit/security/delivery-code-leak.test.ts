@@ -31,6 +31,7 @@ import {
 } from '@/app/actions/riderActions.server';
 
 const RIDER_ID = '22222222-2222-4222-8222-222222222222';
+const RIDER_TENANT = '33333333-3333-4333-8333-333333333333';
 const ORDER_ID = '11111111-1111-4111-8111-111111111111';
 
 const SENSITIVE_FIELDS = [
@@ -99,7 +100,14 @@ function installPermissiveDb() {
       Promise.resolve({
         data:
           table === 'riders'
-            ? { id: RIDER_ID, total_deliveries: 1, total_earnings: 40 }
+            ? {
+                id: RIDER_ID,
+                total_deliveries: 1,
+                total_earnings: 40,
+                rider_memberships: [
+                  { id: 'membership-a', restaurant_id: RIDER_TENANT, status: 'active' },
+                ],
+              }
             : PERMISSIVE_ORDER_ROW,
         error: null,
       });

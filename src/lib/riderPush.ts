@@ -1,6 +1,7 @@
 import webpush from 'web-push';
 import { SignJWT, importPKCS8 } from 'jose';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import type { OrderPushContent, PushSubscriptionRow } from '@/types/push';
 
@@ -58,13 +59,45 @@ export async function notifyRidersOfOrder(orderId: string): Promise<void> {
   try {
     const { data: order } = await supabaseAdmin
       .from('orders')
-      .select('id, payment_method, total_amount, distance_km')
+      .select('id, payment_method, total_amount, distance_km, restaurant_id')
       .eq('id', orderId)
       .maybeSingle();
     if (!order) return;
 
-    const content = buildContent(order as { id: string; payment_method: string | null; distance_km: number | null });
-    const { data: subs, error } = await supabaseAdmin.from('push_subscriptions').select('*');
+    const orderRow = order as {
+      id: string;
+      payment_method: string | null;
+      distance_km: number | null;
+      restaurant_id?: string | null;
+    };
+    const tenantId = orderRow.restaurant_id;
+    if (!tenantId) return;
+
+    // S2-11: only riders whose active membership is this order's tenant hear
+    // the offer. push_subscriptions stays token-keyed (global identity), so
+    // the membership join is the delivery-time tenant filter.
+    const { data: memberRows, error: memberError } = await tenantDb(tenantId)
+      .select('rider_memberships', 'rider_id')
+      .eq('status', 'active');
+    if (memberError) {
+      logger.error('push active membership select failed:', memberError.message);
+      return;
+    }
+
+    const riderIds = Array.from(
+      new Set(
+        ((memberRows ?? []) as { rider_id?: unknown }[])
+          .map((row) => row.rider_id)
+          .filter((value): value is string => typeof value === 'string'),
+      ),
+    );
+    if (riderIds.length === 0) return;
+
+    const content = buildContent(orderRow);
+    const { data: subs, error } = await supabaseAdmin
+      .from('push_subscriptions')
+      .select('*')
+      .in('rider_id', riderIds);
     if (error) {
       logger.error('push_subscriptions select failed:', error);
       return;
