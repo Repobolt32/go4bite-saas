@@ -60,7 +60,7 @@ describe('getRiderDashboardData', () => {
     expect(mocks.verifyRiderToken).toHaveBeenCalledTimes(1);
     expect(res.stats?.weekEarnings).toBe(0);
     expect(res.stats?.weekDeliveries).toBe(0);
-    expect(fromMock).toHaveBeenCalledTimes(7); // riders totals + membership + orders week + active orders + pending-return membership + pending returns + week returns
+    expect(fromMock).toHaveBeenCalledTimes(8); // active-membership tenant + riders totals + membership + orders week + active orders + pending-return membership + pending returns + week returns
   });
 
   it('auth failure → definitive authExpired, no data queries', async () => {
@@ -194,15 +194,15 @@ describe('getRiderDashboardData', () => {
     expect(res.penaltyNotice).toEqual({ count: 1, total: 410 });
   });
 
-  it('RD-4 & RD-5: exactly 1 auth verification and 7 data DB queries (riders 3 + orders 2 + returns 2)', async () => {
+  it('RD-4 & RD-5: exactly 1 auth verification and 8 data DB queries (riders 4 + orders 2 + returns 2)', async () => {
     const { getRiderDashboardData } = await import('@/app/actions/riderActions.server');
     await getRiderDashboardData('tok', RIDER);
     expect(mocks.verifyRiderToken).toHaveBeenCalledTimes(1);
     const tableCalls = fromMock.mock.calls.map((c) => c[0]);
-    expect(tableCalls.filter((t) => t === 'riders')).toHaveLength(3);
+    expect(tableCalls.filter((t) => t === 'riders')).toHaveLength(4);
     expect(tableCalls.filter((t) => t === 'orders')).toHaveLength(2);
     expect(tableCalls.filter((t) => t === 'order_returns')).toHaveLength(2);
-    expect(fromMock).toHaveBeenCalledTimes(7);
+    expect(fromMock).toHaveBeenCalledTimes(8);
   });
 
   it('a hung data read times out and returns partial data without claiming auth expiry', async () => {

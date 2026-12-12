@@ -1,8 +1,11 @@
 import { describe, it, expect, afterAll } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { provisionTenant, tenantTag } from './tenancy/tenant-helpers';
 
 const TAG = `tracking-rpc-${Date.now()}`;
 let riderId: string | null = null;
+let tenantId: string | null = null;
 let orderId: string | null = null;
 let readyOrderId: string | null = null;
 
@@ -23,9 +26,22 @@ describe('record_rider_location RPC (live DB)', () => {
     riderId = rider?.id ?? null;
     expect(riderId).toBeTruthy();
 
+    // S2-11: the writer RPC is tenant-aware and asserts the rider's active
+    // membership, so seed one tenant and keep both orders inside it.
+    tenantId = await provisionTenant(
+      supabaseAdmin as unknown as SupabaseClient,
+      `${tenantTag()}-tracking`,
+      TAG,
+    );
+    const { error: membershipError } = await supabaseAdmin
+      .from('rider_memberships')
+      .insert({ rider_id: riderId, restaurant_id: tenantId, status: 'active' });
+    expect(membershipError).toBeNull();
+
     const { data: order, error: orderError } = await supabaseAdmin
       .from('orders')
       .insert({
+        restaurant_id: tenantId,
         customer_name: TAG,
         customer_phone: '9999999999',
         delivery_address: 'test address',
@@ -45,6 +61,7 @@ describe('record_rider_location RPC (live DB)', () => {
     expect(orderId).toBeTruthy();
 
     const { error: rpcError } = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId as string,
       p_rider_id: riderId as string,
       p_lat: 24.79,
       p_lng: 85.01,
@@ -62,10 +79,11 @@ describe('record_rider_location RPC (live DB)', () => {
 
     const { data: history } = await supabaseAdmin
       .from('rider_locations')
-      .select('id, lat, lng')
+      .select('id, lat, lng, restaurant_id')
       .eq('rider_id', riderId as string);
     expect(history?.length ?? 0).toBeGreaterThan(0);
     expect(history?.[0].lat).toBeCloseTo(24.79, 4);
+    expect(history?.[0].restaurant_id).toBe(tenantId);
 
     const { data: orderRow } = await supabaseAdmin
       .from('orders')
@@ -83,6 +101,7 @@ describe('record_rider_location RPC (live DB)', () => {
     const { data: readyOrder, error: readyError } = await supabaseAdmin
       .from('orders')
       .insert({
+        restaurant_id: tenantId,
         customer_name: TAG,
         customer_phone: '9999999999',
         delivery_address: 'test address',
@@ -101,6 +120,7 @@ describe('record_rider_location RPC (live DB)', () => {
     expect(readyOrderId).toBeTruthy();
 
     const { error: rpcError } = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId as string,
       p_rider_id: riderId as string,
       p_lat: 24.79,
       p_lng: 85.01,
@@ -134,12 +154,14 @@ describe('record_rider_location RPC (live DB)', () => {
       .eq('rider_id', riderId as string);
 
     const first = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId as string,
       p_rider_id: riderId as string,
       p_lat: 24.79,
       p_lng: 85.01,
       p_order_stamps: [{ order_id: orderId, eta_minutes: 33 }],
     });
     const second = await supabaseAdmin.rpc('record_rider_location', {
+      p_restaurant_id: tenantId as string,
       p_rider_id: riderId as string,
       p_lat: 24.795,
       p_lng: 85.012,
@@ -170,6 +192,8 @@ afterAll(async () => {
   if (readyOrderId) await supabaseAdmin.from('orders').delete().eq('id', readyOrderId);
   if (riderId) {
     await supabaseAdmin.from('rider_locations').delete().eq('rider_id', riderId);
+    await supabaseAdmin.from('rider_memberships').delete().eq('rider_id', riderId);
     await supabaseAdmin.from('riders').delete().eq('id', riderId);
   }
+  if (tenantId) await supabaseAdmin.from('restaurants').delete().eq('id', tenantId);
 });

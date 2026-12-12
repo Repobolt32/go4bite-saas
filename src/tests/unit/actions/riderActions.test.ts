@@ -2383,6 +2383,13 @@ describe('riderActions', () => {
 
     it('should return active order when one exists', async () => {
       const mockOrder = { id: VALID_ORDER_ID, order_status: 'out_for_delivery', rider_id: VALID_RIDER_ID };
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: {
+          id: VALID_RIDER_ID,
+          rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }],
+        },
+        error: null,
+      });
       mocks.mockLimit.mockResolvedValueOnce({ data: [mockOrder], error: null });
 
       const result = await getRiderActiveOrder(VALID_RIDER_ID, 'valid_token');
@@ -2876,16 +2883,13 @@ describe('riderActions', () => {
   // ─── rejectOffer ───────────────────────────────────────────────
   describe('rejectOffer', () => {
     let upsertSpy: ReturnType<typeof vi.fn>;
-    let deleteSpy: ReturnType<typeof vi.fn>;
 
     function mockRejectFlow(options: {
       membership?: unknown;
       order?: unknown;
       upsertError?: { message: string } | null;
-      deleteResult?: Promise<unknown>;
     } = {}) {
       upsertSpy = vi.fn(() => Promise.resolve({ error: options.upsertError ?? null }));
-      deleteSpy = vi.fn(() => options.deleteResult ?? Promise.resolve({ error: null }));
 
       const membership =
         options.membership === undefined
@@ -2920,10 +2924,7 @@ describe('riderActions', () => {
           };
         }
         if (table === 'rider_offer_rejections') {
-          return {
-            upsert: upsertSpy,
-            delete: () => ({ eq: () => ({ lt: deleteSpy }) }),
-          };
+          return { upsert: upsertSpy };
         }
         throw new Error(`unexpected table: ${table}`);
       });
@@ -2945,7 +2946,11 @@ describe('riderActions', () => {
         ],
         { onConflict: 'rider_id,order_id' },
       );
-      expect(deleteSpy).toHaveBeenCalled();
+      // The global 24h retention sweep still runs (service-role maintenance).
+      expect(mocks.mockRpc).toHaveBeenCalledWith(
+        'purge_rider_offer_rejections',
+        expect.objectContaining({ p_cutoff: expect.any(String) }),
+      );
     });
 
     it('refuses when the rider has no active membership', async () => {
@@ -2992,8 +2997,9 @@ describe('riderActions', () => {
       expect(result.error).toBe('upsert failed');
     });
 
-    it('should still succeed when delete old rows fails (best-effort)', async () => {
-      mockRejectFlow({ deleteResult: Promise.reject(new Error('delete failed')) });
+    it('should still succeed when the retention sweep fails (best-effort)', async () => {
+      mockRejectFlow();
+      mocks.mockRpc.mockResolvedValueOnce({ error: { message: 'purge failed' } });
 
       const result = await rejectOffer('valid_token', VALID_ORDER_ID);
 

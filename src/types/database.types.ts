@@ -1206,13 +1206,16 @@ isOneToOne: false
 "purge_old_rider_locations":
 { Args: Record<PropertyKey, never>; Returns: number
                            },
+"purge_rider_offer_rejections":
+{ Args: { "p_cutoff": string }; Returns: number
+                           },
 "record_pickup_code_failure":
 { Args: { "p_lockout_seconds": number,"p_max_attempts": number,"p_order_id": string,"p_restaurant_id": string }; Returns: {
               "attempts": number,"locked_until": string
             }[]
                            },
 "record_rider_location":
-{ Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_rider_id": string }; Returns: undefined
+{ Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_restaurant_id": string,"p_rider_id": string }; Returns: undefined
                            },
 "redeem_rider_join_code":
 { Args: { "p_code_hash": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {

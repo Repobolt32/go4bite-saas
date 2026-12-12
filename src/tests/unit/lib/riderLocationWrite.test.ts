@@ -180,6 +180,29 @@ describe('recordRiderLocation', () => {
     );
   });
 
+  it('does not apply the previous tenant fix as a velocity anchor after a switch', async () => {
+    const beforeJoin = new Date(Date.now() - 10 * 60_000).toISOString();
+    const joinedAt = new Date(Date.now() - 9 * 60_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      {
+        data: {
+          current_location: { lat: 0, lng: 0 },
+          location_updated_at: beforeJoin,
+          rider_memberships: [
+            { restaurant_id: TENANT_ID, status: 'active', joined_at: joinedAt },
+          ],
+        },
+        error: null,
+      },
+    );
+
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
+
+    expect(result).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalled();
+  });
+
   it('refuses to write without a tenant', async () => {
     const orders = ordersQuery({ data: [], error: null });
     routeTables(orders);

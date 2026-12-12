@@ -1064,8 +1064,16 @@ export async function getRiderStats(riderId: string, sessionToken?: string) {
     };
   }
 
+  const tenantId = riderCheck.membership?.restaurantId;
+  if (!tenantId) {
+    return {
+      totalDeliveries: 0, totalEarnings: 0, todayDeliveries: 0, todayEarnings: 0,
+      todayDistanceKm: 0, weekDeliveries: 0, weekEarnings: 0,
+    };
+  }
+
   try {
-    return await computeRiderStats(riderId);
+    return await computeRiderStats(riderId, tenantId);
   } catch (err) {
     logger.error('[RiderActions] getRiderStats fallback:', err);
     return {
@@ -1076,7 +1084,7 @@ export async function getRiderStats(riderId: string, sessionToken?: string) {
 }
 
 /** Post-auth stats computation (extracted so getRiderDashboardData can reuse it). */
-async function computeRiderStats(riderId: string) {
+async function computeRiderStats(riderId: string, tenantId: string) {
   const { data: rider, error: riderError } = await supabaseAdmin
     .from('riders')
     .select('total_deliveries, total_earnings')
@@ -1106,6 +1114,7 @@ async function computeRiderStats(riderId: string) {
     .select('rider_earning, distance_km, delivered_at')
     .is('deleted_at', null)
     .eq('rider_id', riderId)
+    .eq('restaurant_id', tenantId)
     .eq('order_status', 'delivered')
     .gte('delivered_at', weekStartIso);
 
@@ -1185,11 +1194,12 @@ function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, 
   return out;
 }
 
-async function fetchActiveOrders(riderId: string): Promise<Record<string, unknown>[]> {
+async function fetchActiveOrders(riderId: string, tenantId: string): Promise<Record<string, unknown>[]> {
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select(RIDER_ACTIVE_ORDER_COLUMNS)
     .eq('rider_id', riderId)
+    .eq('restaurant_id', tenantId)
     .not('order_status', 'in', '("delivered","cancelled")')
     .order('rider_accepted_at', { ascending: true })
     .limit(2);
@@ -1217,8 +1227,11 @@ export async function getRiderActiveOrders(riderId: string, sessionToken?: strin
   const active = await verifyRiderExists(riderId, sessionToken);
   if (!active.success) return { data: [], authExpired: true };
 
+  const tenantId = active.membership?.restaurantId;
+  if (!tenantId) return { data: [], authExpired: false };
+
   try {
-    return { data: await fetchActiveOrders(riderId) };
+    return { data: await fetchActiveOrders(riderId, tenantId) };
   } catch (err) {
     logger.error('[RiderActions] getRiderActiveOrders fallback:', err);
     return { data: [] };
@@ -1267,10 +1280,27 @@ export async function getRiderDashboardData(sessionToken: string, riderId: strin
     return { success: false, authExpired: true };
   }
 
+  // S2-11: dashboard stats/orders are scoped to the rider's active tenant so a
+  // switch can never count the previous restaurant's deliveries.
+  const tenantId = await riderActiveTenantId(riderId);
+  if (!tenantId) {
+    return {
+      success: true,
+      authExpired: false,
+      stats: {
+        totalDeliveries: 0, totalEarnings: 0, todayDeliveries: 0, todayEarnings: 0,
+        todayDistanceKm: 0, weekDeliveries: 0, weekEarnings: 0,
+      },
+      activeOrders: [],
+      pendingReturns: [],
+      penaltyNotice: null,
+    };
+  }
+
   const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult] =
     await Promise.allSettled([
-      withTimeout(computeRiderStats(riderId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
-      withTimeout(fetchActiveOrders(riderId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
+      withTimeout(computeRiderStats(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
+      withTimeout(fetchActiveOrders(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
       withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
       withTimeout(
         fetchRiderWeekReturns(riderId, currentWeekStartIso()),
@@ -1319,10 +1349,14 @@ export async function getRiderActiveOrder(riderId: string, sessionToken?: string
   const active = await verifyRiderExists(riderId, sessionToken);
   if (!active.success) return null;
 
+  const tenantId = active.membership?.restaurantId;
+  if (!tenantId) return null;
+
   const { data } = await supabaseAdmin
     .from('orders')
     .select(RIDER_ACTIVE_ORDER_COLUMNS)
     .eq('rider_id', riderId)
+    .eq('restaurant_id', tenantId)
     .not('order_status', 'in', '("delivered","cancelled")')
     .limit(2);
   // If batch mode is removed or frontend expects a single active order,
@@ -1505,8 +1539,13 @@ export async function rejectOffer(sessionToken: string, orderId: string): Promis
     }
 
     try {
+      // Global retention sweep: cooldown rows are only bookkeeping, and a
+      // tenant-scoped delete would leave inactive tenants' rows forever.
       const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      await tenantDb(tenantId).delete('rider_offer_rejections').lt('rejected_at', cutoff);
+      const { error: purgeError } = await supabaseAdmin.rpc('purge_rider_offer_rejections', {
+        p_cutoff: cutoff,
+      });
+      if (purgeError) logger.warn('purge_rider_offer_rejections failed:', purgeError.message);
     } catch {
       // best-effort
     }

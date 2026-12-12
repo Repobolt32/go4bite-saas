@@ -141,3 +141,38 @@ REVOKE ALL ON FUNCTION public.record_rider_location(UUID, UUID, DOUBLE PRECISION
   FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.record_rider_location(UUID, UUID, DOUBLE PRECISION, DOUBLE PRECISION, JSONB)
   TO service_role;
+
+-- ---------------------------------------------------------------------------
+-- 3. Global retention sweep for offer rejections.
+--
+--    The old code deleted stale cooldown rows globally on every reject. Once
+--    rows are tenant-scoped, a rider who never returns to a tenant would leave
+--    that tenant's rows behind forever. Keep a service-role-only maintenance
+--    RPC so the 24h retention still holds across tenants (and for legacy
+--    NULL-tenant rows). It deletes cooldown bookkeeping only; no tenant data is
+--    exposed or rewritten.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.purge_rider_offer_rejections(p_cutoff TIMESTAMPTZ)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  removed integer;
+BEGIN
+  IF p_cutoff IS NULL THEN
+    RAISE EXCEPTION 'purge_rider_offer_rejections: p_cutoff is required';
+  END IF;
+
+  DELETE FROM public.rider_offer_rejections
+  WHERE rejected_at < p_cutoff;
+  GET DIAGNOSTICS removed = ROW_COUNT;
+  RETURN removed;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.purge_rider_offer_rejections(TIMESTAMPTZ)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.purge_rider_offer_rejections(TIMESTAMPTZ)
+  TO service_role;

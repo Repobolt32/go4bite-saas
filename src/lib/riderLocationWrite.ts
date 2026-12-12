@@ -47,7 +47,7 @@ export async function recordRiderLocation(
   try {
     const { data: rider, error: riderError } = await supabaseAdmin
       .from('riders')
-      .select('current_location, location_updated_at')
+      .select('current_location, location_updated_at, rider_memberships(restaurant_id, status, joined_at)')
       .eq('id', riderId)
       .maybeSingle();
 
@@ -60,9 +60,25 @@ export async function recordRiderLocation(
     const prevLat = previous?.lat;
     const prevLng = previous?.lng;
     const prevStamp = rider?.location_updated_at;
+
+    // S2-11: the trusted fix is global identity state. When the rider has just
+    // switched restaurants, the old tenant's last fix is not a valid velocity
+    // anchor for the new tenant's first ping.
+    const memberships = (rider as {
+      rider_memberships?: { restaurant_id?: unknown; status?: unknown; joined_at?: unknown }[];
+    } | null)?.rider_memberships;
+    const activeMembership = (memberships ?? []).find(
+      (m) => m.restaurant_id === tenantId && m.status === 'active',
+    );
+    const joinedMs = typeof activeMembership?.joined_at === 'string'
+      ? Date.parse(activeMembership.joined_at)
+      : NaN;
+
     if (typeof prevLat === 'number' && typeof prevLng === 'number' && Number.isFinite(prevLat) && Number.isFinite(prevLng)) {
       const prevMs = typeof prevStamp === 'string' ? Date.parse(prevStamp) : NaN;
-      if (Number.isFinite(prevMs)) {
+      const previousFixPredatesMembership =
+        Number.isFinite(prevMs) && Number.isFinite(joinedMs) && prevMs < joinedMs;
+      if (Number.isFinite(prevMs) && !previousFixPredatesMembership) {
         const elapsedHours = (Date.now() - prevMs) / 3_600_000;
         const km = haversineKm({ lat: prevLat, lng: prevLng }, { lat, lng });
         const impossible =
