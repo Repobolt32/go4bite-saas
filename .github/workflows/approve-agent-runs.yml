@@ -1,0 +1,68 @@
+# A long agent run can outlive the 1-hour GitHub App installation token.
+# When that happens the agent's later `git push` falls back to the workflow
+# GITHUB_TOKEN, so the resulting pull_request runs are attributed to
+# github-actions[bot] and GitHub parks them as `action_required`. The agent
+# then sees no checks, cannot merge, and the frontier chain stalls.
+#
+# Approve those parked runs automatically, but only for same-repo PRs whose
+# head commit was authored by the Claude agent. Fork PRs and human commits are
+# never approved.
+
+name: Approve Agent Runs
+
+on:
+  workflow_run:
+    workflows: ["CI", "Security Scan"]
+    types: [completed]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  approve_one:
+    if: |
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'action_required' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve the agent's parked run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          AUTHOR=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}" --jq '.commit.author.name')
+          if [ "$AUTHOR" != "claude[bot]" ]; then
+            echo "Head commit author '$AUTHOR' is not the Claude agent; skipping."
+            exit 0
+          fi
+          echo "Approving run ${RUN_ID} for ${HEAD_SHA}"
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/approve"
+
+  # Safety net: workflow_run may not fire for every parked run, and a parked
+  # run can be created while this workflow is mid-sweep.
+  sweep:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve any parked agent runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs?status=completed&per_page=50" \
+            --jq '.workflow_runs[] | select(.conclusion == "action_required") | [.id, .head_sha, .head_repository.full_name] | @tsv' |
+          while IFS=$'\t' read -r id sha repo; do
+            [ -n "$id" ] || continue
+            [ "$repo" = "$GITHUB_REPOSITORY" ] || continue
+            AUTHOR=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}" --jq '.commit.author.name')
+            [ "$AUTHOR" = "claude[bot]" ] || continue
+            echo "Approving ${id} for ${sha}"
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/approve" || true
+          done

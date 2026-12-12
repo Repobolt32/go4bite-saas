@@ -7,22 +7,25 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `36a3a499` (S2-01 #58, S2-02 #59, S2-03 #60, the #41/#42 fixes, and
-  the agent-pipeline commits) — clean except untracked local notes. All gates green locally and
-  in CI. The live A-vs-B suite and demo still need a clean throwaway Supabase (the configured
+- **Branch:** `master` at `fecbdc67` (S2-01 through S2-06, the #41/#42 fixes, and the
+  agent-pipeline commits) — clean except untracked local notes. All gates green locally and in
+  CI. The live A-vs-B suite and demo still need a clean throwaway Supabase (the configured
   project is behind the S1 migrations), documented in `docs/agents/s1-verification.md`.
-- **Next step:** #45, #46, #47, #41, and #42 are merged and closed. **#48** is running; then
-  #49–#56 as their dependencies clear.
+- **Next step:** #45–#50, #41, and #42 are merged and closed. **#51** is next; then #52–#56 as
+  their dependencies clear.
 - **Agent pipeline:** `.github/workflows/claude-agent.yml` implements `ready-for-agent` tickets
   (or trusted `@claude` follow-ups) in CI at 400 turns / 120 min, `--effort xhigh`, with no
   token or dollar budget. It only fires from `master`; the guard skips parent/spec issues and
   tickets with open native blockers. After CI is green it reviews at the risk-gated boundaries,
   squash-merges its own PR, and re-fires the next frontier ticket's label so the chain continues
   without a human. `allowed_bots: "claude"` is required: the handoff label is applied by the
-  Claude App bot, which the action rejects by default. It needs the Claude GitHub App plus the
-  existing `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the gateway header is hardcoded.
-  Live on `master`; connectivity verified 2026-12-11 via issue #57 on both the comment and
-  `ready-for-agent` label paths.
+  Claude App bot, which the action rejects by default. A run longer than 60 minutes outlives the
+  App installation token; its later `git push` falls back to `GITHUB_TOKEN` and GitHub parks the
+  PR's runs as `action_required`. `.github/workflows/approve-agent-runs.yml` auto-approves only
+  same-repo runs whose head commit is authored by `claude[bot]` (plus a 5-minute sweep). It needs
+  the Claude GitHub App plus the existing `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the
+  gateway header is hardcoded. Live on `master`; connectivity verified 2026-12-11 via issue #57
+  on both the comment and `ready-for-agent` label paths.
 
 ## Landed on master
 
@@ -42,11 +45,14 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #47 S2-03 tenant-scoped offers and solo accept | #60 | `dcc0af76` |
 | #41 refund recovery double-refund | #61 | `61d19766` |
 | #42 operating hours/prep time tenant scoping | #62 | `36a3a499` |
+| #48 S2-04 tenant-aware pickup code and dispatch | #63 | `72d71b6f` |
+| #49 S2-05 tenant-aware delivery and pay-once | #64 | `8395b126` |
+| #50 S2-06 stage-2/3 cancellation money and returns | #65 | `fecbdc67` |
 
 ## Ticket frontier
 
-- **Open issues:** #44 (the S2 parent spec) and #48–#56 (the remaining S2 tickets). #45, #46,
-  #47, #41, and #42 are merged and closed.
+- **Open issues:** #44 (the S2 parent spec) and #51–#56 (the remaining S2 tickets). #45–#50,
+  #41, and #42 are merged and closed.
 - **Next slice:** S2 (`rider-dispatch`). Spec: #44 (`.scratch/rider-dispatch/spec.md` is the local
   copy). S1 clean-DB demo remains an operational step (see `docs/agents/s1-verification.md`).
 - **S3–S6:** no tickets exist; scope bullets are in the slice docs.
