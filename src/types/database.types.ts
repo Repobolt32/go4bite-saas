@@ -785,17 +785,23 @@ isOneToOne: false
                   ]
                 },"rider_locations": {
                   Row: {
-                    "created_at": string,"id": string,"lat": number | null,"lng": number | null,"location": NonNullable<Json>,"rider_id": string | null
+                    "created_at": string,"id": string,"lat": number | null,"lng": number | null,"location": NonNullable<Json>,"restaurant_id": string | null,"rider_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location": NonNullable<Json>,"rider_id"?: string | null
+                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location": NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
                   }
                   Update: {
-                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location"?: NonNullable<Json>,"rider_id"?: string | null
+                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location"?: NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
                   }
                   Relationships: [
                     {
+      foreignKeyName: "rider_locations_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "rider_locations_rider_id_fkey"
       columns: ["rider_id"]
 isOneToOne: false
@@ -843,14 +849,14 @@ isOneToOne: false
                   ]
                 },"rider_offer_rejections": {
                   Row: {
-                    "order_id": string,"rejected_at": string,"rider_id": string
+                    "order_id": string,"rejected_at": string,"restaurant_id": string | null,"rider_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "order_id": string,"rejected_at"?: string,"rider_id": string
+                    "order_id": string,"rejected_at"?: string,"restaurant_id"?: string | null,"rider_id": string
                   }
                   Update: {
-                    "order_id"?: string,"rejected_at"?: string,"rider_id"?: string
+                    "order_id"?: string,"rejected_at"?: string,"restaurant_id"?: string | null,"rider_id"?: string
                   }
                   Relationships: [
                     {
@@ -870,6 +876,12 @@ isOneToOne: false
       columns: ["order_id"]
 isOneToOne: false
       referencedRelation: "orders_tracking"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_offer_rejections_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
       referencedColumns: ["id"]
     },{
       foreignKeyName: "rider_offer_rejections_rider_id_fkey"

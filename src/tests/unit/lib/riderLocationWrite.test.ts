@@ -38,6 +38,8 @@ function routeTables(ordersBuilder: Record<string, unknown>, rider: QueryResult 
   );
 }
 
+const TENANT_ID = '11111111-1111-4111-8111-111111111111';
+
 const ROUTE = encodePolyline([
   { lat: 24.78, lng: 85.0 },
   { lat: 24.79, lng: 85.01 },
@@ -53,10 +55,11 @@ describe('recordRiderLocation', () => {
   it('calls the RPC with no stamps when the rider has no active order', async () => {
     routeTables(ordersQuery({ data: [], error: null }));
 
-    const result = await recordRiderLocation('rider-1', 24.79, 85.01);
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_restaurant_id: TENANT_ID,
       p_rider_id: 'rider-1',
       p_lat: 24.79,
       p_lng: 85.01,
@@ -72,10 +75,11 @@ describe('recordRiderLocation', () => {
       }),
     );
 
-    const result = await recordRiderLocation('rider-1', 24.78, 85.0);
+    const result = await recordRiderLocation('rider-1', 24.78, 85.0, TENANT_ID);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_restaurant_id: TENANT_ID,
       p_rider_id: 'rider-1',
       p_lat: 24.78,
       p_lng: 85.0,
@@ -91,7 +95,7 @@ describe('recordRiderLocation', () => {
       }),
     );
 
-    await recordRiderLocation('rider-1', 24.79, 85.01);
+    await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
 
     expect(hoisted.rpc).toHaveBeenCalledWith(
       'record_rider_location',
@@ -111,10 +115,11 @@ describe('recordRiderLocation', () => {
     const km = haversineKm({ lat: 24.78, lng: 85.0 }, { lat: 24.8, lng: 85.02 }) * ROAD_FACTOR_KM;
     const expectedEta = Math.max(1, Math.ceil((km / avgSpeedKmh) * 60));
 
-    const result = await recordRiderLocation('rider-1', 24.78, 85.0);
+    const result = await recordRiderLocation('rider-1', 24.78, 85.0, TENANT_ID);
 
     expect(result).toEqual({ success: true });
     expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_restaurant_id: TENANT_ID,
       p_rider_id: 'rider-1',
       p_lat: 24.78,
       p_lng: 85.0,
@@ -133,7 +138,7 @@ describe('recordRiderLocation', () => {
     const km = haversineKm({ lat: 24.78, lng: 85.0 }, { lat: 24.8, lng: 85.02 }) * ROAD_FACTOR_KM;
     const expectedEta = Math.max(1, Math.ceil((km / 22) * 60));
 
-    await recordRiderLocation('rider-1', 24.78, 85.0);
+    await recordRiderLocation('rider-1', 24.78, 85.0, TENANT_ID);
 
     expect(hoisted.rpc).toHaveBeenCalledWith(
       'record_rider_location',
@@ -146,7 +151,7 @@ describe('recordRiderLocation', () => {
   it('returns an error when the active-order read fails', async () => {
     routeTables(ordersQuery({ data: null, error: { message: 'read boom' } }));
 
-    const result = await recordRiderLocation('rider-1', 24.79, 85.01);
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
 
     expect(result).toEqual({ success: false, error: 'read boom' });
     expect(hoisted.rpc).not.toHaveBeenCalled();
@@ -156,9 +161,38 @@ describe('recordRiderLocation', () => {
     routeTables(ordersQuery({ data: [], error: null }));
     hoisted.rpc.mockResolvedValueOnce({ error: { message: 'rpc boom' } });
 
-    const result = await recordRiderLocation('rider-1', 24.79, 85.01);
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
 
     expect(result).toEqual({ success: false, error: 'rpc boom' });
+  });
+
+  it('reads active orders and writes the location with the tenant', async () => {
+    const orders = ordersQuery({ data: [], error: null });
+    routeTables(orders);
+
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
+
+    expect(result).toEqual({ success: true });
+    expect(orders.eq as ReturnType<typeof vi.fn>).toHaveBeenCalledWith('restaurant_id', TENANT_ID);
+    expect(hoisted.rpc).toHaveBeenCalledWith(
+      'record_rider_location',
+      expect.objectContaining({ p_restaurant_id: TENANT_ID }),
+    );
+  });
+
+  it('refuses to write without a tenant', async () => {
+    const orders = ordersQuery({ data: [], error: null });
+    routeTables(orders);
+
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, '');
+
+    expect(result).toEqual({
+      success: false,
+      rejected: true,
+      error: 'No active restaurant membership',
+    });
+    expect(hoisted.from).not.toHaveBeenCalled();
+    expect(hoisted.rpc).not.toHaveBeenCalled();
   });
 });
 

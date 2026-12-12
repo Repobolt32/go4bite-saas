@@ -156,6 +156,7 @@ describe('RiderDashboardPage', () => {
         name: riderSession.name,
         phone: riderSession.phone,
         is_online: false,
+        restaurantId: 'tenant-a',
       },
       token: riderSession.token,
     });
@@ -324,6 +325,7 @@ describe('RiderDashboardPage', () => {
         name: riderSession.name,
         phone: riderSession.phone,
         is_online: true,
+        restaurantId: 'tenant-a',
       },
       token: riderSession.token,
     });
@@ -583,72 +585,65 @@ describe('RiderDashboardPage', () => {
   });
 
   // ─── Cache & Skeleton (RD-7, RD-8, RD-9, RD-10) ───────────────────
-  it('seeds the screen from sessionStorage cache instantly (before getRiderSession answers)', async () => {
-    sessionStorage.setItem('rider_dash_cache', JSON.stringify({
-      rider: { id: 'cached-id', name: 'Cached Rider', phone: '9' },
-      stats: null, activeOrders: [], savedAt: Date.now(),
-    }));
-    mocks.getRiderSession.mockReturnValue(new Promise(() => {})); // never answers
-    render(<RiderDashboardPage />);
-    expect(await screen.findByText(/Hi, Cached Rider/)).toBeInTheDocument();
-    expect(screen.getByTestId('terminal-view')).toBeInTheDocument();
-  });
-
   it('no cache and pending session -> skeleton, not blank (RD-8)', async () => {
     mocks.getRiderSession.mockReturnValue(new Promise(() => {}));
     render(<RiderDashboardPage />);
     expect(screen.getByText(/Loading your dashboard/)).toBeInTheDocument();
   });
 
-  it('successful refresh persists the cache; logout clears it (RD-9, RD-10)', async () => {
+  it('RD-7: hydrates stats from the active tenant cache after session resolution', async () => {
+    const cachedStats = { totalDeliveries: 10, totalEarnings: 1000 };
+    sessionStorage.setItem('rider_dash_cache:t:tenant-a', JSON.stringify({
+      rider: { id: riderSession.id, name: riderSession.name, phone: riderSession.phone },
+      stats: cachedStats,
+      savedAt: Date.now(),
+    }));
+    // Keep the live refresh pending so the cached stats stay on screen.
+    mocks.getRiderDashboardData.mockReturnValue(new Promise(() => {}));
+
+    render(<RiderDashboardPage />);
+
+    await waitFor(() => expect(terminalViewProps.current?.stats).toEqual(cachedStats));
+    expect(screen.getByText(/Hi, Test Rider/)).toBeInTheDocument();
+  });
+
+  it('S2-11: a cache written for another tenant is never read', async () => {
+    sessionStorage.setItem('rider_dash_cache:t:tenant-b', JSON.stringify({
+      rider: { id: riderSession.id, name: 'Other Tenant Rider', phone: '9' },
+      stats: { totalDeliveries: 999, totalEarnings: 99999 },
+      savedAt: Date.now(),
+    }));
+    mocks.getRiderDashboardData.mockReturnValue(new Promise(() => {}));
+
+    render(<RiderDashboardPage />);
+
+    await screen.findByTestId('terminal-view');
+    // tenant-b stats must not hydrate; the refresh is still pending so stats stay null.
+    expect(terminalViewProps.current?.stats).toBeNull();
+    expect(screen.queryByText(/Other Tenant Rider/)).not.toBeInTheDocument();
+  });
+
+  it('successful refresh persists under the tenant key; logout clears every cache', async () => {
     render(<RiderDashboardPage />);
     await screen.findByTestId('terminal-view');
-    await waitFor(() => expect(sessionStorage.getItem('rider_dash_cache')).not.toBeNull());
-    const raw = sessionStorage.getItem('rider_dash_cache');
+    await waitFor(() =>
+      expect(sessionStorage.getItem('rider_dash_cache:t:tenant-a')).not.toBeNull(),
+    );
+    const raw = sessionStorage.getItem('rider_dash_cache:t:tenant-a');
     expect(raw).not.toBeNull();
     const parsed = JSON.parse(raw!);
     expect(parsed.rider.name).toBe('Test Rider');
-    // RD-9: token must never be in cache
+    // Token must never be in cache.
     expect(raw).not.toContain(riderSession.token);
     expect(parsed.rider.token).toBeUndefined();
 
+    sessionStorage.setItem('rider_dash_cache:t:tenant-b', '{}');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Logout' })); });
-    expect(sessionStorage.getItem('rider_dash_cache')).toBeNull();
+    expect(sessionStorage.getItem('rider_dash_cache:t:tenant-a')).toBeNull();
+    expect(sessionStorage.getItem('rider_dash_cache:t:tenant-b')).toBeNull();
   });
 
-  it('RD-7: stale-then-fresh convergence (cached values display, then swap to fresh on session resolution/refresh)', async () => {
-    sessionStorage.setItem('rider_dash_cache', JSON.stringify({
-      rider: { id: 'cached-id', name: 'Cached Rider', phone: '9' },
-      stats: { totalDeliveries: 10, totalEarnings: 1000 },
-      activeOrders: [],
-      savedAt: Date.now(),
-    }));
-
-    let resolveSession!: (val: unknown) => void;
-    mocks.getRiderSession.mockReturnValue(new Promise((resolve) => { resolveSession = resolve; }));
-
-    render(<RiderDashboardPage />);
-    // Initial paint shows cached name
-    expect(await screen.findByText(/Hi, Cached Rider/)).toBeInTheDocument();
-
-    // Now session check resolves with fresh rider
-    await act(async () => {
-      resolveSession({
-        success: true,
-        rider: { id: riderSession.id, name: riderSession.name, phone: riderSession.phone },
-        token: riderSession.token,
-      });
-    });
-
-    // Converges to fresh server rider
-    expect(await screen.findByText(/Hi, Test Rider/)).toBeInTheDocument();
-  });
-
-  it('RD-9: while placeholder rider (token empty) is displayed, no authenticated calls are made', async () => {
-    sessionStorage.setItem('rider_dash_cache', JSON.stringify({
-      rider: { id: 'cached-id', name: 'Cached Rider', phone: '9' },
-      stats: null, activeOrders: [], savedAt: Date.now(),
-    }));
+  it('RD-9: while the session is pending, no authenticated calls are made', async () => {
     mocks.getRiderSession.mockReturnValue(new Promise(() => {})); // pending
 
     vi.useFakeTimers();
@@ -664,17 +659,17 @@ describe('RiderDashboardPage', () => {
     }
   });
 
-  it('RD-10: failed mount session check clears cache and redirects', async () => {
-    sessionStorage.setItem('rider_dash_cache', JSON.stringify({
+  it('RD-10: failed mount session check clears every tenant cache and redirects', async () => {
+    sessionStorage.setItem('rider_dash_cache:t:tenant-a', JSON.stringify({
       rider: { id: 'cached-id', name: 'Cached Rider', phone: '9' },
-      stats: null, activeOrders: [], savedAt: Date.now(),
+      stats: null, savedAt: Date.now(),
     }));
     mocks.getRiderSession.mockResolvedValue({ success: false });
 
     render(<RiderDashboardPage />);
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith('/rider/login');
-      expect(sessionStorage.getItem('rider_dash_cache')).toBeNull();
+      expect(sessionStorage.getItem('rider_dash_cache:t:tenant-a')).toBeNull();
     });
   });
 
@@ -687,14 +682,13 @@ describe('RiderDashboardPage', () => {
       rider_earning: 45, lat: 1, lng: 2, manual_dispatch: true,
       batch_id: 'b1', batch_index: 1, rider_accepted_at: null,
     };
-    sessionStorage.setItem('rider_dash_cache', JSON.stringify({
-      rider: { id: 'cached-id', name: 'Cached Rider', phone: '9' },
+    sessionStorage.setItem('rider_dash_cache:t:tenant-a', JSON.stringify({
+      rider: { id: riderSession.id, name: riderSession.name, phone: '9' },
       stats: null, activeOrders: [staleOrder], savedAt: Date.now(),
     }));
-    mocks.getRiderSession.mockReturnValue(new Promise(() => {})); // never answers
 
     render(<RiderDashboardPage />);
-    expect(await screen.findByText(/Hi, Cached Rider/)).toBeInTheDocument();
+    await screen.findByTestId('terminal-view');
     expect(terminalViewProps.current?.activeOrders).toEqual([]);
   });
 

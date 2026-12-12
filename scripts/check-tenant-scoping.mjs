@@ -23,6 +23,9 @@ const TENANT_TABLES = [
   // S2 rider membership: both tables carry restaurant_id.
   'rider_join_codes',
   'rider_memberships',
+  // S2 location/rejection: rows carry the rider's active tenant.
+  'rider_locations',
+  'rider_offer_rejections',
   // S2 settlement: rows are keyed (restaurant_id, rider_id, week_start).
   'rider_settlements',
   'taxes',
@@ -38,6 +41,7 @@ const TENANT_RPCS = [
   'disconnect_rider_membership',
   'dispatch_pickup_order',
   'record_pickup_code_failure',
+  'record_rider_location',
   'redeem_rider_join_code',
   'settle_rider_week',
   'verify_delivery_code',

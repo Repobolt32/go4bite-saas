@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { decodePolyline, remainingEtaMinutes } from '@/lib/polyline';
 import { ASSUMED_TWO_WHEELER_KMPH, ROAD_FACTOR_KM, haversineKm } from '@/lib/batch';
@@ -37,7 +38,12 @@ export async function recordRiderLocation(
   riderId: string,
   lat: number,
   lng: number,
+  tenantId: string,
 ): Promise<RiderLocationWriteResult> {
+  if (typeof tenantId !== 'string' || tenantId.trim() === '') {
+    return { success: false, rejected: true, error: 'No active restaurant membership' };
+  }
+
   try {
     const { data: rider, error: riderError } = await supabaseAdmin
       .from('riders')
@@ -80,6 +86,7 @@ export async function recordRiderLocation(
       .from('orders')
       .select('id, route_polyline, duration_seconds, distance_km, lat, lng')
       .eq('rider_id', riderId)
+      .eq('restaurant_id', tenantId)
       .eq('order_status', 'out_for_delivery');
 
     if (readError) {
@@ -113,7 +120,9 @@ export async function recordRiderLocation(
       return [];
     });
 
-    const { error: rpcError } = await supabaseAdmin.rpc('record_rider_location', {
+    // tenantDb injects p_restaurant_id; the RPC re-asserts the rider's active
+    // membership and stamps only this tenant's orders.
+    const { error: rpcError } = await tenantDb(tenantId).rpc('record_rider_location', {
       p_rider_id: riderId,
       p_lat: lat,
       p_lng: lng,

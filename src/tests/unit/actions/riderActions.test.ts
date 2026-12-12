@@ -336,6 +336,19 @@ describe('riderActions', () => {
     return { select: () => chain };
   }
 
+  /**
+   * The rejection cooldown read goes through tenantDb, which adds a
+   * restaurant_id predicate before the rider predicate. The builder is
+   * thenable so `await ...eq(...).eq(...)` resolves.
+   */
+  function mockRejectionQuery(data: unknown) {
+    const chain: Record<string, unknown> = {
+      eq: () => chain,
+    };
+    chain.then = (resolve: (v: unknown) => void) => resolve({ data, error: null });
+    return { select: () => chain };
+  }
+
   // Helper: prepend verifyRiderExists mock to a mockFrom chain
   function mockRiderExists() {
     return mocks.mockFrom.mockReturnValueOnce(mockRiderQuery);
@@ -510,6 +523,7 @@ describe('riderActions', () => {
         name: 'Test Rider',
         phone: '9999999999',
         is_online: false,
+        restaurantId: null,
       });
       expect(result.token).toBe('signed_token_123');
     });
@@ -534,8 +548,36 @@ describe('riderActions', () => {
         name: 'Test Rider',
         phone: '9999999999',
         is_online: true,
+        restaurantId: null,
       });
       expect(result.token).toBe('signed_token_123');
+    });
+
+    it('getRiderSession returns the active membership tenant for tenant-keyed caches', async () => {
+      authMocks.verifyRiderSession.mockResolvedValueOnce({
+        success: true,
+        session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999' },
+      });
+      mocks.mockVerifyRiderToken.mockResolvedValueOnce({
+        success: true,
+        session: { id: VALID_RIDER_ID, name: 'Test Rider', phone: '9999999999' },
+      });
+      cookiesMocks.get.mockReturnValueOnce({ value: 'signed_token_123' });
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: {
+          is_online: true,
+          rider_memberships: [
+            { id: 'membership-a', restaurant_id: TENANT_A, status: 'active' },
+            { id: 'membership-old', restaurant_id: TENANT_B, status: 'disconnected' },
+          ],
+        },
+        error: null,
+      });
+
+      const result = await getRiderSession();
+
+      expect(result.success).toBe(true);
+      expect(result.rider?.restaurantId).toBe(TENANT_A);
     });
 
     it('getRiderSession fails when there is no valid cookie session', async () => {
@@ -1682,16 +1724,42 @@ describe('riderActions', () => {
       expect(result.error).toBe('Unauthorized: rider session does not match');
     });
 
-    it('should write through the shared recordRiderLocation writer with a valid session', async () => {
+    it('should write through the shared recordRiderLocation writer with the active tenant', async () => {
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: {
+          id: VALID_RIDER_ID,
+          rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }],
+        },
+        error: null,
+      });
       writeMocks.recordRiderLocation.mockResolvedValueOnce({ success: true });
 
       const result = await updateLocation('valid_token', VALID_RIDER_ID, 28.6139, 77.209);
 
       expect(result.success).toBe(true);
-      expect(writeMocks.recordRiderLocation).toHaveBeenCalledWith(VALID_RIDER_ID, 28.6139, 77.209);
+      expect(writeMocks.recordRiderLocation).toHaveBeenCalledWith(
+        VALID_RIDER_ID,
+        28.6139,
+        77.209,
+        TENANT_A,
+      );
+    });
+
+    it('refuses to write without an active membership', async () => {
+      const result = await updateLocation('valid_token', VALID_RIDER_ID, 28.6139, 77.209);
+
+      expect(result).toEqual({ success: false, error: 'No active restaurant membership' });
+      expect(writeMocks.recordRiderLocation).not.toHaveBeenCalled();
     });
 
     it('should surface the shared writer error when the write fails', async () => {
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: {
+          id: VALID_RIDER_ID,
+          rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }],
+        },
+        error: null,
+      });
       writeMocks.recordRiderLocation.mockResolvedValueOnce({ success: false, error: 'DB down' });
 
       const result = await updateLocation('valid_token', VALID_RIDER_ID, 28.6139, 77.209);
@@ -2354,7 +2422,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(mockOrders))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery([]));
 
       const result = await getUnassignedOrders('valid_token');
 
@@ -2367,7 +2435,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery([]))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery([]));
 
       const result = await getUnassignedOrders('valid_token');
 
@@ -2406,7 +2474,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery([freshOrder, staleOrder]))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery([]));
 
       const result = await getUnassignedOrders('valid_token');
 
@@ -2476,7 +2544,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery([]));
 
       const result = await getOffersForRider('valid_token');
 
@@ -2502,7 +2570,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: active, error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery([]));
 
       const result = await getOffersForRider('valid_token');
 
@@ -2536,7 +2604,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: rejections, error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery(rejections));
 
       const result = await getOffersForRider('valid_token');
 
@@ -2555,7 +2623,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: rejections, error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery(rejections));
 
       const result = await getOffersForRider('valid_token');
 
@@ -2572,7 +2640,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery([]));
 
       const result = await getOffersForRider('valid_token');
 
@@ -2611,7 +2679,7 @@ describe('riderActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
         .mockReturnValueOnce(mockCandidateQuery(candidates))
-        .mockReturnValueOnce({ select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) });
+        .mockReturnValueOnce(mockRejectionQuery([]));
 
       const result = await getOffersForRider('valid_token');
 
@@ -2660,11 +2728,12 @@ describe('riderActions', () => {
         return chain;
       };
 
-      const rejectionChain = {
-        select: () => ({
-          eq: () => Promise.resolve({ data: [], error: null }),
-        }),
+      const rejectionChain: Record<string, unknown> = {
+        select: () => rejectionChain,
+        eq: () => rejectionChain,
       };
+      rejectionChain.then = (resolve: (v: unknown) => void) =>
+        resolve({ data: [], error: null });
 
       mocks.mockFrom.mockImplementation((table: string) => {
         if (table === 'riders') return riderChain;
@@ -2806,15 +2875,95 @@ describe('riderActions', () => {
 
   // ─── rejectOffer ───────────────────────────────────────────────
   describe('rejectOffer', () => {
-    it('should upsert rejection and delete old rows on valid input', async () => {
-      mocks.mockFrom
-        .mockReturnValueOnce({ upsert: () => Promise.resolve({ error: null }) })
-        .mockReturnValueOnce({ delete: () => ({ lt: () => Promise.resolve({ error: null }) }) });
+    let upsertSpy: ReturnType<typeof vi.fn>;
+    let deleteSpy: ReturnType<typeof vi.fn>;
+
+    function mockRejectFlow(options: {
+      membership?: unknown;
+      order?: unknown;
+      upsertError?: { message: string } | null;
+      deleteResult?: Promise<unknown>;
+    } = {}) {
+      upsertSpy = vi.fn(() => Promise.resolve({ error: options.upsertError ?? null }));
+      deleteSpy = vi.fn(() => options.deleteResult ?? Promise.resolve({ error: null }));
+
+      const membership =
+        options.membership === undefined
+          ? [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }]
+          : options.membership;
+
+      mocks.mockFrom.mockImplementation((table: string) => {
+        if (table === 'riders') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: { id: VALID_RIDER_ID, rider_memberships: membership },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'orders') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({
+                    data: options.order === undefined ? { id: VALID_ORDER_ID } : options.order,
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'rider_offer_rejections') {
+          return {
+            upsert: upsertSpy,
+            delete: () => ({ eq: () => ({ lt: deleteSpy }) }),
+          };
+        }
+        throw new Error(`unexpected table: ${table}`);
+      });
+    }
+
+    it('upserts a tenant-carrying rejection and deletes old rows', async () => {
+      mockRejectFlow();
 
       const result = await rejectOffer('valid_token', VALID_ORDER_ID);
 
       expect(result.success).toBe(true);
-      expect(mocks.mockFrom).toHaveBeenCalledWith('rider_offer_rejections');
+      expect(upsertSpy).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            rider_id: VALID_RIDER_ID,
+            order_id: VALID_ORDER_ID,
+            restaurant_id: TENANT_A,
+          }),
+        ],
+        { onConflict: 'rider_id,order_id' },
+      );
+      expect(deleteSpy).toHaveBeenCalled();
+    });
+
+    it('refuses when the rider has no active membership', async () => {
+      mockRejectFlow({ membership: [] });
+
+      const result = await rejectOffer('valid_token', VALID_ORDER_ID);
+
+      expect(result).toEqual({ success: false, error: 'No active restaurant membership' });
+      expect(upsertSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses an order outside the rider active tenant', async () => {
+      mockRejectFlow({ order: null });
+
+      const result = await rejectOffer('valid_token', VALID_ORDER_ID);
+
+      expect(result).toEqual({ success: false, error: 'Order not found' });
+      expect(upsertSpy).not.toHaveBeenCalled();
     });
 
     it('should return { success: false } on invalid token', async () => {
@@ -2823,6 +2972,7 @@ describe('riderActions', () => {
       const result = await rejectOffer('bad_token', VALID_ORDER_ID);
 
       expect(result.success).toBe(false);
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
     it('should return { success: false } on invalid orderId UUID', async () => {
@@ -2834,7 +2984,7 @@ describe('riderActions', () => {
     });
 
     it('should return error when upsert fails', async () => {
-      mocks.mockFrom.mockReturnValueOnce({ upsert: () => Promise.resolve({ error: { message: 'upsert failed' } }) });
+      mockRejectFlow({ upsertError: { message: 'upsert failed' } });
 
       const result = await rejectOffer('valid_token', VALID_ORDER_ID);
 
@@ -2843,9 +2993,7 @@ describe('riderActions', () => {
     });
 
     it('should still succeed when delete old rows fails (best-effort)', async () => {
-      mocks.mockFrom
-        .mockReturnValueOnce({ upsert: () => Promise.resolve({ error: null }) })
-        .mockReturnValueOnce({ delete: () => ({ lt: () => Promise.reject(new Error('delete failed')) }) });
+      mockRejectFlow({ deleteResult: Promise.reject(new Error('delete failed')) });
 
       const result = await rejectOffer('valid_token', VALID_ORDER_ID);
 

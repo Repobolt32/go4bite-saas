@@ -61,11 +61,11 @@ describe('VC-4.3: Rider PII Over-collection in getOffersForRider', () => {
         return orderChain;
       }
       if (table === 'rider_offer_rejections') {
-        return {
-          select: () => ({
-            eq: () => Promise.resolve({ data: [], error: null }),
-          }),
-        };
+        // tenantDb adds a restaurant_id predicate before the rider predicate.
+        const rejectionChain: Record<string, unknown> = { eq: () => rejectionChain };
+        rejectionChain.then = (resolve: (v: unknown) => void) =>
+          resolve({ data: [], error: null });
+        return { select: () => rejectionChain };
       }
       if (table === 'riders') {
         return {

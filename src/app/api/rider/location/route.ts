@@ -59,11 +59,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, error: riderCheck.error }, { status: 403 });
   }
 
+  // S2-11: the apex route has no slug. The tenant comes from the rider's
+  // active membership, never from the URL or the request body.
+  const membership = riderCheck.membership;
+  if (!membership) {
+    return NextResponse.json(
+      { success: false, error: 'No active restaurant membership' },
+      { status: 403 },
+    );
+  }
+
   // isValidLatLng above guarantees both are finite numbers; narrow for the typed client.
   const latNum = lat as number;
   const lngNum = lng as number;
 
-  const writeResult = await recordRiderLocation(riderId, latNum, lngNum);
+  const writeResult = await recordRiderLocation(riderId, latNum, lngNum, membership.restaurantId);
   if (!writeResult.success) {
     return NextResponse.json(
       { success: false, error: writeResult.error || 'Location write failed' },
