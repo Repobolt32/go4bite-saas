@@ -41,7 +41,10 @@ The new `R13` gate pins the tenant-aware rider RPC allow-list:
 `verify_pickup_code`, `dispatch_pickup_order`, `verify_delivery_code`,
 `deliver_order`, `record_rider_location`, `settle_rider_week` — each takes
 `p_restaurant_id`, and each is in `TENANT_RPCS` in both
-`scripts/check-tenant-scoping.mjs` and `src/lib/tenantDb.ts`.
+`scripts/check-tenant-scoping.mjs` and `src/lib/tenantDb.ts`. R13 derives that
+set from the migration SQL, so adding a new tenant-aware rider RPC without
+registering it fails the gate. `R3` now applies to the debt-allowlisted files
+too: a tenant RPC call cannot hide behind a table-scoping exemption.
 
 The two owner-combine RPCs (`join_batch`, `join_batch_held_pair`) keep their
 existing signatures by design (no `p_restaurant_id`); the migration asserts the
@@ -87,12 +90,17 @@ A transcript cannot be produced in this environment: there is no throwaway
 Supabase URL/key/DB URL, and the integration job is disabled in CI unless the
 repository configures those secrets. The demo runner is guarded and refuses to
 start without `--confirm-throwaway` (verified: exit 2 with the refusal text).
+It also rejects the CI placeholder values and fails the run if any demo test
+skips, so a transcript cannot pass on an unconfigured or half-migrated project.
 
 On a **new throwaway project** with every migration applied:
 
 ```bash
-# 1. Apply all migrations to the clean throwaway database
-node scripts/apply_migrations.mjs
+# 1. Apply ALL migrations to the clean throwaway project (141 files).
+#    Do NOT use scripts/apply_migrations.mjs: it is a partial historical list
+#    of 103 files and fails on an empty database.
+npx supabase link --project-ref <throwaway-project-ref>
+npx supabase db push
 
 # 2. Run the live two-tenant rider suite
 npm run test:integration
@@ -102,7 +110,8 @@ npm run db:types
 
 # 4. Record the scripted demo transcript
 npm run demo:s2 -- --confirm-throwaway
-# -> writes .scratch/s2-demo-transcript.txt
+# -> runs the tenancy suite plus pickup, return-handback, and both batch RPC
+#    suites; writes .scratch/s2-demo-transcript.txt and fails on any skip
 ```
 
 The app used for the manual walkthrough stays on `localhost`; only Supabase and

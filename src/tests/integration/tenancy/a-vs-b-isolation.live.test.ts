@@ -327,13 +327,23 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       await admin.from('order_returns').delete().in('order_id', seededOrderIds);
       await admin.from('orders').delete().in('id', seededOrderIds);
     }
-    // orders.rider_id is ON DELETE RESTRICT: riders go after their orders, and
-    // the memberships before the riders that own them.
+    // orders.rider_id and rider_settlements.rider_id/restaurant_id are ON
+    // DELETE RESTRICT: delete settlements first, then memberships, then riders.
+    if (seededRiderIds.length > 0) {
+      const { error: settlementError } = await admin
+        .from('rider_settlements')
+        .delete()
+        .in('rider_id', seededRiderIds);
+      if (settlementError) {
+        throw new Error(`settlement cleanup failed: ${settlementError.message}`);
+      }
+    }
     if (seededMembershipIds.length > 0) {
       await admin.from('rider_memberships').delete().in('id', seededMembershipIds);
     }
     if (seededRiderIds.length > 0) {
-      await admin.from('riders').delete().in('id', seededRiderIds);
+      const { error: riderError } = await admin.from('riders').delete().in('id', seededRiderIds);
+      if (riderError) throw new Error(`rider cleanup failed: ${riderError.message}`);
     }
     await admin.from('restaurant_settings_v2').delete().in('restaurant_id', [tenantA, tenantB]);
     await admin.from('offers').delete().in('restaurant_id', [tenantA, tenantB]);
