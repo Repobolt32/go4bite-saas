@@ -8,6 +8,7 @@ vi.mock('jose', () => ({
     SignJWT: class SignJWT {
         constructor(public payload: Record<string, unknown>) { }
         setProtectedHeader() { return this; }
+        setIssuedAt() { return this; }
         setExpirationTime() { return this; }
         setIssuer() { return this; }
         setAudience() { return this; }
