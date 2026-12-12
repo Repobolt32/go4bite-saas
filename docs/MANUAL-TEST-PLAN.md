@@ -312,10 +312,10 @@
 - [ ] **RET-004** (P1) Expired code (180s TTL) → `Code expired — ask the restaurant to show it again`; owner refresh mints new.
 - [ ] **RET-005** (P0) Correct code → `handed_back_at` set ONLY (return still `pending`, refund still held).
 - [ ] **RET-006** (P0) Owner confirm return → `returned`, refund released (payment `refunded`/`requires_refund`→processing).
-- [ ] **RET-007** (P0) Confirm with penalty: reason ≥3 chars, amount capped at `cancellation_refund_amount`; rider `penalty_count`+1.
+- [ ] **RET-007** (P0) File a penalty on a resolved return: reason ≥3 chars + evidence URL required, amount capped at `cancellation_refund_amount`; rider `penalty_count`+1. A second claim or a claim after seven days is refused.
 - [ ] **RET-008** (P0) Third penalty → rider auto-deactivated + offline; login → `Rider account is deactivated`.
-- [ ] **RET-009** (P1) Force-close before 20min → `You can force-close after 20 minutes`; after (backdate `order_returns.created_at`) with reason → `force_closed`, refund released, optional max penalty.
-- [ ] **RET-010** (P1) Cron `returns-sla` (backdate + curl with CRON_SECRET) → system force-close `System force-close: handback not confirmed within timeout`.
+- [ ] **RET-009** (P1) Force-close before 120min → `You can force-close after 120 minutes`; after (backdate `order_returns.created_at`) with reason → `force_closed`, no penalty, refund released.
+- [ ] **RET-010** (P1) Cron `returns-sla` (backdate + curl with CRON_SECRET, runs every minute) → an unconfirmed return force-closes; a handed-back return resolves as `returned`; neither applies a penalty.
 - [ ] **RET-011** (P2) Return for non-stage-3 order doesn't exist (only stage 3 + rider creates returns).
 - [ ] **RET-012** (P1) Re-confirm resolved return → idempotent success.
 - [ ] **RET-013** (P2) Handback rate limit 10/min → `Too many attempts. Try again shortly.`

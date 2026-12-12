@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: vi.fn(),
   getPendingReturnOrderIds: vi.fn(),
+  getReturnPenaltyCandidates: vi.fn().mockResolvedValue({ success: true, data: [] }),
   getRiderInfoById: vi.fn(),
   canPrint: vi.fn(() => false),
 }));
@@ -44,6 +45,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   getWeeklyRiderPayouts: vi.fn().mockResolvedValue([]),
   getOrdersForOwner: mocks.mockGetOrdersForOwner,
   getPendingReturnOrderIds: mocks.getPendingReturnOrderIds,
+  getReturnPenaltyCandidates: mocks.getReturnPenaltyCandidates,
   getRiderInfoById: mocks.getRiderInfoById,
 }));
 

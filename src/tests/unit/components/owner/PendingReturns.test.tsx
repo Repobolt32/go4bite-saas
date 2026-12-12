@@ -35,6 +35,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   bookForRapido: vi.fn(),
   unbookRapido: vi.fn(),
   getPendingReturnOrderIds: vi.fn(() => Promise.resolve({ success: true, data: [] })),
+  getReturnPenaltyCandidates: vi.fn(() => Promise.resolve({ success: true, data: [] })),
   confirmFoodReturn: vi.fn(),
   forceCloseReturn: vi.fn(),
 }));

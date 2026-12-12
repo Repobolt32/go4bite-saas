@@ -21,7 +21,7 @@ import { priceTrip } from '@/lib/batchPricing';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
-import { RETURN_FORCE_CLOSE_MINUTES, isCancellationFeeType, type CancellationFeeType } from '@/lib/cancellation';
+import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, type CancellationFeeType } from '@/lib/cancellation';
 import {
   BELL_MESSAGES,
   UTF_MESSAGES,
@@ -2341,18 +2341,97 @@ export async function getOrderPickupCode(orderId: string) {
   }
 }
 
+interface OwnerReturnOrderRow {
+  id: string;
+  restaurant_id: string | null;
+  cancellation_refund_amount: number | null;
+}
+
+interface OwnerReturnRow {
+  id: string;
+  status: string;
+  created_at: string;
+  handed_back_at: string | null;
+  rider_id: string | null;
+  penalty_amount: number | string | null;
+}
+
+interface OwnerReturnContext {
+  tenantId: string;
+  order: OwnerReturnOrderRow;
+  ret: OwnerReturnRow;
+}
+
+/**
+ * S2-07: resolve a return through its parent order.
+ *
+ * The tenant is the parent order's `restaurant_id`, never a client value. When
+ * the request is slug-routed, A's admin surface cannot resolve B's order: a
+ * cross-tenant id is indistinguishable from a missing one. The return row must
+ * carry that same tenant, so a stale or forged row cannot borrow the order.
+ */
+async function loadOwnerReturn(
+  orderId: string,
+): Promise<{ ok: true; ctx: OwnerReturnContext } | { ok: false; error: string }> {
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { ok: false, error: 'Unknown restaurant' };
+  }
+
+  const { data: orderData, error: orderError } = await supabaseAdmin
+    .from('orders')
+    .select('id, restaurant_id, cancellation_refund_amount')
+    .eq('id', orderId)
+    .maybeSingle();
+  if (orderError || !orderData) {
+    return { ok: false, error: 'Order not found' };
+  }
+
+  const order = orderData as unknown as OwnerReturnOrderRow;
+  if (!order.restaurant_id) {
+    return { ok: false, error: 'Order not found' };
+  }
+  if (requestTenant.kind === 'path' && requestTenant.tenant.id !== order.restaurant_id) {
+    return { ok: false, error: 'Order not found' };
+  }
+  const tenantId = order.restaurant_id;
+
+  const { data: returnData, error: returnError } = await supabaseAdmin
+    .from('order_returns')
+    .select('id, status, created_at, handed_back_at, rider_id, penalty_amount, restaurant_id')
+    .eq('order_id', orderId)
+    .eq('restaurant_id', tenantId)
+    .maybeSingle();
+  if (returnError || !returnData) {
+    return { ok: false, error: 'No return found for this order' };
+  }
+
+  return {
+    ok: true,
+    ctx: { tenantId, order, ret: returnData as unknown as OwnerReturnRow },
+  };
+}
+
 /**
  * Part C: order ids with a pending food-return, so the owner dashboard can
- * surface the return controls on the right cards.
+ * surface the return controls on the right cards. Scoped to the request tenant.
  */
 export async function getPendingReturnOrderIds(): Promise<{ success: boolean; data?: string[]; error?: string }> {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
+
+  const scope = await ownerReadTenant();
+  if (!scope.ok) return { success: false, error: scope.error };
+
   try {
-    const { data, error } = await supabaseAdmin
+    let query = supabaseAdmin
       .from('order_returns')
       .select('order_id')
       .eq('status', 'pending');
+    if (scope.tenantId) {
+      query = query.eq('restaurant_id', scope.tenantId);
+    }
+    const { data, error } = await query;
     if (error) return { success: false, error: error.message };
     return { success: true, data: (data ?? []).map((r) => r.order_id) };
   } catch (err) {
@@ -2361,64 +2440,107 @@ export async function getPendingReturnOrderIds(): Promise<{ success: boolean; da
   }
 }
 
+export interface ReturnPenaltyCandidate {
+  orderId: string;
+  status: 'returned' | 'force_closed';
+  createdAt: string;
+  maxPenalty: number;
+}
+
+/**
+ * S2-07: recently resolved returns with no penalty yet. The owner can file a
+ * capped, evidence-backed penalty for up to seven days after the return.
+ */
+export async function getReturnPenaltyCandidates(): Promise<{
+  success: boolean;
+  data?: ReturnPenaltyCandidate[];
+  error?: string;
+}> {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+
+  const scope = await ownerReadTenant();
+  if (!scope.ok) return { success: false, error: scope.error };
+
+  const sevenDaysAgo = new Date(
+    Date.now() - RETURN_PENALTY_WINDOW_DAYS * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  try {
+    let query = supabaseAdmin
+      .from('order_returns')
+      .select('order_id, status, created_at, orders(cancellation_refund_amount)')
+      .in('status', ['returned', 'force_closed'])
+      .eq('penalty_amount', 0)
+      .gte('created_at', sevenDaysAgo);
+    if (scope.tenantId) {
+      query = query.eq('restaurant_id', scope.tenantId);
+    }
+
+    const { data, error } = await query;
+    if (error) return { success: false, error: error.message };
+
+    const rows = (data ?? []) as unknown as Array<{
+      order_id: string;
+      status: string;
+      created_at: string;
+      orders:
+        | { cancellation_refund_amount: number | null }
+        | Array<{ cancellation_refund_amount: number | null }>
+        | null;
+    }>;
+
+    const candidates = rows
+      .map((row) => {
+        const joined = Array.isArray(row.orders) ? row.orders[0] : row.orders;
+        const cap = Number(joined?.cancellation_refund_amount);
+        return {
+          orderId: row.order_id,
+          status: row.status as ReturnPenaltyCandidate['status'],
+          createdAt: row.created_at,
+          maxPenalty: Number.isFinite(cap) ? Math.max(0, cap) : 0,
+        };
+      })
+      .filter((row) => row.maxPenalty > 0);
+
+    return { success: true, data: candidates };
+  } catch (err) {
+    logger.error('[getReturnPenaltyCandidates] failed:', err);
+    return { success: false, error: 'Failed to load return penalties' };
+  }
+}
+
 /**
  * Part C: owner confirms the rider handed the cancelled food back. Closes the
- * pending return so the rider can take new work again.
+ * pending return so the rider can take new work again and releases the held
+ * stage-3 refund. A penalty is filed separately, with evidence.
  */
-export async function confirmFoodReturn(
-  orderId: string,
-  opts: { withPenalty?: boolean; penaltyReason?: string; penaltyAmount?: number } = {},
-) {
+export async function confirmFoodReturn(orderId: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
-  if (opts.withPenalty && (opts.penaltyReason ?? '').trim().length < 3) {
-    return { success: false, error: 'Penalty reason is required' };
-  }
+
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_returns')
-      .select('id, status, return_leg_earning, rider_id')
-      .eq('order_id', orderId)
-      .single();
-    if (error || !data) return { success: false, error: 'No return found for this order' };
-    if ((data as { status: string }).status !== 'pending') return { success: true };
+    const loaded = await loadOwnerReturn(orderId);
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    const { tenantId, ret } = loaded.ctx;
+
+    if (ret.status !== 'pending') return { success: true };
 
     const nowIso = new Date().toISOString();
-    const patch: Record<string, unknown> = {
-      status: 'returned',
-      confirmed_by: 'owner',
-      confirmed_at: nowIso,
-    };
-
-    if (opts.withPenalty) {
-      const { data: orderRow } = await supabaseAdmin
-        .from('orders')
-        .select('cancellation_refund_amount')
-        .eq('id', orderId)
-        .single();
-      const capRaw = (orderRow as { cancellation_refund_amount?: unknown } | null)?.cancellation_refund_amount;
-      const capNum = Number(capRaw);
-      const cap = Number.isFinite(capNum) ? Math.max(0, capNum) : 0;
-      const requested = opts.penaltyAmount ?? cap;
-      const penalty = Math.max(0, Math.min(Number.isFinite(requested) ? requested : cap, cap));
-      patch.penalty_amount = penalty;
-      patch.penalty_reason = (opts.penaltyReason ?? '').trim();
-      const riderId = (data as { rider_id: string | null }).rider_id;
-      if (riderId) {
-        const current = await getRiderPenaltyCount(riderId);
-        const next = current + 1;
-        await supabaseAdmin.from('riders').update({ penalty_count: next }).eq('id', riderId);
-        await enforcePenaltySuspension(riderId);
-      }
-    }
-
-    const { error: updateError } = await supabaseAdmin
+    const { data: updated, error: updateError } = await supabaseAdmin
       .from('order_returns')
-      .update(patch)
+      .update({
+        status: 'returned',
+        confirmed_by: 'owner',
+        confirmed_at: nowIso,
+      })
       .eq('order_id', orderId)
-      .eq('status', 'pending');
+      .eq('restaurant_id', tenantId)
+      .eq('status', 'pending')
+      .select('id');
     if (updateError) return { success: false, error: updateError.message };
+    if ((updated ?? []).length === 0) return { success: true };
 
     const refundRes = await executeRefund(orderId);
     if (!refundRes.success) {
@@ -2439,12 +2561,114 @@ export async function confirmFoodReturn(
 }
 
 /**
+ * S2-07: file a capped, evidence-backed return penalty within seven days.
+ *
+ * The return must already be resolved. The cap is the order's stored refund
+ * entitlement. A second claim — or a claim after the window — is refused. The
+ * recorded row is deducted by the settlement breakdown; there is no separate
+ * penalty ledger.
+ */
+export async function fileReturnPenalty(
+  orderId: string,
+  opts: { amount?: number; reason?: string; evidenceUrl?: string } = {},
+): Promise<{ success: boolean; data?: { penaltyAmount: number }; error?: string }> {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+
+  const reason = (opts.reason ?? '').trim();
+  if (reason.length < 3) {
+    return { success: false, error: 'Penalty reason is required' };
+  }
+
+  const evidenceUrl = (opts.evidenceUrl ?? '').trim();
+  if (!evidenceUrl) {
+    return { success: false, error: 'Evidence is required' };
+  }
+  let parsedEvidence: URL;
+  try {
+    parsedEvidence = new URL(evidenceUrl);
+  } catch {
+    return { success: false, error: 'Evidence must be a valid URL' };
+  }
+  if (parsedEvidence.protocol !== 'http:' && parsedEvidence.protocol !== 'https:') {
+    return { success: false, error: 'Evidence must be a valid URL' };
+  }
+
+  try {
+    const loaded = await loadOwnerReturn(orderId);
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    const { tenantId, order, ret } = loaded.ctx;
+
+    if (ret.status !== 'returned' && ret.status !== 'force_closed') {
+      return { success: false, error: 'Confirm or close the return before filing a penalty' };
+    }
+    if (Number(ret.penalty_amount ?? 0) > 0) {
+      return { success: false, error: 'A penalty has already been filed for this return' };
+    }
+
+    const createdAtMs = new Date(ret.created_at).getTime();
+    if (!Number.isFinite(createdAtMs)) {
+      return { success: false, error: 'Return timestamp is unavailable' };
+    }
+    if (Date.now() - createdAtMs > RETURN_PENALTY_WINDOW_DAYS * 24 * 60 * 60 * 1000) {
+      return { success: false, error: 'The seven-day penalty window has closed' };
+    }
+
+    const capRaw = Number(order.cancellation_refund_amount);
+    const cap = Number.isFinite(capRaw) ? Math.max(0, capRaw) : 0;
+    if (cap <= 0) {
+      return { success: false, error: 'This order has no refundable amount to cap a penalty against' };
+    }
+
+    const requested = opts.amount === undefined ? cap : Number(opts.amount);
+    if (!Number.isFinite(requested) || requested <= 0) {
+      return { success: false, error: 'Penalty amount must be greater than zero' };
+    }
+    const penalty = Math.min(requested, cap);
+
+    const { data: updated, error: updateError } = await supabaseAdmin
+      .from('order_returns')
+      .update({
+        penalty_amount: penalty,
+        penalty_reason: reason,
+        evidence_url: evidenceUrl,
+      })
+      .eq('order_id', orderId)
+      .eq('restaurant_id', tenantId)
+      .in('status', ['returned', 'force_closed'])
+      .eq('penalty_amount', 0)
+      .select('id');
+    if (updateError) return { success: false, error: updateError.message };
+    if ((updated ?? []).length === 0) {
+      return { success: false, error: 'A penalty has already been filed for this return' };
+    }
+
+    if (ret.rider_id) {
+      const current = await getRiderPenaltyCount(ret.rider_id);
+      await supabaseAdmin
+        .from('riders')
+        .update({ penalty_count: current + 1 })
+        .eq('id', ret.rider_id);
+      await enforcePenaltySuspension(ret.rider_id);
+    }
+
+    revalidatePath('/admin/orders');
+    return { success: true, data: { penaltyAmount: penalty } };
+  } catch (err) {
+    logger.error('[fileReturnPenalty] failed:', err);
+    return { success: false, error: 'Failed to file the return penalty' };
+  }
+}
+
+/**
  * Part C: owner force-closes a return the rider never completed, but only once
- * RETURN_FORCE_CLOSE_MINUTES have elapsed since the return was created.
+ * the two-hour return window has elapsed. Force-closing never applies a
+ * penalty; the owner files one separately within the seven-day window.
  */
 export async function forceCloseReturn(
   orderId: string,
-  opts: { reason?: string; evidenceUrl?: string; deductFoodCost?: boolean } = {},
+  opts: { reason?: string; evidenceUrl?: string } = {},
 ) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
@@ -2453,34 +2677,20 @@ export async function forceCloseReturn(
     return { success: false, error: 'Reason is required to force-close' };
   }
   try {
-    const { data, error } = await supabaseAdmin
-      .from('order_returns')
-      .select('id, status, created_at, return_leg_earning, rider_id')
-      .eq('order_id', orderId)
-      .single();
-    if (error || !data) return { success: false, error: 'No return found for this order' };
-    if ((data as { status: string }).status !== 'pending') return { success: true };
+    const loaded = await loadOwnerReturn(orderId);
+    if (!loaded.ok) return { success: false, error: loaded.error };
+    const { tenantId, ret } = loaded.ctx;
 
-    const ageMin = (Date.now() - new Date((data as { created_at: string }).created_at).getTime()) / 60_000;
+    if (ret.status !== 'pending') return { success: true };
+
+    const ageMin = (Date.now() - new Date(ret.created_at).getTime()) / 60_000;
     if (!Number.isFinite(ageMin) || ageMin < RETURN_FORCE_CLOSE_MINUTES) {
       return { success: false, error: `You can force-close after ${RETURN_FORCE_CLOSE_MINUTES} minutes` };
     }
 
-    let penalty = 0;
-    if (opts.deductFoodCost) {
-      const { data: orderRow } = await supabaseAdmin
-        .from('orders')
-        .select('cancellation_refund_amount')
-        .eq('id', orderId)
-        .single();
-      const raw = (orderRow as { cancellation_refund_amount?: unknown } | null)?.cancellation_refund_amount;
-      const n = Number(raw);
-      penalty = Number.isFinite(n) ? Math.max(0, n) : 0;
-    }
-
     const reason = (opts.reason ?? '').trim();
     const nowIso = new Date().toISOString();
-    const { error: updateError } = await supabaseAdmin
+    const { data: updated, error: updateError } = await supabaseAdmin
       .from('order_returns')
       .update({
         status: 'force_closed',
@@ -2489,24 +2699,18 @@ export async function forceCloseReturn(
         force_closed_at: nowIso,
         force_close_reason: reason,
         evidence_url: opts.evidenceUrl?.trim() || null,
-        penalty_amount: penalty,
-        penalty_reason: penalty > 0 ? `Force-closed without handback: ${reason}` : null,
+        penalty_amount: 0,
+        penalty_reason: null,
       })
       .eq('order_id', orderId)
-      .eq('status', 'pending');
+      .eq('restaurant_id', tenantId)
+      .eq('status', 'pending')
+      .select('id');
     if (updateError) return { success: false, error: updateError.message };
+    if ((updated ?? []).length === 0) return { success: true };
 
-    const riderId = (data as { rider_id: string | null }).rider_id;
-    if (riderId) {
-      const current = await getRiderPenaltyCount(riderId);
-      const next = current + 1;
-      await supabaseAdmin.from('riders').update({ penalty_count: next }).eq('id', riderId);
-      await enforcePenaltySuspension(riderId);
-    }
-
-    // The deferred stage-3 refund was released only by confirmFoodReturn.
-    // Force-closing is a terminal resolution too: release it now, and let the
-    // recovery sweep retry if the provider call fails.
+    // The deferred stage-3 refund was released only by the return resolution.
+    // Let the recovery sweep retry if the provider call fails.
     let warning: string | undefined;
     try {
       const refundRes = await executeRefund(orderId);
@@ -2523,7 +2727,7 @@ export async function forceCloseReturn(
     }
 
     revalidatePath('/admin/orders');
-    return { success: true, warning };
+    return { success: true, ...(warning ? { warning } : {}) };
   } catch (err) {
     logger.error('[forceCloseReturn] failed:', err);
     return { success: false, error: 'Failed to force-close return' };

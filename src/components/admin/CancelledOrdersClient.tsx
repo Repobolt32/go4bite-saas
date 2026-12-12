@@ -357,7 +357,6 @@ export default function CancelledOrdersClient({ initialOrders, returnMap = {} }:
                       <ReturnControl
                         orderId={order.id}
                         canForceClose
-                        maxPenalty={Number(order.cancellation_refund_amount ?? 0)}
                         handedBackAt={returnMap[order.id]?.handed_back_at ?? null}
                         onDone={() => window.location.reload()}
                       />

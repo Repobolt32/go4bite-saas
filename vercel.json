@@ -14,7 +14,7 @@
     },
     {
       "path": "/api/cron/returns-sla",
-      "schedule": "0 2 * * *"
+      "schedule": "* * * * *"
     },
     {
       "path": "/api/cron/reconcile-webhook-events",

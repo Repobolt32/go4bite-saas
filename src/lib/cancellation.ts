@@ -3,7 +3,15 @@ import { envFloat, envInt } from '@/lib/envNumber';
 
 export const CANCEL_FREE_WINDOW_SECONDS = envInt('CANCEL_FREE_WINDOW_SECONDS', 30);
 export const CANCELLATION_FEE = envFloat('CANCELLATION_FEE', 0);
-export const RETURN_FORCE_CLOSE_MINUTES = envInt('RETURN_FORCE_CLOSE_MINUTES', 20);
+/**
+ * S2-07: an unconfirmed return auto-closes after two hours. The sweep runs at
+ * minute granularity, so the window is fixed (not env-tunable) and cannot drift
+ * between the cron route and the owner's manual close.
+ */
+export const RETURN_FORCE_CLOSE_MINUTES = 120;
+
+/** S2-07: an owner may file a return penalty within seven days of the return. */
+export const RETURN_PENALTY_WINDOW_DAYS = 7;
 
 export type CancelStage = 0 | 1 | 2 | 3;
 

@@ -1,0 +1,89 @@
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
+import { logger } from '@/lib/logger';
+import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
+
+export interface ReturnSweepResult {
+  /** Returns with handback proof that auto-resolved as `returned`. */
+  returned: number;
+  /** Returns with no handback proof that auto-closed as `force_closed`. */
+  forceClosed: number;
+}
+
+/**
+ * S2-07: the minute-granularity return sweep.
+ *
+ * A pending return is resolved after the fixed two-hour window:
+ * - if the rider already stamped `handed_back_at`, it resolves as `returned`;
+ * - otherwise it force-closes.
+ *
+ * Neither path sets a penalty. The owner files a penalty separately, within
+ * the seven-day window, with evidence and a reason.
+ *
+ * The read/write is tenant-scoped through the gatekeeper. The sweep is a
+ * system operation across tenants, so it enumerates tenants instead of
+ * trusting a caller-supplied tenant. A legacy return with a NULL
+ * `restaurant_id` is still force-closed by the existing SQL sweep; it cannot
+ * silently block a rider forever.
+ */
+export async function sweepStaleReturns(
+  opts: { now?: Date; timeoutMinutes?: number } = {},
+): Promise<ReturnSweepResult> {
+  const timeoutMinutes = opts.timeoutMinutes ?? RETURN_FORCE_CLOSE_MINUTES;
+  if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) {
+    throw new Error('sweepStaleReturns: timeoutMinutes must be a positive number');
+  }
+
+  const now = opts.now ?? new Date();
+  const nowIso = now.toISOString();
+  const cutoff = new Date(now.getTime() - timeoutMinutes * 60_000).toISOString();
+
+  const { data: tenants, error: tenantsError } = await supabaseAdmin
+    .from('restaurants')
+    .select('id');
+  if (tenantsError) {
+    throw new Error(`return sweep tenant read failed: ${tenantsError.message}`);
+  }
+
+  let returned = 0;
+  for (const tenant of (tenants ?? []) as { id: string }[]) {
+    const { data: handedBack, error: readError } = await tenantDb(tenant.id)
+      .select('order_returns', 'id')
+      .eq('status', 'pending')
+      .not('handed_back_at', 'is', null)
+      .lt('created_at', cutoff);
+
+    if (readError) {
+      logger.error(`[returnSweep] handed-back read failed for tenant ${tenant.id}:`, readError);
+      continue;
+    }
+
+    for (const row of (handedBack ?? []) as unknown as { id: string }[]) {
+      const { data: updated, error: updateError } = await tenantDb(tenant.id)
+        .update('order_returns', {
+          status: 'returned',
+          confirmed_by: 'system_auto_close',
+          confirmed_at: nowIso,
+        })
+        .eq('id', row.id)
+        .eq('status', 'pending')
+        .not('handed_back_at', 'is', null)
+        .select('id');
+
+      if (updateError) {
+        logger.error(`[returnSweep] handed-back resolve failed for return ${row.id}:`, updateError);
+        continue;
+      }
+      returned += updated?.length ?? 0;
+    }
+  }
+
+  const { data, error } = await supabaseAdmin.rpc('force_close_stale_returns', {
+    p_timeout_minutes: timeoutMinutes,
+  });
+  if (error) {
+    throw new Error(`force_close_stale_returns failed: ${error.message}`);
+  }
+
+  return { returned, forceClosed: Number(data ?? 0) };
+}

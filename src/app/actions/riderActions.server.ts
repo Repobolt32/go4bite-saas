@@ -85,13 +85,35 @@ export async function verifyRiderExists(
 }
 
 /**
- * Part C: true when the rider row (fetched with an `order_returns(id, status)`
- * embed) carries a pending handback. Embedding keeps the gate to the single
- * rider fetch already made by the caller — no extra round trip per poll.
+ * S2-07: a pending food-return blocks new offers/accepts only for the tenant
+ * that holds it. The rider's active membership is the tenant boundary, so a
+ * return at a previous restaurant cannot idle a rider who has moved on.
+ *
+ * The returns arrive through the rider row embed (already fetched by the
+ * caller); filtering by `restaurant_id` here is a tenant assertion, not a
+ * trust of the embed alone.
  */
-function riderHasPendingReturn(rider: unknown): boolean {
-  const returns = (rider as { order_returns?: { status?: string | null }[] | null } | null)?.order_returns;
-  return Array.isArray(returns) && returns.some((r) => r?.status === 'pending');
+function riderHasPendingReturnAtTenant(rider: unknown, tenantId: string): boolean {
+  const returns = (rider as {
+    order_returns?: { status?: string | null; restaurant_id?: string | null }[] | null;
+  } | null)?.order_returns;
+  return (
+    Array.isArray(returns) &&
+    returns.some((r) => r?.status === 'pending' && r?.restaurant_id === tenantId)
+  );
+}
+
+/** The rider's active membership decides which tenant's returns are theirs. */
+async function riderActiveTenantId(riderId: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from('riders')
+    .select('rider_memberships(id, restaurant_id, status)')
+    .eq('id', riderId)
+    .single();
+  if (error || !data) return null;
+  return pickActiveRiderMembership(
+    (data as { rider_memberships?: unknown }).rider_memberships
+  )?.restaurantId ?? null;
 }
 
 /** Part C: pending return legs assigned to the rider (for the return UI). */
@@ -112,10 +134,14 @@ export async function getRiderPendingReturns(
 async function fetchPendingReturns(
   riderId: string
 ): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
+  const tenantId = await riderActiveTenantId(riderId);
+  if (!tenantId) return [];
+
   const { data, error } = await supabaseAdmin
     .from('order_returns')
     .select('id, order_id, created_at')
     .eq('rider_id', riderId)
+    .eq('restaurant_id', tenantId)
     .eq('status', 'pending');
   if (error) {
     logger.error('Failed to fetch rider pending returns:', error);
@@ -420,7 +446,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
 
   const { data: rider } = await supabaseAdmin
     .from('riders')
-    .select('phone, is_online, order_returns(id, status)')
+    .select('phone, is_online, order_returns(id, status, restaurant_id)')
     .eq('id', riderId)
     .single();
 
@@ -428,8 +454,8 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     return { success: false, error: 'Rider is offline' };
   }
 
-  // Part C: block new accepts while a food-return handback is pending.
-  if (riderHasPendingReturn(rider)) {
+  // S2-07: block new accepts while this tenant's food-return handback is pending.
+  if (riderHasPendingReturnAtTenant(rider, tenantId)) {
     return { success: false, error: 'Returning an order - finish the handback first' };
   }
 
@@ -1300,13 +1326,13 @@ export async function getOffersForRider(
       from: (t: string) => {
         select: (cols: string) => { eq: (c: string, v: string) => { single: () => Promise<{ data: {
           is_online?: boolean | null;
-          order_returns?: { status?: string | null }[] | null;
+          order_returns?: { status?: string | null; restaurant_id?: string | null }[] | null;
           rider_memberships?: { id?: unknown; restaurant_id?: unknown; status?: unknown }[] | null;
         } | null; error: unknown }> } };
       };
     })
       .from('riders')
-      .select('is_online, order_returns(id, status), rider_memberships(id, restaurant_id, status)')
+      .select('is_online, order_returns(id, status, restaurant_id), rider_memberships(id, restaurant_id, status)')
       .eq('id', riderId)
       .single();
 
@@ -1319,11 +1345,6 @@ export async function getOffersForRider(
       return { success: true, data: [] };
     }
 
-    // Part C: no new offers while a food-return handback is pending.
-    if (riderHasPendingReturn(riderRow)) {
-      return { success: true, data: [] };
-    }
-
     // S2-03: offers are scoped to the rider's active membership tenant. No
     // membership means no safe tenant, so the feed is empty.
     const membership = pickActiveRiderMembership(riderRow.rider_memberships);
@@ -1331,6 +1352,11 @@ export async function getOffersForRider(
       return { success: true, data: [] };
     }
     const tenantId = membership.restaurantId;
+
+    // S2-07: no new offers while this tenant's food-return handback is pending.
+    if (riderHasPendingReturnAtTenant(riderRow, tenantId)) {
+      return { success: true, data: [] };
+    }
 
     // Solo accept: while the rider holds an order they get no new offers.
     // Only an owner-combined second order may be attached.
