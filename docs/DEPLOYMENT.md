@@ -54,8 +54,24 @@ rotating one requires a new build. Server secrets must never use the
 | `CAPACITOR_APP_ID`, `CAPACITOR_SERVER_URL`, `NEXT_PUBLIC_CAPACITOR_SERVER_URL` | Build/Public | Rider APK only; see [`capacitor.config.ts`](../capacitor.config.ts). |
 | `ELECTRON_SERVER_URL` | Desktop only | Remote dashboard URL; packaged apps read owner-supplied `env.json` (see [`electron/main.js`](../electron/main.js)). |
 | `VAPID_*`, `FCM_*`, `NEXT_PUBLIC_NATIVE_PUSH_ENABLED` | Server/Public | Optional rider push notifications. |
+| `RECOVERY_*`, `WHATSAPP_OTP_*` | Server only | Verified WhatsApp order recovery; **off by default**. See [Verified order recovery](#verified-order-recovery-off-by-default). |
 | `SUPABASE_DB_*`, `SUPABASE_ACCESS_TOKEN`, `CLONE_*`, `SETUP_TOKEN`, `GEMINI_API_KEY` | Tooling/Server | Migration, cloning, and local `/setup` onboarding; keep `/setup` disabled in production. |
 | `E2E_MODE`, `E2E_ALLOWED`, `E2E_VERIFICATION_SECRET` | Test only | Never set in a production environment. |
+
+### Verified order recovery (off by default)
+
+WhatsApp order recovery stays dark until `RECOVERY_OTP_ENABLED=true`. Enable it only when all
+three preconditions hold: Meta has approved an Authentication category template
+(`WHATSAPP_OTP_TEMPLATE_NAME`), `RECOVERY_OTP_SECRET` is a deployment-unique secret of 32+
+characters (never the JWT, pickup-code, or delivery-code secret), and a real-phone staging pass
+has succeeded. Every `RECOVERY_*` and `WHATSAPP_OTP_*` variable is server-only, with defaults
+and trade-offs documented in
+[WHATSAPP-SETUP.md §6](WHATSAPP-SETUP.md#6-verified-order-recovery-whatsapp-otp).
+
+The `recovery_otps` migration is additive and restaurant-neutral; it is registered in the
+[legacy apply list](../scripts/apply_migrations.mjs) after
+`20261213000000_customer_unreachable.sql` and replays through `npm run db:types`. Rollback is
+`RECOVERY_OTP_ENABLED=false` plus a redeploy — no database reversal.
 
 ## Supabase setup
 
@@ -179,6 +195,10 @@ means the browser runs an older deployment and should reload. A rollback changes
   The `pg_cron` migration uses a `DO` guard so re-runs do not duplicate
   `complete-stuck-orders`. Invoke a route manually with `x-cron-secret`, then confirm
   its heartbeat row changed.
+- **Order recovery:** set `RECOVERY_OTP_ENABLED=false` and redeploy. The additive
+  `recovery_otps` table and RPCs stay in place, outstanding codes expire at
+  `RECOVERY_OTP_TTL_SECONDS`, and phone-verified sessions end at `RECOVERY_SESSION_TTL_SECONDS`.
+  No migration reversal or data cleanup is required.
 - **Secrets:** `JWT_SECRET` rotation logs out admin, rider, and customer sessions;
   `ADMIN_PASSWORD` rotates only when no persisted owner hash exists; service-role key
   rotation requires a Vercel env update and redeploy; a `CRON_SECRET` change must match

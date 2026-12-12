@@ -725,6 +725,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"recovery_otps": {
+                  Row: {
+                    "attempts": number,"code_hash": string,"consumed_at": string | null,"created_at": string,"expires_at": string,"id": string,"max_attempts": number,"phone_e164": string,"phone_local": string,"request_ip": string | null,"restaurant_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "attempts"?: number,"code_hash": string,"consumed_at"?: string | null,"created_at"?: string,"expires_at": string,"id": string,"max_attempts"?: number,"phone_e164": string,"phone_local": string,"request_ip"?: string | null,"restaurant_id": string
+                  }
+                  Update: {
+                    "attempts"?: number,"code_hash"?: string,"consumed_at"?: string | null,"created_at"?: string,"expires_at"?: string,"id"?: string,"max_attempts"?: number,"phone_e164"?: string,"phone_local"?: string,"request_ip"?: string | null,"restaurant_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "recovery_otps_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"restaurant_payment_settings": {
                   Row: {
                     "razorpay_key_id": string | null,"razorpay_key_secret": string | null,"restaurant_id": string,"updated_at": string,"webhook_secret": string | null
@@ -1191,6 +1211,9 @@ isOneToOne: false
 "consume_owner_recovery_code":
 { Args: { "p_code_hash": string,"p_restaurant_id": string }; Returns: boolean
                            },
+"consume_recovery_otp":
+{ Args: { "p_id": string,"p_restaurant_id": string }; Returns: boolean
+                           },
 "consume_totp_step":
 { Args: { "p_restaurant_id": string,"p_step": number }; Returns: boolean
                            },
@@ -1255,8 +1278,16 @@ isOneToOne: false
 "gen_salt":
 { Args: { "": string }; Returns: string
                            },
+"get_pending_recovery_otp":
+{ Args: { "p_phone_local": string,"p_restaurant_id": string }; Returns: {
+              "attempts": number,"code_hash": string,"expires_at": string,"id": string,"max_attempts": number
+            }[]
+                           },
 "increment_rider_settlement":
 { Args: { "p_amount": number,"p_rider_id": string }; Returns: undefined
+                           },
+"issue_recovery_otp":
+{ Args: { "p_code_hash": string,"p_id": string,"p_max_attempts"?: number,"p_phone_e164": string,"p_phone_local": string,"p_request_ip": string,"p_restaurant_id": string,"p_ttl_seconds"?: number }; Returns: string
                            },
 "join_batch":
 { Args: { "p_batch_id": string,"p_batched_eta_min_stop2": number,"p_created_by": string,"p_earning_a": number,"p_earning_b": number,"p_order_a_id": string,"p_order_b_id": string,"p_promise_min_stop2": number,"p_rider_id": string,"p_rider_phone": string,"p_solo_eta_min_stop2": number,"p_stop_order": Json,"p_trip_dead_miles": number,"p_trip_km": number }; Returns: undefined
@@ -1299,6 +1330,9 @@ isOneToOne: false
 { Args: { "p_lockout_seconds": number,"p_max_attempts": number,"p_order_id": string,"p_restaurant_id": string }; Returns: {
               "attempts": number,"locked_until": string
             }[]
+                           },
+"record_recovery_otp_failure":
+{ Args: { "p_id": string,"p_restaurant_id": string }; Returns: undefined
                            },
 "record_rider_location":
 { Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_restaurant_id": string,"p_rider_id": string }; Returns: undefined
