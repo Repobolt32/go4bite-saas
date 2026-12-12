@@ -22,107 +22,195 @@ vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn(async () => null),
   getGoogleMapsTripRouteData: vi.fn(async () => null),
 }));
+vi.mock('@/lib/orderRoute', () => ({ ensureOrderRoutePolyline: vi.fn() }));
 
 import { acceptOrder, getOffersForRider, getRiderPendingReturns } from '@/app/actions/riderActions.server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 
 const RIDER_ID = '22222222-2222-4222-8222-222222222222';
 const ORDER_ID = '33333333-3333-4333-8333-333333333333';
-const TENANT_ID = '11111111-1111-4111-8111-111111111111';
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '44444444-4444-4444-8444-444444444444';
 const in30min = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 const nowIso = new Date().toISOString();
 
-interface QueryFinal { data?: unknown; count?: number; error?: unknown }
+interface QueryResult { data?: unknown; count?: number; error?: unknown }
 
-/** Chainable query whose every link returns itself and whose tail is awaitable. */
-function chain(final: QueryFinal) {
+function chain(result: QueryResult) {
   const q: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'is', 'in', 'not', 'order', 'limit']) q[m] = vi.fn(() => q);
+  for (const method of ['select', 'eq', 'is', 'in', 'not', 'order', 'limit']) {
+    q[method] = vi.fn(() => q);
+  }
   q.update = vi.fn(() => q);
-  q.single = vi.fn(async () => final);
-  (q as { then: (r: (f: QueryFinal) => void) => void }).then = (resolve) => resolve(final);
+  q.single = vi.fn(async () => result);
+  q.maybeSingle = vi.fn(async () => result);
+  (q as { then: (resolve: (value: QueryResult) => void) => void }).then = (resolve) => resolve(result);
   return q;
 }
 
-type ReturnRow = { id: string; order_id: string; created_at: string | null };
-
-function programDb(opts: { pendingReturns: ReturnRow[]; ordersSeq?: QueryFinal[] }) {
-  const ordersSeq = [...(opts.ordersSeq ?? [])];
+function programDb(script: Record<string, QueryResult[]>): void {
+  const queues: Record<string, QueryResult[]> = Object.fromEntries(
+    Object.entries(script).map(([table, results]) => [table, [...results]]),
+  );
   vi.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
-    if (table === 'riders') {
-      // The gate reads pending returns from an `order_returns(id, status)` embed.
-      return chain({
+    const result = queues[table]?.shift() ?? { data: null, error: null };
+    return chain(result) as unknown as ReturnType<typeof supabaseAdmin.from>;
+  });
+}
+
+function pendingReturn(tenantId: string) {
+  return { id: 'ret1', status: 'pending', restaurant_id: tenantId };
+}
+
+function riderRow(opts: {
+  tenantId: string;
+  returns?: Array<{ id: string; status: string; restaurant_id: string }>;
+  isOnline?: boolean;
+}) {
+  return {
+    data: {
+      id: RIDER_ID,
+      phone: '9999999999',
+      is_online: opts.isOnline ?? true,
+      rider_memberships: [{ id: 'm1', restaurant_id: opts.tenantId, status: 'active' }],
+      order_returns: opts.returns ?? [],
+    },
+    error: null,
+  };
+}
+
+function membershipOnly(tenantId: string) {
+  return {
+    data: { id: RIDER_ID, rider_memberships: [{ id: 'm1', restaurant_id: tenantId, status: 'active' }] },
+    error: null,
+  };
+}
+
+function acceptScript(opts: {
+  tenantId: string;
+  pendingReturns?: Array<{ id: string; status: string; restaurant_id: string }>;
+}): Record<string, QueryResult[]> {
+  return {
+    riders: [
+      membershipOnly(opts.tenantId),
+      riderRow({ tenantId: opts.tenantId, returns: opts.pendingReturns }),
+    ],
+    orders: [
+      { data: { rider_id: null, rapido_booked_at: null, restaurant_id: opts.tenantId }, error: null },
+      {
         data: {
-          id: RIDER_ID,
-          phone: '9999999999',
-          is_online: true,
-          is_active: true,
-          rider_memberships: [
-            { id: 'membership-a', restaurant_id: TENANT_ID, status: 'active' },
-          ],
-          order_returns: opts.pendingReturns.map((r) => ({ id: r.id, status: 'pending' })),
+          distance_km: 3, duration_seconds: 600, lat: 24.81, lng: 79.36,
+          prep_deadline: in30min, created_at: nowIso, rider_earning: 100, delivery_fee: 100,
         },
         error: null,
-      });
-    }
-    if (table === 'orders') {
-      const next = ordersSeq.shift();
-      if (!next) throw new Error('unexpected extra orders query');
-      return chain(next);
-    }
-    if (table === 'order_returns') {
-      return chain({ data: opts.pendingReturns, count: opts.pendingReturns.length, error: null });
-    }
-    throw new Error(`unexpected table: ${table}`);
-  });
+      },
+      { data: [], error: null },
+      { data: [{ id: ORDER_ID }], error: null },
+    ],
+  };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe('rider pending-return gate (Part C)', () => {
-  it('blocks acceptOrder while a food-return handback is pending', async () => {
-    programDb({
-      pendingReturns: [{ id: 'ret1', order_id: ORDER_ID, created_at: nowIso }],
-      ordersSeq: [
-        { data: { rider_id: null, rapido_booked_at: null, restaurant_id: TENANT_ID }, error: null },
-        {
-          data: {
-            distance_km: 3, duration_seconds: 600, lat: 24.81, lng: 79.36,
-            prep_deadline: in30min, created_at: nowIso, rider_earning: 100,
-          },
-          error: null,
-        },
-      ],
-    });
+describe('rider pending-return gate (S2-07)', () => {
+  it('blocks acceptOrder while this tenant has a pending handback', async () => {
+    programDb(acceptScript({
+      tenantId: TENANT_A,
+      pendingReturns: [pendingReturn(TENANT_A)],
+    }));
 
     const res = await acceptOrder('session-token', ORDER_ID, RIDER_ID);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/returning/i);
   });
 
-  it('getOffersForRider returns no offers while a return is pending', async () => {
-    programDb({ pendingReturns: [{ id: 'ret1', order_id: ORDER_ID, created_at: nowIso }] });
+  it('a pending return at another tenant does not block accept at the active tenant', async () => {
+    programDb(acceptScript({
+      tenantId: TENANT_A,
+      pendingReturns: [pendingReturn(TENANT_B)],
+    }));
+
+    const res = await acceptOrder('session-token', ORDER_ID, RIDER_ID);
+    expect(res.success).toBe(true);
+  });
+
+  it('getOffersForRider returns no offers while this tenant has a pending return', async () => {
+    programDb({
+      riders: [riderRow({ tenantId: TENANT_A, returns: [pendingReturn(TENANT_A)] })],
+    });
 
     const res = await getOffersForRider('session-token');
     expect(res.success).toBe(true);
     expect(res.data).toEqual([]);
   });
 
-  it('getRiderPendingReturns maps rows for the rider', async () => {
-    programDb({ pendingReturns: [{ id: 'ret1', order_id: ORDER_ID, created_at: nowIso }] });
+  it('getOffersForRider ignores a pending return at another tenant', async () => {
+    programDb({
+      riders: [riderRow({ tenantId: TENANT_A, returns: [pendingReturn(TENANT_B)] })],
+      orders: [
+        { data: [], error: null },
+        {
+          data: [{
+            id: ORDER_ID, lat: 24.81, lng: 79.36, distance_km: 3, duration_seconds: 600,
+            prep_deadline: in30min, order_status: 'preparing', created_at: nowIso,
+            rapido_booked_at: null,
+          }],
+          error: null,
+        },
+      ],
+      rider_offer_rejections: [{ data: [], error: null }],
+    });
+
+    const res = await getOffersForRider('session-token');
+    expect(res.success).toBe(true);
+    expect(res.data?.map((o) => o.id)).toEqual([ORDER_ID]);
+  });
+
+  it('getRiderPendingReturns maps rows scoped to the rider active tenant', async () => {
+    const captured: Array<Record<string, unknown>> = [];
+    const queues: Record<string, QueryResult[]> = {
+      riders: [membershipOnly(TENANT_A)],
+      order_returns: [{
+        data: [{ id: 'ret1', order_id: ORDER_ID, created_at: nowIso }],
+        error: null,
+      }],
+    };
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
+      const result = queues[table]?.shift() ?? { data: null, error: null };
+      const q = chain(result);
+      captured.push(q);
+      return q as unknown as ReturnType<typeof supabaseAdmin.from>;
+    });
 
     const rows = await getRiderPendingReturns('session-token');
     expect(rows).toEqual([{ returnId: 'ret1', orderId: ORDER_ID, createdAt: nowIso }]);
+
+    const gate = captured.find((q) => {
+      const eq = q.eq as unknown as { mock: { calls: Array<[string, unknown]> } };
+      return eq.mock.calls.some(([column]) => column === 'status');
+    });
+    expect(gate).toBeDefined();
+    const eqCalls = (gate!.eq as unknown as { mock: { calls: Array<[string, unknown]> } }).mock.calls;
+    expect(eqCalls).toContainEqual(['restaurant_id', TENANT_A]);
+    expect(eqCalls).toContainEqual(['status', 'pending']);
   });
 
   it('getRiderPendingReturns is empty for an invalid session', async () => {
-    programDb({ pendingReturns: [] });
+    programDb({ riders: [membershipOnly(TENANT_A)] });
     const { verifyRiderToken } = await import('@/lib/auth');
     vi.mocked(verifyRiderToken).mockResolvedValueOnce({ success: false });
 
     const rows = await getRiderPendingReturns('bad-token');
     expect(rows).toEqual([]);
+  });
+
+  it('getRiderPendingReturns is empty without an active membership', async () => {
+    programDb({ riders: [{ data: { id: RIDER_ID, rider_memberships: [] }, error: null }] });
+
+    const rows = await getRiderPendingReturns('session-token');
+    expect(rows).toEqual([]);
+    expect(vi.mocked(supabaseAdmin.from)).not.toHaveBeenCalledWith('order_returns');
   });
 });

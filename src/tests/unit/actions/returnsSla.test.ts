@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
-const mocks = vi.hoisted(() => ({
-  mockRpc: vi.fn(),
+const sweepMocks = vi.hoisted(() => ({
+  sweepStaleReturns: vi.fn(),
 }));
 
-vi.mock('@/lib/supabaseAdmin', () => ({
-  supabaseAdmin: { rpc: mocks.mockRpc },
+vi.mock('@/lib/returnSweep', () => ({
+  sweepStaleReturns: sweepMocks.sweepStaleReturns,
 }));
 
 const heartbeatMocks = vi.hoisted(() => ({
@@ -28,27 +30,18 @@ function emptyReq(): NextRequest {
   return { headers: new Headers() } as unknown as NextRequest;
 }
 
-describe('cron returns-sla (R-6)', () => {
+describe('cron returns-sla (S2-07)', () => {
   const origCronSecret = process.env.CRON_SECRET;
-  const origReturnMinutes = process.env.RETURN_FORCE_CLOSE_MINUTES;
 
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.CRON_SECRET = 'cron_test_secret';
-    delete process.env.RETURN_FORCE_CLOSE_MINUTES;
+    sweepMocks.sweepStaleReturns.mockResolvedValue({ returned: 2, forceClosed: 1 });
   });
 
   afterEach(() => {
     if (origCronSecret === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = origCronSecret;
-    if (origReturnMinutes === undefined) delete process.env.RETURN_FORCE_CLOSE_MINUTES;
-    else process.env.RETURN_FORCE_CLOSE_MINUTES = origReturnMinutes;
-    // Clear per-test override for test 2
-    if (process.env.RETURN_FORCE_CLOSE_MINUTES === '25' && origReturnMinutes !== '25') {
-      delete process.env.RETURN_FORCE_CLOSE_MINUTES;
-      if (origReturnMinutes !== undefined) process.env.RETURN_FORCE_CLOSE_MINUTES = origReturnMinutes;
-    }
-    vi.clearAllMocks();
   });
 
   it('returns 401 when no Authorization header is present (CRON_SECRET set)', async () => {
@@ -56,25 +49,30 @@ describe('cron returns-sla (R-6)', () => {
     expect(res.status).toBe(401);
     const body = await res.json() as { error: string };
     expect(body.error).toBe('Unauthorized');
-    expect(mocks.mockRpc).not.toHaveBeenCalled();
+    expect(sweepMocks.sweepStaleReturns).not.toHaveBeenCalled();
   });
 
-  it('authorized bearer calls rpc with p_timeout_minutes from env and returns 200 { ok: true, closed: N }', async () => {
-    process.env.RETURN_FORCE_CLOSE_MINUTES = '25';
-    mocks.mockRpc.mockResolvedValue({ data: 2, error: null });
+  it('runs the fixed 120-minute sweep and reports returned + force-closed totals', async () => {
     const res = await GET(bearerReq('cron_test_secret'));
-    expect(mocks.mockRpc).toHaveBeenCalledWith('force_close_stale_returns', { p_timeout_minutes: 25 });
+    expect(sweepMocks.sweepStaleReturns).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(200);
-    const body = await res.json() as { ok: boolean; closed: number };
-    expect(body).toEqual({ ok: true, closed: 2 });
+    const body = await res.json() as {
+      ok: boolean; closed: number; returned: number; forceClosed: number;
+    };
+    expect(body).toEqual({ ok: true, closed: 3, returned: 2, forceClosed: 1 });
+    expect(heartbeatMocks.recordCronHeartbeat).toHaveBeenCalledWith(
+      'returns-sla',
+      'ok',
+      { returned: 2, forceClosed: 1 },
+    );
   });
 
-  it('returns 500 when rpc reports an error', async () => {
-    mocks.mockRpc.mockResolvedValue({ data: null, error: { message: 'DB down' } });
+  it('returns 500 when the sweep throws', async () => {
+    sweepMocks.sweepStaleReturns.mockRejectedValueOnce(new Error('DB down'));
     const res = await GET(bearerReq('cron_test_secret'));
     expect(res.status).toBe(500);
     const body = await res.json() as { error: string };
-    expect(body.error).toBe('DB down');
+    expect(body.error).toBe('Returns SLA sweep failed');
     expect(heartbeatMocks.recordCronHeartbeat).toHaveBeenCalledWith('returns-sla', 'error', 'DB down');
   });
 
@@ -86,9 +84,17 @@ describe('cron returns-sla (R-6)', () => {
       expect(res.status).toBe(503);
       const body = await res.json() as { error: string };
       expect(body.error).toContain('CRON_SECRET');
-      expect(mocks.mockRpc).not.toHaveBeenCalled();
+      expect(sweepMocks.sweepStaleReturns).not.toHaveBeenCalled();
     } finally {
       if (saved !== undefined) process.env.CRON_SECRET = saved;
     }
+  });
+
+  it('the returns sweep is scheduled every minute', () => {
+    const vercel = JSON.parse(readFileSync(resolve('vercel.json'), 'utf8')) as {
+      crons: Array<{ path: string; schedule: string }>;
+    };
+    const entry = vercel.crons.find((c) => c.path === '/api/cron/returns-sla');
+    expect(entry?.schedule).toBe('* * * * *');
   });
 });

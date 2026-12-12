@@ -565,7 +565,6 @@ function OrderCardInner({
             <ReturnControl
               orderId={order.id}
               canForceClose
-              maxPenalty={Number(order.cancellation_refund_amount ?? 0)}
               onDone={onReturnResolved}
             />
           </>

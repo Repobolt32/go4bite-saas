@@ -4,6 +4,9 @@ const mocks = vi.hoisted(() => ({ from: vi.fn() }));
 const refundMocks = vi.hoisted(() => ({
   executeRefund: vi.fn().mockResolvedValue({ success: true }),
 }));
+const tenantMocks = vi.hoisted(() => ({
+  requestTenant: { kind: 'path', tenant: { id: 'tenant-a', slug: 'a' } } as unknown,
+}));
 
 vi.mock('@/lib/refundExecution', () => ({
   executeRefund: refundMocks.executeRefund,
@@ -26,66 +29,60 @@ vi.mock('@/lib/razorpay', () => ({ getRazorpayClient: vi.fn() }));
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from, rpc: vi.fn() },
 }));
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => tenantMocks.requestTenant),
+  resolveOrderTenant: vi.fn(async () => null),
+}));
 
 import { confirmFoodReturn, forceCloseReturn } from '@/app/actions/ownerActions';
+import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
 
 const ORDER = '22222222-2222-4222-8222-222222222222';
+const TENANT = 'tenant-a';
 
-const readQuery = (data: unknown, error: unknown = null) => ({
-  select: () => ({ eq: () => ({ single: async () => ({ data, error }) }) }),
-});
+type Result = { data?: unknown; error?: unknown };
 
-function updateQuery(captured: Record<string, unknown>[]) {
-  return {
-    update: (payload: Record<string, unknown>) => {
-      captured.push(payload);
-      return { eq: () => ({ eq: async () => ({ error: null }) }) };
-    },
-  };
+function chain(result: Result) {
+  const q: Record<string, unknown> = {};
+  for (const method of ['select', 'eq', 'in', 'is', 'not', 'lt', 'gte', 'limit', 'order']) {
+    q[method] = vi.fn(() => q);
+  }
+  q.update = vi.fn(() => q);
+  q.single = vi.fn(async () => result);
+  q.maybeSingle = vi.fn(async () => result);
+  (q as { then: (resolve: (value: Result) => void) => void }).then = (resolve) => resolve(result);
+  return q;
 }
 
-function ridersUpdateQuery(captured: Record<string, unknown>[]) {
-  return {
-    update: (payload: Record<string, unknown>) => {
-      captured.push(payload);
-      return { eq: async () => ({ error: null }) };
-    },
-  };
+function programDb(script: Record<string, Result[]>): void {
+  const queues: Record<string, Result[]> = Object.fromEntries(
+    Object.entries(script).map(([table, results]) => [table, [...results]]),
+  );
+  mocks.from.mockImplementation((table: string) => {
+    const result = queues[table]?.shift() ?? { data: null, error: null };
+    return chain(result);
+  });
 }
+
+const orderRow = { id: ORDER, restaurant_id: TENANT, cancellation_refund_amount: 200 };
+const pendingReturn = {
+  id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+  handed_back_at: null, rider_id: 'rider-1', penalty_amount: 0, restaurant_id: TENANT,
+};
+const resolvedReturn = { ...pendingReturn, status: 'returned' };
 
 beforeEach(() => {
   vi.clearAllMocks();
   refundMocks.executeRefund.mockResolvedValue({ success: true });
+  tenantMocks.requestTenant = { kind: 'path', tenant: { id: TENANT, slug: 'a' } };
 });
 
-describe('confirmFoodReturn (Part C)', () => {
-  it('marks a pending return as returned by the owner', async () => {
-    const captured: Record<string, unknown>[] = [];
-    mocks.from
-      .mockReturnValueOnce(readQuery({ id: 'ret1', status: 'pending' }))
-      .mockReturnValueOnce(updateQuery(captured));
-
-    const res = await confirmFoodReturn(ORDER);
-
-    expect(res.success).toBe(true);
-    expect(captured[0]).toEqual(expect.objectContaining({ status: 'returned', confirmed_by: 'owner' }));
-  });
-
-  it('errors when no return exists for the order', async () => {
-    mocks.from.mockReturnValueOnce(readQuery(null, { message: 'not found' }));
-
-    const res = await confirmFoodReturn(ORDER);
-
-    expect(res.success).toBe(false);
-    expect(res.error).toContain('No return found');
-    expect(mocks.from).toHaveBeenCalledTimes(1);
-  });
-
-  it('triggers the deferred refund when the owner confirms the food return', async () => {
-    const captured: Record<string, unknown>[] = [];
-    mocks.from
-      .mockReturnValueOnce(readQuery({ id: 'ret1', status: 'pending' }))
-      .mockReturnValueOnce(updateQuery(captured));
+describe('confirmFoodReturn (S2-07)', () => {
+  it('marks a pending return as returned by the owner and releases the refund', async () => {
+    programDb({
+      orders: [{ data: orderRow, error: null }],
+      order_returns: [{ data: pendingReturn, error: null }, { data: [{ id: 'ret1' }], error: null }],
+    });
 
     const res = await confirmFoodReturn(ORDER);
 
@@ -93,8 +90,23 @@ describe('confirmFoodReturn (Part C)', () => {
     expect(refundMocks.executeRefund).toHaveBeenCalledWith(ORDER);
   });
 
+  it('errors when no return exists for the order', async () => {
+    programDb({
+      orders: [{ data: orderRow, error: null }],
+      order_returns: [{ data: null, error: null }],
+    });
+
+    const res = await confirmFoodReturn(ORDER);
+
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('No return found');
+  });
+
   it('does not refund when the return was already closed (no-op path)', async () => {
-    mocks.from.mockReturnValueOnce(readQuery({ id: 'ret1', status: 'returned' }));
+    programDb({
+      orders: [{ data: orderRow, error: null }],
+      order_returns: [{ data: resolvedReturn, error: null }],
+    });
 
     const res = await confirmFoodReturn(ORDER);
 
@@ -103,10 +115,10 @@ describe('confirmFoodReturn (Part C)', () => {
   });
 
   it('tolerates "no payment to refund" for COD orders', async () => {
-    const captured: Record<string, unknown>[] = [];
-    mocks.from
-      .mockReturnValueOnce(readQuery({ id: 'ret1', status: 'pending' }))
-      .mockReturnValueOnce(updateQuery(captured));
+    programDb({
+      orders: [{ data: orderRow, error: null }],
+      order_returns: [{ data: pendingReturn, error: null }, { data: [{ id: 'ret1' }], error: null }],
+    });
     refundMocks.executeRefund.mockResolvedValueOnce({ success: false, error: 'No payment to refund' });
 
     const res = await confirmFoodReturn(ORDER);
@@ -115,47 +127,33 @@ describe('confirmFoodReturn (Part C)', () => {
   });
 });
 
-describe('forceCloseReturn (Part C)', () => {
-  it('refuses to force-close before the timeout elapses', async () => {
-    mocks.from.mockReturnValueOnce(readQuery({ id: 'ret1', status: 'pending', created_at: new Date().toISOString() }));
+describe('forceCloseReturn (S2-07)', () => {
+  it('refuses to force-close before the two-hour window', async () => {
+    programDb({
+      orders: [{ data: orderRow, error: null }],
+      order_returns: [{ data: pendingReturn, error: null }],
+    });
 
     const res = await forceCloseReturn(ORDER, { reason: 'Rider did not return food' });
 
     expect(res.success).toBe(false);
-    expect(res.error).toMatch(/force-close after/i);
+    expect(res.error).toMatch(new RegExp(`force-close after\\s*${RETURN_FORCE_CLOSE_MINUTES}`, 'i'));
   });
 
-  it('force-closes a stale pending return', async () => {
-    const captured: Record<string, unknown>[] = [];
-    const ridersCaptured: Record<string, unknown>[] = [];
-    const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    mocks.from
-      .mockReturnValueOnce(readQuery({ id: 'ret1', status: 'pending', created_at: oldIso, rider_id: 'rider-1' }))
-      .mockReturnValueOnce(updateQuery(captured))
-      .mockReturnValueOnce(readQuery({ penalty_count: 0 }))
-      .mockReturnValueOnce(ridersUpdateQuery(ridersCaptured))
-      .mockReturnValueOnce(readQuery({ penalty_count: 1 }));
+  it('force-closes a stale pending return without touching the rider penalty counter', async () => {
+    const oldIso = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60 * 1000).toISOString();
+    programDb({
+      orders: [{ data: orderRow, error: null }],
+      order_returns: [
+        { data: { ...pendingReturn, created_at: oldIso }, error: null },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+    });
 
     const res = await forceCloseReturn(ORDER, { reason: 'Rider did not return food' });
 
     expect(res.success).toBe(true);
-    expect(captured[0]).toEqual(expect.objectContaining({ status: 'force_closed', confirmed_by: 'owner_force' }));
-  });
-
-  it('releases the deferred refund after force-closing a stale return', async () => {
-    const captured: Record<string, unknown>[] = [];
-    const ridersCaptured: Record<string, unknown>[] = [];
-    const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    mocks.from
-      .mockReturnValueOnce(readQuery({ id: 'ret1', status: 'pending', created_at: oldIso, rider_id: 'rider-1' }))
-      .mockReturnValueOnce(updateQuery(captured))
-      .mockReturnValueOnce(readQuery({ penalty_count: 0 }))
-      .mockReturnValueOnce(ridersUpdateQuery(ridersCaptured))
-      .mockReturnValueOnce(readQuery({ penalty_count: 1 }));
-
-    const res = await forceCloseReturn(ORDER, { reason: 'Rider did not return food' });
-
-    expect(res.success).toBe(true);
+    expect(mocks.from).not.toHaveBeenCalledWith('riders');
     expect(refundMocks.executeRefund).toHaveBeenCalledWith(ORDER);
   });
 });

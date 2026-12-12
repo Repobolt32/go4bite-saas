@@ -50,7 +50,7 @@ rotating one requires a new build. Server secrets must never use the
 | `NEXT_PUBLIC_RAZORPAY_KEY_ID`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `NEXT_PUBLIC_ENABLE_COD` | Public/Server | Optional payments; dashboard credentials win over env; COD needs `NEXT_PUBLIC_ENABLE_COD=true`. |
 | `GOOGLE_MAPS_API_KEY`, `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Server/Public | Optional; server key for Routes, browser key for Maps JS. |
 | `TRUST_PROXY` | Server only | For off-Vercel deployments only, behind a proxy that overwrites `x-real-ip` or `cf-connecting-ip`. |
-| `RETURN_FORCE_CLOSE_MINUTES` | Server only | Returns SLA window for `/api/cron/returns-sla` (default 20). |
+| `RETURN_FORCE_CLOSE_MINUTES` | Server only | Retired in S2-07. The return SLA is fixed at 120 minutes; the sweep runs every minute. |
 | `CAPACITOR_APP_ID`, `CAPACITOR_SERVER_URL`, `NEXT_PUBLIC_CAPACITOR_SERVER_URL` | Build/Public | Rider APK only; see [`capacitor.config.ts`](../capacitor.config.ts). |
 | `ELECTRON_SERVER_URL` | Desktop only | Remote dashboard URL; packaged apps read owner-supplied `env.json` (see [`electron/main.js`](../electron/main.js)). |
 | `VAPID_*`, `FCM_*`, `NEXT_PUBLIC_NATIVE_PUSH_ENABLED` | Server/Public | Optional rider push notifications. |
@@ -97,13 +97,14 @@ rotating one requires a new build. Server secrets must never use the
 
 ## Crons
 
-Vercel schedules four **daily** GET routes, all in `bom1`:
+Vercel schedules four **daily** GET routes plus the **minute-granularity**
+returns sweep, all in `bom1`:
 
 | Route | Schedule | Purpose |
 |-------|----------|---------|
 | `/api/cron/recover-refunds` | `0 0 * * *` | Recover stuck refunds and revert inconsistent states. |
 | `/api/cron/reconcile-payments` | `0 1 * * *` | Compare recent orders with Razorpay truth; confirm or flag divergence. |
-| `/api/cron/returns-sla` | `0 2 * * *` | Force-close returns past the SLA via `force_close_stale_returns`. |
+| `/api/cron/returns-sla` | `* * * * *` | Auto-close returns after 120 minutes. A handed-back return resolves as `returned`; an unconfirmed one force-closes. No penalty is applied. |
 | `/api/cron/reconcile-webhook-events` | `0 3 * * *` | Replay stale webhook events from the ledger. |
 
 `/api/cron/complete-stuck-orders` exists as a route but is **not** in `vercel.json`.

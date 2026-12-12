@@ -6,6 +6,8 @@ import { isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { rateLimit } from '@/lib/rateLimit';
 import { refreshReturnOtp } from '@/lib/otpIssuer';
+import { pickActiveRiderMembership } from '@/lib/riderMembership';
+import { getRequestTenant } from '@/lib/requestTenant';
 import {
   decryptPickupOtp,
   pickupOtpMatches, isOtpExpired, isLockedOut,
@@ -26,7 +28,27 @@ export async function getOrderReturnOtp(orderId: string): Promise<ActionResult<{
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { success: false, error: 'Unknown restaurant' };
+  }
+
   try {
+    // S2-07: the return is scoped through its parent order. A slug-routed
+    // admin can never display another tenant's return code.
+    let orderQuery = supabaseAdmin
+      .from('orders')
+      .select('id, restaurant_id')
+      .eq('id', orderId);
+    if (requestTenant.kind === 'path') {
+      orderQuery = orderQuery.eq('restaurant_id', requestTenant.tenant.id);
+    }
+    const { data: order, error: orderError } = await orderQuery.maybeSingle();
+    if (orderError || !order) {
+      return { success: false, error: 'Order not found' };
+    }
+
     const { data, error } = await supabaseAdmin
       .from('order_return_otps')
       .select('otp_code, otp_code_enc, attempts, expires_at, locked_until')
@@ -82,12 +104,37 @@ export async function verifyReturnHandbackOtp(
   }
 
   try {
-    // The rider must own this return.
+    // S2-07: the return is tenant-scoped through the rider's active membership
+    // and the parent order. A rider at another restaurant — or a cross-tenant
+    // order id — is indistinguishable from a missing return.
+    const { data: riderRow, error: riderError } = await supabaseAdmin
+      .from('riders')
+      .select('rider_memberships(id, restaurant_id, status)')
+      .eq('id', session.session.id)
+      .single();
+    if (riderError || !riderRow) return { success: false, error: 'Not your return' };
+
+    const membership = pickActiveRiderMembership(
+      (riderRow as { rider_memberships?: unknown }).rider_memberships
+    );
+    if (!membership) return { success: false, error: 'Not your return' };
+    const tenantId = membership.restaurantId;
+
+    const { data: orderRow, error: orderError } = await supabaseAdmin
+      .from('orders')
+      .select('id, restaurant_id')
+      .eq('id', orderId)
+      .eq('restaurant_id', tenantId)
+      .maybeSingle();
+    if (orderError || !orderRow) return { success: false, error: 'Not your return' };
+
+    // The rider must own this return at the same tenant.
     const { data: ret } = await supabaseAdmin
       .from('order_returns')
       .select('id, rider_id, status, handed_back_at')
       .eq('order_id', orderId)
-      .single();
+      .eq('restaurant_id', tenantId)
+      .maybeSingle();
     if (!ret || ret.rider_id !== session.session.id) return { success: false, error: 'Not your return' };
     if (ret.status !== 'pending') return { success: true };
     if (ret.handed_back_at) return { success: true };
@@ -120,6 +167,7 @@ export async function verifyReturnHandbackOtp(
       .from('order_returns')
       .update({ handed_back_at: new Date().toISOString() })
       .eq('order_id', orderId)
+      .eq('restaurant_id', tenantId)
       .eq('status', 'pending')
       .is('handed_back_at', null);
     if (stampError) return { success: false, error: stampError.message };

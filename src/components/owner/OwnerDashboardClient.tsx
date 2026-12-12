@@ -4,8 +4,8 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, ownerUnableToFulfil, toggleOnlineStatus, getOrdersForOwner, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds } from '@/app/actions/ownerActions';
-import type { BatchRecommendationResult, LostBatchAlert } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, ownerUnableToFulfil, toggleOnlineStatus, getOrdersForOwner, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, bookForRapido, unbookRapido, getPendingReturnOrderIds, getReturnPenaltyCandidates } from '@/app/actions/ownerActions';
+import type { BatchRecommendationResult, LostBatchAlert, ReturnPenaltyCandidate } from '@/app/actions/ownerActions';
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
 import { toOrderRecord } from '@/types/orders';
@@ -13,6 +13,7 @@ import { ChefHat, Truck, Bell, Undo2 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
+import ReturnPenaltyControl from './ReturnPenaltyControl';
 import OnlineToggle from './OnlineToggle';
 import RiderPayoutsPanel from './RiderPayoutsPanel';
 import PlanUsageBanner from './PlanUsageBanner';
@@ -42,6 +43,8 @@ export default function OwnerDashboardClient({
   // Order ids awaiting a rider food-return handback — drives the owner's
   // ReturnControl card. Kept as a Set so OrderCard can look up in O(1).
   const [pendingReturnIds, setPendingReturnIds] = useState<Set<string>>(new Set());
+  // S2-07: resolved returns still inside the seven-day penalty window.
+  const [penaltyCandidates, setPenaltyCandidates] = useState<ReturnPenaltyCandidate[]>([]);
   useEffect(() => { setPrintReady(canPrint()); }, []);
 
   // Active ?q= search, read through a ref so the 15s poll effect below keeps
@@ -98,6 +101,27 @@ export default function OwnerDashboardClient({
     }
   }, []);
 
+  const refreshPenaltyCandidates = useCallback(async () => {
+    try {
+      const res = await getReturnPenaltyCandidates();
+      if (res.success && res.data) {
+        setPenaltyCandidates((prev) => {
+          const same =
+            prev.length === res.data!.length &&
+            prev.every(
+              (row, i) =>
+                row.orderId === res.data![i].orderId &&
+                row.status === res.data![i].status &&
+                row.maxPenalty === res.data![i].maxPenalty,
+            );
+          return same ? prev : res.data!;
+        });
+      }
+    } catch {
+      // Advisory only — a failed penalty fetch never blocks the dashboard.
+    }
+  }, []);
+
   const refreshOrders = useCallback(async () => {
     try {
       const res = await getOrdersForOwner(undefined, queryRef.current || undefined);
@@ -148,6 +172,7 @@ export default function OwnerDashboardClient({
     refreshRecommendations();
     refreshLostBatchAlerts();
     refreshPendingReturns();
+    refreshPenaltyCandidates();
     let cancelled = false;
     const pollInterval = setInterval(async () => {
       if (document.hidden) return; // F1: backgrounded tab must not spend Google Routes quota
@@ -155,13 +180,14 @@ export default function OwnerDashboardClient({
       if (!cancelled) await refreshRecommendations();
       if (!cancelled) await refreshLostBatchAlerts();
       if (!cancelled) await refreshPendingReturns();
+      if (!cancelled) await refreshPenaltyCandidates();
     }, 15000);
 
     return () => {
       cancelled = true;
       clearInterval(pollInterval);
     };
-  }, [refreshOrders, refreshRecommendations, refreshLostBatchAlerts, refreshPendingReturns]);
+  }, [refreshOrders, refreshRecommendations, refreshLostBatchAlerts, refreshPendingReturns, refreshPenaltyCandidates]);
 
   // F1: when the tab becomes visible again, refresh immediately instead of
   // waiting up to 15s for the next tick.
@@ -171,10 +197,12 @@ export default function OwnerDashboardClient({
       void refreshOrders();
       refreshRecommendations();
       refreshLostBatchAlerts();
+      refreshPendingReturns();
+      refreshPenaltyCandidates();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [refreshOrders, refreshLostBatchAlerts, refreshRecommendations]);
+  }, [refreshOrders, refreshLostBatchAlerts, refreshRecommendations, refreshPendingReturns, refreshPenaltyCandidates]);
 
   // Polling is the sole sync mechanism (Realtime on views never fires; see BUG-021).
 
@@ -635,6 +663,26 @@ export default function OwnerDashboardClient({
                 onReturnResolved={refreshPendingReturns}
                 showReturnOtp={true}
               />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* S2-07: resolved returns still inside the seven-day penalty window */}
+      {penaltyCandidates.length > 0 && (
+        <section>
+          <h3 className="text-sm font-semibold text-red-500 uppercase tracking-[0.08em] mb-6 flex items-center gap-3">
+            <Undo2 size={16} /> Return Penalties ({penaltyCandidates.length})
+          </h3>
+          <div className="flex flex-col gap-4">
+            {penaltyCandidates.map((candidate) => (
+              <div key={candidate.orderId} data-testid={`return-penalty-${candidate.orderId}`}>
+                <ReturnPenaltyControl
+                  orderId={candidate.orderId}
+                  maxPenalty={candidate.maxPenalty}
+                  onDone={refreshPenaltyCandidates}
+                />
+              </div>
             ))}
           </div>
         </section>

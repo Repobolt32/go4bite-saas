@@ -4,6 +4,9 @@ const mocks = vi.hoisted(() => ({ from: vi.fn() }));
 const refundMocks = vi.hoisted(() => ({
   executeRefund: vi.fn().mockResolvedValue({ success: true }),
 }));
+const tenantMocks = vi.hoisted(() => ({
+  requestTenant: { kind: 'path', tenant: { id: 'tenant-a', slug: 'a' } } as unknown,
+}));
 
 vi.mock('@/lib/refundExecution', () => ({
   executeRefund: refundMocks.executeRefund,
@@ -26,320 +29,328 @@ vi.mock('@/lib/razorpay', () => ({ getRazorpayClient: vi.fn() }));
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from, rpc: vi.fn() },
 }));
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => tenantMocks.requestTenant),
+  resolveOrderTenant: vi.fn(async () => null),
+}));
 
-import { confirmFoodReturn, forceCloseReturn } from '@/app/actions/ownerActions';
-import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
+import { confirmFoodReturn, fileReturnPenalty, forceCloseReturn } from '@/app/actions/ownerActions';
+import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS } from '@/lib/cancellation';
+import { computeSettlementBreakdown } from '@/lib/riderPayout';
 
 const ORDER = '22222222-2222-4222-8222-222222222222';
 const RIDER = '33333333-3333-4333-8333-333333333333';
+const TENANT_A = 'tenant-a';
+const PATH_A = { kind: 'path', tenant: { id: TENANT_A, slug: 'a' } };
+const PATH_B = { kind: 'path', tenant: { id: 'tenant-b', slug: 'b' } };
 
-function makeOrderReturnsChain(data: unknown, error: unknown = null) {
-  return {
-    select: () => ({ eq: () => ({ single: async () => ({ data, error }) }) }),
-  };
+type QueryResult = { data?: unknown; error?: unknown };
+
+interface RecordedQuery {
+  calls: Array<[string, unknown[]]>;
 }
 
-function makeOrdersChain(data: unknown, error: unknown = null) {
-  return {
-    select: () => ({ eq: () => ({ single: async () => ({ data, error }) }) }),
-  };
+function makeQuery(result: QueryResult): RecordedQuery {
+  const calls: Array<[string, unknown[]]> = [];
+  const q: Record<string, unknown> = {};
+  for (const method of ['select', 'eq', 'in', 'is', 'not', 'lt', 'gte', 'limit', 'order']) {
+    q[method] = vi.fn((...args: unknown[]) => {
+      calls.push([method, args]);
+      return q;
+    });
+  }
+  q.update = vi.fn((patch: Record<string, unknown>) => {
+    calls.push(['update', [patch]]);
+    return q;
+  });
+  q.maybeSingle = vi.fn(async () => result);
+  q.single = vi.fn(async () => result);
+  (q as { then: (resolve: (value: QueryResult) => void) => void }).then = (resolve) => resolve(result);
+  Object.defineProperty(q, 'calls', { value: calls });
+  return q as unknown as RecordedQuery;
 }
 
-function makeRidersSelectChain(data: unknown, error: unknown = null) {
-  return {
-    select: () => ({ eq: () => ({ single: async () => ({ data, error }) }) }),
-  };
+/** Program `from(table)` to hand back the next scripted query for that table. */
+function programDb(script: Record<string, QueryResult[]>): RecordedQuery[] {
+  const queues: Record<string, QueryResult[]> = Object.fromEntries(
+    Object.entries(script).map(([table, results]) => [table, [...results]]),
+  );
+  const captured: RecordedQuery[] = [];
+  mocks.from.mockImplementation((table: string) => {
+    const queue = queues[table];
+    const result = queue?.shift() ?? { data: null, error: null };
+    const q = makeQuery(result);
+    captured.push(q);
+    return q;
+  });
+  return captured;
 }
 
-function makeOrderReturnsUpdateChain(captured: Record<string, unknown>[], error: unknown = null) {
-  return {
-    update: (payload: Record<string, unknown>) => {
-      captured.push(payload);
-      return { eq: () => ({ eq: async () => ({ error }) }) };
-    },
-  };
+function eqArgs(query: RecordedQuery, column: string): unknown[][] {
+  return query.calls.filter(([m, args]) => m === 'eq' && args[0] === column).map(([, args]) => args);
 }
 
-function makeRidersUpdateChain(captured: Record<string, unknown>[], error: unknown = null) {
-  return {
-    update: (payload: Record<string, unknown>) => {
-      captured.push(payload);
-      return { eq: async () => ({ error }) };
-    },
-  };
+function updatePatch(query: RecordedQuery): Record<string, unknown> | undefined {
+  const update = query.calls.find(([m]) => m === 'update');
+  return update?.[1][0] as Record<string, unknown> | undefined;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   refundMocks.executeRefund.mockResolvedValue({ success: true });
+  tenantMocks.requestTenant = PATH_A;
 });
 
-describe('confirmFoodReturn (Task 2)', () => {
-  it('1. without penalty -> status returned, no penalty, leg intact', async () => {
-    const captured: Record<string, unknown>[] = [];
-    const retRow = { id: 'ret1', status: 'pending', return_leg_earning: 53, rider_id: RIDER };
-    mocks.from.mockReset();
-    mocks.from
-      .mockReturnValueOnce(makeOrderReturnsChain(retRow) as unknown as ReturnType<typeof mocks.from>)
-      .mockReturnValueOnce(makeOrderReturnsUpdateChain(captured) as unknown as ReturnType<typeof mocks.from>);
+describe('confirmFoodReturn (S2-07)', () => {
+  it('asserts the parent-order tenant and resolves without a penalty', async () => {
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+            handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+            restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+    });
 
-    const res = await confirmFoodReturn(ORDER, {});
+    const res = await confirmFoodReturn(ORDER);
 
     expect(res.success).toBe(true);
-    expect(captured[0]).toEqual(
-      expect.objectContaining({ status: 'returned', confirmed_by: 'owner', confirmed_at: expect.any(String) }),
-    );
-    // no penalty fields when not penalized
-    expect(captured[0].penalty_amount).toBeUndefined();
-    expect(captured[0].penalty_reason).toBeUndefined();
+    const returnsRead = captured[1];
+    expect(eqArgs(returnsRead, 'order_id')).toContainEqual(['order_id', ORDER]);
+    expect(eqArgs(returnsRead, 'restaurant_id')).toContainEqual(['restaurant_id', TENANT_A]);
+
+    const patch = updatePatch(captured[2]);
+    expect(patch).toEqual(expect.objectContaining({ status: 'returned', confirmed_by: 'owner' }));
+    expect(patch?.penalty_amount).toBeUndefined();
+    expect(patch?.penalty_reason).toBeUndefined();
+    expect(eqArgs(captured[2], 'restaurant_id')).toContainEqual(['restaurant_id', TENANT_A]);
+    expect(refundMocks.executeRefund).toHaveBeenCalledWith(ORDER);
   });
 
-  it('2. withPenalty without penaltyReason -> error Penalty reason is required', async () => {
-    const res = await confirmFoodReturn(ORDER, { withPenalty: true });
+  it('refuses a cross-tenant order without reading or writing a return', async () => {
+    tenantMocks.requestTenant = PATH_B;
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [{ data: null, error: null }],
+    });
+
+    const res = await confirmFoodReturn(ORDER);
+
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Order not found');
+    expect(captured).toHaveLength(1);
+    expect(mocks.from).toHaveBeenCalledWith('orders');
+    expect(mocks.from).not.toHaveBeenCalledWith('order_returns');
+    expect(refundMocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('is idempotent for an already-resolved return', async () => {
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'returned', created_at: new Date().toISOString(),
+          handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+          restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
+    });
+
+    const res = await confirmFoodReturn(ORDER);
+
+    expect(res.success).toBe(true);
+    expect(captured).toHaveLength(2);
+    expect(refundMocks.executeRefund).not.toHaveBeenCalled();
+  });
+});
+
+describe('fileReturnPenalty (S2-07)', () => {
+  it('records a capped, evidence-backed penalty on a resolved return', async () => {
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'returned', created_at: new Date().toISOString(),
+            handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+            restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+      riders: [
+        { data: { penalty_count: 0 }, error: null },
+        { data: null, error: null },
+        { data: { penalty_count: 1 }, error: null },
+      ],
+    });
+
+    const res = await fileReturnPenalty(ORDER, {
+      amount: 9999,
+      reason: 'Food never came back',
+      evidenceUrl: 'https://example.com/photo.jpg',
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({ penaltyAmount: 590 });
+    const patch = updatePatch(captured[2]);
+    expect(patch).toEqual({
+      penalty_amount: 590,
+      penalty_reason: 'Food never came back',
+      evidence_url: 'https://example.com/photo.jpg',
+    });
+    expect(eqArgs(captured[2], 'restaurant_id')).toContainEqual(['restaurant_id', TENANT_A]);
+    expect(eqArgs(captured[2], 'penalty_amount')).toContainEqual(['penalty_amount', 0]);
+    expect(captured.some((q) => updatePatch(q)?.penalty_count === 1)).toBe(true);
+  });
+
+  it('refuses a missing reason before touching the database', async () => {
+    programDb({});
+    const res = await fileReturnPenalty(ORDER, {
+      reason: '  ',
+      evidenceUrl: 'https://example.com/photo.jpg',
+    });
     expect(res.success).toBe(false);
     expect(res.error).toBe('Penalty reason is required');
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
-  it('2b. withPenalty with short reason -> error Penalty reason is required', async () => {
-    const res = await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: '  a ' });
+  it('refuses missing or malformed evidence', async () => {
+    programDb({});
+    const missing = await fileReturnPenalty(ORDER, { reason: 'Food wasted' });
+    expect(missing.success).toBe(false);
+    expect(missing.error).toBe('Evidence is required');
+
+    const malformed = await fileReturnPenalty(ORDER, { reason: 'Food wasted', evidenceUrl: 'not-a-url' });
+    expect(malformed.success).toBe(false);
+    expect(malformed.error).toBe('Evidence must be a valid URL');
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('refuses a penalty while the return is still pending', async () => {
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+          handed_back_at: null, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
+    });
+    const res = await fileReturnPenalty(ORDER, {
+      reason: 'Food wasted', evidenceUrl: 'https://example.com/photo.jpg',
+    });
     expect(res.success).toBe(false);
-    expect(res.error).toBe('Penalty reason is required');
+    expect(res.error).toBe('Confirm or close the return before filing a penalty');
   });
 
-  it('3. with penalty uses cap 590, penalty_amount 590, increments penalty_count', async () => {
-    const capturedReturns: Record<string, unknown>[] = [];
-    const capturedRiders: Record<string, unknown>[] = [];
-    const retRow = { id: 'ret1', status: 'pending', return_leg_earning: 53, rider_id: RIDER };
-    const orderRow = { cancellation_refund_amount: 590 };
-
-    mocks.from.mockReset();
-    let orderReturnsCalls = 0;
-    let ridersCalls = 0;
-    mocks.from.mockImplementation((table: string) => {
-      if (table === 'order_returns') {
-        orderReturnsCalls += 1;
-        if (orderReturnsCalls === 1) return makeOrderReturnsChain(retRow) as unknown as ReturnType<typeof mocks.from>;
-        return makeOrderReturnsUpdateChain(capturedReturns) as unknown as ReturnType<typeof mocks.from>;
-      }
-      if (table === 'orders') {
-        return makeOrdersChain(orderRow) as unknown as ReturnType<typeof mocks.from>;
-      }
-      if (table === 'riders') {
-        ridersCalls += 1;
-        // odd calls are select, even calls are update (penalty_count increment is update)
-        // But enforce also does select. So pattern: select, update, select
-        // We'll detect by call order: 1=select, 2=update, 3=select
-        if (ridersCalls === 1) return makeRidersSelectChain({ penalty_count: 0 }) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 2) return makeRidersUpdateChain(capturedRiders) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 3) return makeRidersSelectChain({ penalty_count: 1 }) as unknown as ReturnType<typeof mocks.from>;
-        // suspension update if threshold met (not in this test)
-        return makeRidersUpdateChain([]) as unknown as ReturnType<typeof mocks.from>;
-      }
-      return makeOrderReturnsChain(null) as unknown as ReturnType<typeof mocks.from>;
+  it('refuses a claim after the seven-day window', async () => {
+    const old = new Date(Date.now() - (RETURN_PENALTY_WINDOW_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString();
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'returned', created_at: old,
+          handed_back_at: old, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
     });
+    const res = await fileReturnPenalty(ORDER, {
+      reason: 'Food wasted', evidenceUrl: 'https://example.com/photo.jpg',
+    });
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('The seven-day penalty window has closed');
+  });
 
-    const res = await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'Food wasted - rider did not return' });
+  it('refuses a second penalty for the same return', async () => {
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'returned', created_at: new Date().toISOString(),
+          handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 100,
+          restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
+    });
+    const res = await fileReturnPenalty(ORDER, {
+      reason: 'Food wasted', evidenceUrl: 'https://example.com/photo.jpg',
+    });
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('A penalty has already been filed for this return');
+  });
 
-    expect(res.success).toBe(true);
-    expect(capturedReturns[0]).toEqual(
-      expect.objectContaining({
-        status: 'returned',
-        confirmed_by: 'owner',
-        penalty_amount: 590,
-        penalty_reason: 'Food wasted - rider did not return',
-      }),
+  it('the recorded penalty is deducted from the settlement net total', () => {
+    const breakdown = computeSettlementBreakdown(
+      [],
+      [],
+      [{ status: 'returned', return_leg_earning: 0, penalty_amount: 590 }],
     );
-    expect(capturedRiders[0]).toEqual(expect.objectContaining({ penalty_count: 1 }));
-  });
-
-  it('4. penaltyAmount above cap clamped to cap', async () => {
-    const capturedReturns: Record<string, unknown>[] = [];
-    const capturedRiders: Record<string, unknown>[] = [];
-    const retRow = { id: 'ret1', status: 'pending', return_leg_earning: 53, rider_id: RIDER };
-    const orderRow = { cancellation_refund_amount: 590 };
-    let orderReturnsCalls = 0;
-    let ridersCalls = 0;
-    mocks.from.mockImplementation((table: string) => {
-      if (table === 'order_returns') {
-        orderReturnsCalls += 1;
-        if (orderReturnsCalls === 1) return makeOrderReturnsChain(retRow) as unknown as ReturnType<typeof mocks.from>;
-        return makeOrderReturnsUpdateChain(capturedReturns) as unknown as ReturnType<typeof mocks.from>;
-      }
-      if (table === 'orders') return makeOrdersChain(orderRow) as unknown as ReturnType<typeof mocks.from>;
-      if (table === 'riders') {
-        ridersCalls += 1;
-        if (ridersCalls === 1) return makeRidersSelectChain({ penalty_count: 0 }) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 2) return makeRidersUpdateChain(capturedRiders) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 3) return makeRidersSelectChain({ penalty_count: 1 }) as unknown as ReturnType<typeof mocks.from>;
-        return makeRidersUpdateChain([]) as unknown as ReturnType<typeof mocks.from>;
-      }
-      return makeOrderReturnsChain(null) as unknown as ReturnType<typeof mocks.from>;
-    });
-
-    const res = await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'Wasted', penaltyAmount: 9999 });
-
-    expect(res.success).toBe(true);
-    expect(capturedReturns[0].penalty_amount).toBe(590);
-  });
-
-  it('8. suspension on 3rd penalty deactivates rider', async () => {
-    const capturedReturns: Record<string, unknown>[] = [];
-    const capturedRiders: Record<string, unknown>[] = [];
-    const retRow = { id: 'ret1', status: 'pending', return_leg_earning: 53, rider_id: RIDER };
-    const orderRow = { cancellation_refund_amount: 590 };
-    let orderReturnsCalls = 0;
-    let ridersCalls = 0;
-    const suspensionCaptured: Record<string, unknown>[] = [];
-    mocks.from.mockImplementation((table: string) => {
-      if (table === 'order_returns') {
-        orderReturnsCalls += 1;
-        if (orderReturnsCalls === 1) return makeOrderReturnsChain(retRow) as unknown as ReturnType<typeof mocks.from>;
-        return makeOrderReturnsUpdateChain(capturedReturns) as unknown as ReturnType<typeof mocks.from>;
-      }
-      if (table === 'orders') return makeOrdersChain(orderRow) as unknown as ReturnType<typeof mocks.from>;
-      if (table === 'riders') {
-        ridersCalls += 1;
-        if (ridersCalls === 1) return makeRidersSelectChain({ penalty_count: 2 }) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 2) return makeRidersUpdateChain(capturedRiders) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 3) return makeRidersSelectChain({ penalty_count: 3 }) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 4) return makeRidersUpdateChain(suspensionCaptured) as unknown as ReturnType<typeof mocks.from>;
-        return makeRidersSelectChain({ penalty_count: 3 }) as unknown as ReturnType<typeof mocks.from>;
-      }
-      return makeOrderReturnsChain(null) as unknown as ReturnType<typeof mocks.from>;
-    });
-
-    const res = await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'Third strike' });
-
-    expect(res.success).toBe(true);
-    expect(capturedRiders[0]).toEqual(expect.objectContaining({ penalty_count: 3 }));
-    expect(suspensionCaptured[0]).toEqual(expect.objectContaining({ is_active: false, is_online: false }));
-  });
-
-  it('9. idempotency: already-resolved return returns success true unchanged', async () => {
-    mocks.from.mockReturnValueOnce(
-      makeOrderReturnsChain({ id: 'ret1', status: 'returned', return_leg_earning: 53, rider_id: RIDER }) as unknown as ReturnType<typeof mocks.from>,
-    );
-
-    const res = await confirmFoodReturn(ORDER, {});
-    expect(res.success).toBe(true);
-    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(breakdown.penaltyTotal).toBe(590);
+    expect(breakdown.netTotal).toBe(-590);
   });
 });
 
-describe('forceCloseReturn (Task 2)', () => {
-  it('5. before 20 min -> error', async () => {
-    mocks.from.mockReturnValueOnce(
-      makeOrderReturnsChain({ id: 'ret1', status: 'pending', created_at: new Date().toISOString(), return_leg_earning: 53, rider_id: RIDER }) as unknown as ReturnType<typeof mocks.from>,
-    );
+describe('forceCloseReturn (S2-07)', () => {
+  it('refuses before the two-hour window', async () => {
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+          handed_back_at: null, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
+    });
     const res = await forceCloseReturn(ORDER, { reason: 'No handback' });
     expect(res.success).toBe(false);
-    expect(res.error).toMatch(new RegExp(`force-close after.*${RETURN_FORCE_CLOSE_MINUTES}`, 'i'));
+    expect(res.error).toMatch(new RegExp(`force-close after\\s*${RETURN_FORCE_CLOSE_MINUTES}`, 'i'));
   });
 
-  it('6. after 20 min without reason -> error Reason is required', async () => {
-    const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    mocks.from.mockReturnValueOnce(
-      makeOrderReturnsChain({ id: 'ret1', status: 'pending', created_at: oldIso, return_leg_earning: 53, rider_id: RIDER }) as unknown as ReturnType<typeof mocks.from>,
-    );
-    const res = await forceCloseReturn(ORDER, {});
-    expect(res.success).toBe(false);
-    expect(res.error).toBe('Reason is required to force-close');
-  });
-
-  it('6b. after 20 min with short reason -> error', async () => {
-    const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    mocks.from.mockReturnValueOnce(
-      makeOrderReturnsChain({ id: 'ret1', status: 'pending', created_at: oldIso, return_leg_earning: 53, rider_id: RIDER }) as unknown as ReturnType<typeof mocks.from>,
-    );
-    const res = await forceCloseReturn(ORDER, { reason: 'ab' });
-    expect(res.success).toBe(false);
-    expect(res.error).toBe('Reason is required to force-close');
-  });
-
-  it('7. after 20 min with reason + evidenceUrl -> force_closed, penalty 0, evidence stored', async () => {
-    const capturedReturns: Record<string, unknown>[] = [];
-    const capturedRiders: Record<string, unknown>[] = [];
-    const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    let orderReturnsCalls = 0;
-    let ridersCalls = 0;
-    mocks.from.mockReset();
-    mocks.from.mockImplementation((table: string) => {
-      if (table === 'order_returns') {
-        orderReturnsCalls += 1;
-        if (orderReturnsCalls === 1)
-          return makeOrderReturnsChain({ id: 'ret1', status: 'pending', created_at: oldIso, return_leg_earning: 53, rider_id: RIDER }) as unknown as ReturnType<typeof mocks.from>;
-        return makeOrderReturnsUpdateChain(capturedReturns) as unknown as ReturnType<typeof mocks.from>;
-      }
-      if (table === 'riders') {
-        ridersCalls += 1;
-        if (ridersCalls === 1) return makeRidersSelectChain({ penalty_count: 0 }) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 2) return makeRidersUpdateChain(capturedRiders) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 3) return makeRidersSelectChain({ penalty_count: 1 }) as unknown as ReturnType<typeof mocks.from>;
-        return makeRidersUpdateChain([]) as unknown as ReturnType<typeof mocks.from>;
-      }
-      return makeOrderReturnsChain(null) as unknown as ReturnType<typeof mocks.from>;
+  it('force-closes after the window without recording a penalty', async () => {
+    const old = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60_000).toISOString();
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: old,
+            handed_back_at: null, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
     });
 
-    const res = await forceCloseReturn(ORDER, { reason: 'Rider never came', evidenceUrl: 'https://example.com/photo.jpg' });
-
-    expect(res.success).toBe(true);
-    expect(capturedReturns[0]).toEqual(
-      expect.objectContaining({
-        status: 'force_closed',
-        confirmed_by: 'owner_force',
-        confirmed_at: expect.any(String),
-        force_closed_at: expect.any(String),
-        force_close_reason: 'Rider never came',
-        evidence_url: 'https://example.com/photo.jpg',
-        penalty_amount: 0,
-        penalty_reason: null,
-      }),
-    );
-    expect(capturedRiders[0]).toEqual(expect.objectContaining({ penalty_count: 1 }));
-  });
-
-  it('7b. deductFoodCost true -> penalty_amount equals cancellation_refund_amount', async () => {
-    const capturedReturns: Record<string, unknown>[] = [];
-    const capturedRiders: Record<string, unknown>[] = [];
-    const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    const orderRow = { cancellation_refund_amount: 590 };
-    let orderReturnsCalls = 0;
-    let ridersCalls = 0;
-    mocks.from.mockImplementation((table: string) => {
-      if (table === 'order_returns') {
-        orderReturnsCalls += 1;
-        if (orderReturnsCalls === 1)
-          return makeOrderReturnsChain({ id: 'ret1', status: 'pending', created_at: oldIso, return_leg_earning: 53, rider_id: RIDER }) as unknown as ReturnType<typeof mocks.from>;
-        return makeOrderReturnsUpdateChain(capturedReturns) as unknown as ReturnType<typeof mocks.from>;
-      }
-      if (table === 'orders') {
-        return makeOrdersChain(orderRow) as unknown as ReturnType<typeof mocks.from>;
-      }
-      if (table === 'riders') {
-        ridersCalls += 1;
-        if (ridersCalls === 1) return makeRidersSelectChain({ penalty_count: 0 }) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 2) return makeRidersUpdateChain(capturedRiders) as unknown as ReturnType<typeof mocks.from>;
-        if (ridersCalls === 3) return makeRidersSelectChain({ penalty_count: 1 }) as unknown as ReturnType<typeof mocks.from>;
-        return makeRidersUpdateChain([]) as unknown as ReturnType<typeof mocks.from>;
-      }
-      return makeOrderReturnsChain(null) as unknown as ReturnType<typeof mocks.from>;
+    const res = await forceCloseReturn(ORDER, {
+      reason: 'Rider never came',
+      evidenceUrl: 'https://example.com/photo.jpg',
     });
 
-    const res = await forceCloseReturn(ORDER, { reason: 'Food wasted', deductFoodCost: true });
-
     expect(res.success).toBe(true);
-    expect(capturedReturns[0].penalty_amount).toBe(590);
-    expect(capturedReturns[0].penalty_reason).toBe('Force-closed without handback: Food wasted');
-  });
-
-  it('9b. idempotency: already force_closed returns success true', async () => {
-    const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    mocks.from.mockReturnValueOnce(
-      makeOrderReturnsChain({ id: 'ret1', status: 'force_closed', created_at: oldIso, return_leg_earning: 53, rider_id: RIDER }) as unknown as ReturnType<typeof mocks.from>,
-    );
-    const res = await forceCloseReturn(ORDER, { reason: 'Any reason here' });
-    expect(res.success).toBe(true);
-    expect(mocks.from).toHaveBeenCalledTimes(1);
+    const patch = updatePatch(captured[2]);
+    expect(patch).toEqual(expect.objectContaining({
+      status: 'force_closed',
+      confirmed_by: 'owner_force',
+      force_close_reason: 'Rider never came',
+      evidence_url: 'https://example.com/photo.jpg',
+      penalty_amount: 0,
+    }));
+    expect(captured.some((q) => q.calls.some(([m]) => m === 'update'))).toBe(true);
+    expect(mocks.from).not.toHaveBeenCalledWith('riders');
+    expect(refundMocks.executeRefund).toHaveBeenCalledWith(ORDER);
   });
 });

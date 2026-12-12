@@ -5,10 +5,14 @@ import {
   markFoodReady,
   dispatchOrder,
   forceCloseReturn,
+  confirmFoodReturn,
+  fileReturnPenalty,
 } from '@/app/actions/ownerActions';
 import { updateOrderStatus } from '@/app/actions/adminActions';
 import { loginRider, acceptOrder as riderAcceptOrder } from '@/app/actions/riderActions';
 import { getOrderReturnOtp, verifyReturnHandbackOtp } from '@/app/actions/returnOtpActions';
+import { sweepStaleReturns } from '@/lib/returnSweep';
+import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS } from '@/lib/cancellation';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import { Category } from '@/types/menu';
 import bcrypt from 'bcryptjs';
@@ -60,6 +64,7 @@ describe('return handback OTP (live)', () => {
   let riderToken = '';
   let otpCode = '';
   let handedBackAt: string | null = null;
+  let tenantId: string | null = null;
   let originalE2E: string | undefined;
 
   beforeAll(async () => {
@@ -101,6 +106,7 @@ describe('return handback OTP (live)', () => {
     if (riderId) {
       await supabase.from('rider_settlements').delete().eq('rider_id', riderId);
       await supabase.from('rider_locations').delete().eq('rider_id', riderId);
+      await supabase.from('rider_memberships').delete().eq('rider_id', riderId);
       await supabase.from('riders').delete().eq('id', riderId);
     }
   });
@@ -134,7 +140,27 @@ describe('return handback OTP (live)', () => {
       lng: 85.01,
     });
     expect(result.success).toBe(true);
-    return (result as { success: true; data: { id: string } }).data.id;
+    const createdId = (result as { success: true; data: { id: string } }).data.id;
+
+    // S2-07: the rider must hold an active membership at the order's tenant
+    // for the handback verification boundary.
+    const { data: orderRow } = await supabase
+      .from('orders')
+      .select('restaurant_id')
+      .eq('id', createdId)
+      .single();
+    const orderTenant = (orderRow as { restaurant_id?: string | null } | null)?.restaurant_id ?? null;
+    expect(orderTenant).toBeTruthy();
+    tenantId = orderTenant;
+    const { error: membershipError } = await supabase
+      .from('rider_memberships')
+      .upsert(
+        { rider_id: riderId, restaurant_id: orderTenant, status: 'active' },
+        { onConflict: 'rider_id,restaurant_id' },
+      );
+    expect(membershipError).toBeNull();
+
+    return createdId;
   }
 
   function wrongCode(): string {
@@ -294,21 +320,23 @@ describe('return handback OTP (live)', () => {
     expect(second?.handed_back_at).toBe(handedBackAt);
   }, 30000);
 
-  it('forceCloseReturn refuses a fresh return and closes a stale one with a penalty', async () => {
+  it('forceCloseReturn refuses a fresh return and closes a stale one without a penalty', async () => {
     secondOrderId = await placeOrder(`RHOB Stale ${TAG}`);
     const { error } = await supabase.from('order_returns').insert({
       order_id: secondOrderId,
       rider_id: riderId,
+      restaurant_id: tenantId,
       status: 'pending',
-      return_leg_earning: 10,
+      return_leg_earning: 0,
     });
     expect(error).toBeNull();
 
     const fresh = await forceCloseReturn(secondOrderId, { reason: 'Rider never returned' });
     expect(fresh.success).toBe(false);
     expect(fresh.error).toMatch(/force-close after \d+ minutes/);
+    expect(RETURN_FORCE_CLOSE_MINUTES).toBe(120);
 
-    const staleCreatedAt = new Date(Date.now() - 21 * 60_000).toISOString();
+    const staleCreatedAt = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 1) * 60_000).toISOString();
     await supabase.from('order_returns').update({ created_at: staleCreatedAt }).eq('order_id', secondOrderId);
 
     const { data: before } = await supabase.from('riders').select('penalty_count').eq('id', riderId).single();
@@ -317,14 +345,158 @@ describe('return handback OTP (live)', () => {
 
     const { data: ret } = await supabase
       .from('order_returns')
-      .select('status, confirmed_by, force_close_reason')
+      .select('status, confirmed_by, force_close_reason, penalty_amount')
       .eq('order_id', secondOrderId)
       .single();
     expect(ret?.status).toBe('force_closed');
     expect(ret?.confirmed_by).toBe('owner_force');
     expect(ret?.force_close_reason).toBe('Rider never returned');
+    expect(Number(ret?.penalty_amount)).toBe(0);
 
     const { data: after } = await supabase.from('riders').select('penalty_count').eq('id', riderId).single();
-    expect(Number(after?.penalty_count)).toBe(Number(before?.penalty_count) + 1);
+    expect(Number(after?.penalty_count)).toBe(Number(before?.penalty_count));
+  }, 60000);
+
+  it('auto-closes at 120 minutes: handed-back resolves as returned, unconfirmed force-closes, neither penalizes', async () => {
+    const handedOrder = await placeOrder(`RHOB AutoReturned ${TAG}`);
+    const unconfirmedOrder = await placeOrder(`RHOB AutoClosed ${TAG}`);
+    const stale = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60_000).toISOString();
+
+    const { error: handedError } = await supabase.from('order_returns').insert({
+      order_id: handedOrder,
+      rider_id: riderId,
+      restaurant_id: tenantId,
+      status: 'pending',
+      return_leg_earning: 0,
+      created_at: stale,
+      handed_back_at: new Date().toISOString(),
+    });
+    const { error: unconfirmedError } = await supabase.from('order_returns').insert({
+      order_id: unconfirmedOrder,
+      rider_id: riderId,
+      restaurant_id: tenantId,
+      status: 'pending',
+      return_leg_earning: 0,
+      created_at: stale,
+    });
+    expect(handedError).toBeNull();
+    expect(unconfirmedError).toBeNull();
+
+    const { data: before } = await supabase.from('riders').select('penalty_count').eq('id', riderId).single();
+    const result = await sweepStaleReturns();
+    expect(result.returned).toBeGreaterThanOrEqual(1);
+    expect(result.forceClosed).toBeGreaterThanOrEqual(1);
+
+    const { data: rows } = await supabase
+      .from('order_returns')
+      .select('order_id, status, confirmed_by, penalty_amount')
+      .in('order_id', [handedOrder, unconfirmedOrder]);
+    const byOrder = new Map(
+      (rows as Array<{ order_id: string; status: string; confirmed_by: string | null; penalty_amount: number }>)
+        .map((row) => [row.order_id, row]),
+    );
+    expect(byOrder.get(handedOrder)).toMatchObject({
+      status: 'returned',
+      confirmed_by: 'system_auto_close',
+    });
+    expect(byOrder.get(unconfirmedOrder)?.status).toBe('force_closed');
+    expect(Number(byOrder.get(handedOrder)?.penalty_amount)).toBe(0);
+    expect(Number(byOrder.get(unconfirmedOrder)?.penalty_amount)).toBe(0);
+
+    const { data: after } = await supabase.from('riders').select('penalty_count').eq('id', riderId).single();
+    expect(Number(after?.penalty_count)).toBe(Number(before?.penalty_count));
+  }, 60000);
+
+  it('a penalty requires evidence and a reason, is capped, recorded, and refused after seven days', async () => {
+    const penaltyOrder = await placeOrder(`RHOB Penalty ${TAG}`);
+    await supabase
+      .from('orders')
+      .update({ cancellation_refund_amount: 200 })
+      .eq('id', penaltyOrder);
+    const { error } = await supabase.from('order_returns').insert({
+      order_id: penaltyOrder,
+      rider_id: riderId,
+      restaurant_id: tenantId,
+      status: 'returned',
+      return_leg_earning: 0,
+      confirmed_at: new Date().toISOString(),
+    });
+    expect(error).toBeNull();
+
+    const missingEvidence = await fileReturnPenalty(penaltyOrder, { reason: 'Food never returned' });
+    expect(missingEvidence.success).toBe(false);
+    expect(missingEvidence.error).toBe('Evidence is required');
+
+    const filed = await fileReturnPenalty(penaltyOrder, {
+      amount: 9999,
+      reason: 'Food never returned',
+      evidenceUrl: 'https://example.com/photo.jpg',
+    });
+    expect(filed.success).toBe(true);
+    expect(filed.data?.penaltyAmount).toBe(200);
+
+    const { data: ret } = await supabase
+      .from('order_returns')
+      .select('penalty_amount, penalty_reason, evidence_url')
+      .eq('order_id', penaltyOrder)
+      .single();
+    expect(Number(ret?.penalty_amount)).toBe(200);
+    expect(ret?.penalty_reason).toBe('Food never returned');
+    expect(ret?.evidence_url).toBe('https://example.com/photo.jpg');
+
+    const duplicate = await fileReturnPenalty(penaltyOrder, {
+      amount: 50,
+      reason: 'Second claim',
+      evidenceUrl: 'https://example.com/second.jpg',
+    });
+    expect(duplicate.success).toBe(false);
+    expect(duplicate.error).toBe('A penalty has already been filed for this return');
+
+    // A resolved return older than the seven-day window is refused.
+    const lateOrder = await placeOrder(`RHOB Late ${TAG}`);
+    const lateCreatedAt = new Date(
+      Date.now() - (RETURN_PENALTY_WINDOW_DAYS + 1) * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    await supabase.from('orders').update({ cancellation_refund_amount: 200 }).eq('id', lateOrder);
+    await supabase.from('order_returns').insert({
+      order_id: lateOrder,
+      rider_id: riderId,
+      restaurant_id: tenantId,
+      status: 'returned',
+      return_leg_earning: 0,
+      created_at: lateCreatedAt,
+      confirmed_at: new Date().toISOString(),
+    });
+
+    const late = await fileReturnPenalty(lateOrder, {
+      amount: 50,
+      reason: 'Late claim',
+      evidenceUrl: 'https://example.com/late.jpg',
+    });
+    expect(late.success).toBe(false);
+    expect(late.error).toBe('The seven-day penalty window has closed');
+  }, 90000);
+
+  it('the owner confirmation is tenant-scoped and releases the held refund', async () => {
+    const returnOrder = await placeOrder(`RHOB Confirm ${TAG}`);
+    const { error } = await supabase.from('order_returns').insert({
+      order_id: returnOrder,
+      rider_id: riderId,
+      restaurant_id: tenantId,
+      status: 'pending',
+      return_leg_earning: 0,
+      handed_back_at: new Date().toISOString(),
+    });
+    expect(error).toBeNull();
+
+    const confirmed = await confirmFoodReturn(returnOrder);
+    expect(confirmed.success).toBe(true);
+    const { data: ret } = await supabase
+      .from('order_returns')
+      .select('status, confirmed_by')
+      .eq('order_id', returnOrder)
+      .single();
+    expect(ret?.status).toBe('returned');
+    expect(ret?.confirmed_by).toBe('owner');
   }, 60000);
 });
