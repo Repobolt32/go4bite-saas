@@ -31,10 +31,20 @@ BEGIN
       ADD CONSTRAINT rider_settlements_restaurant_id_fkey
       FOREIGN KEY (restaurant_id)
       REFERENCES public.restaurants(id)
-      ON DELETE CASCADE;
+      ON DELETE RESTRICT;
   END IF;
 END;
 $$;
+
+-- Legacy pre-S2 rows have no tenant. Backfill only when the database is
+-- unambiguously single-restaurant, exactly like orders in
+-- 20260930000000_orders_restaurant_id.sql. A multi-tenant database keeps them
+-- NULL: guessing a tenant would violate A-vs-B isolation.
+UPDATE public.rider_settlements s
+SET restaurant_id = r.id
+FROM (SELECT id FROM public.restaurants) r
+WHERE s.restaurant_id IS NULL
+  AND (SELECT count(*) FROM public.restaurants) = 1;
 
 -- Live may carry the old key as a table constraint or as the plain unique
 -- index created by the original migration. Drop the constraint first so an
@@ -48,6 +58,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS rider_settlements_restaurant_rider_week_key
 
 CREATE INDEX IF NOT EXISTS idx_rider_settlements_restaurant_week
   ON public.rider_settlements (restaurant_id, week_start DESC);
+
+-- S2 money model: a capped return penalty can exceed a week's payable
+-- earnings. The net settlement (and the global rider aggregate) may then go
+-- negative — the rider owes the difference — so the pre-S2 non-negative
+-- guards on the settlement net and the aggregate are replaced. Delivered
+-- earnings themselves remain non-negative.
+ALTER TABLE public.rider_settlements
+  DROP CONSTRAINT IF EXISTS rider_settlements_total_earnings_check,
+  DROP CONSTRAINT IF EXISTS rider_settlements_total_amount_check;
+
+ALTER TABLE public.riders
+  DROP CONSTRAINT IF EXISTS riders_total_settled_check;
 
 -- ---------------------------------------------------------------------------
 -- 2. Tenant-aware atomic settle. p_restaurant_id is required; the advisory

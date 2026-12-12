@@ -1050,6 +1050,55 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         .eq('rider_id', riderA)
         .eq('restaurant_id', tenantB);
     }, 30000);
+
+    it('settles a penalty-heavy week as a negative net (rider owes)', async () => {
+      asTenantPath(slugA);
+      const rider = await seedRider('settle-neg');
+      const now = new Date().toISOString();
+      const delivered = await seedOrder(tenantA, {
+        order_status: 'delivered',
+        rider_id: rider,
+        rider_earning: 10,
+        delivery_fee: 10,
+        delivered_at: now,
+      });
+      const { error: returnError } = await admin.from('order_returns').insert({
+        order_id: delivered,
+        rider_id: rider,
+        restaurant_id: tenantA,
+        status: 'returned',
+        return_leg_earning: 30,
+        penalty_amount: 70,
+        penalty_reason: 'Food spoiled',
+        evidence_url: 'https://example.test/negative.jpg',
+        confirmed_at: now,
+      } as never);
+      expect(returnError).toBeNull();
+
+      const { weekStart, weekEnd } = getCurrentWeekRange();
+      const result = await settleWeeklyPayout({ riderId: rider, weekStart, weekEnd });
+      expect(result.success).toBe(true);
+
+      const { data: row, error: rowError } = await admin
+        .from('rider_settlements')
+        .select('restaurant_id, total_earnings, total_amount, total_deliveries')
+        .eq('restaurant_id', tenantA)
+        .eq('rider_id', rider)
+        .eq('week_start', weekStart)
+        .single();
+      expect(rowError).toBeNull();
+      // delivered 10, return leg 30 ignored, penalty 70 => -60.
+      expect(Number(row?.total_earnings)).toBe(-60);
+      expect(Number(row?.total_amount)).toBe(-60);
+      expect(Number(row?.total_deliveries)).toBe(1);
+
+      const { data: riderRow } = await admin
+        .from('riders')
+        .select('total_settled')
+        .eq('id', rider)
+        .single();
+      expect(Number(riderRow?.total_settled)).toBe(-60);
+    }, 30000);
   });
 
   describe('refund execution and recovery use the order tenant credentials', () => {

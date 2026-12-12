@@ -17,6 +17,20 @@ describe('S2-09 — tenant-scoped settlement migration', () => {
     expect(SQL).toMatch(/DROP INDEX IF EXISTS public\.idx_rider_settlements_rider_week/i);
   });
 
+  it('keeps financial history on restaurant delete and backfills only unambiguously', () => {
+    expect(SQL).toMatch(/REFERENCES public\.restaurants\(id\)\s*ON DELETE RESTRICT/i);
+    expect(SQL).toMatch(
+      /UPDATE public\.rider_settlements s[\s\S]*?SET restaurant_id = r\.id[\s\S]*?count\(\*\) FROM public\.restaurants\) = 1/i,
+    );
+  });
+
+  it('allows a penalty-heavy week to settle as negative net', () => {
+    expect(SQL).toMatch(
+      /DROP CONSTRAINT IF EXISTS rider_settlements_total_earnings_check[\s\S]*?DROP CONSTRAINT IF EXISTS rider_settlements_total_amount_check/i,
+    );
+    expect(SQL).toMatch(/DROP CONSTRAINT IF EXISTS riders_total_settled_check/i);
+  });
+
   it('requires p_restaurant_id on the atomic RPC', () => {
     expect(SQL).toMatch(
       /CREATE OR REPLACE FUNCTION public\.settle_rider_week\(\s*p_restaurant_id UUID,/i,

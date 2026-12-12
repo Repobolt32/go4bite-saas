@@ -32,7 +32,7 @@ import {
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { tenantDb } from '@/lib/tenantDb';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { resolveOrderTenant } from '@/lib/requestTenant';
 import { pickupOtpMatches, hashPickupOtp } from '@/lib/pickupOtp';
 import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
@@ -1673,19 +1673,11 @@ async function fetchRiderWeekReturns(
   riderId: string,
   weekStartIso: string,
 ): Promise<ReturnsReadResult> {
-  // Dashboard penalty notice. The rider's earnings/settlement read is
-  // tenant-scoped above; this banner is not a settlement surface and keeps its
-  // existing rider-only read until the rider-surface scoping ticket (#55).
-  const { data, error } = await supabaseAdmin
-    .from('order_returns')
-    .select('id, order_id, status, penalty_amount, penalty_reason, confirmed_at, orders(friendly_id)')
-    .eq('rider_id', riderId)
-    .in('status', ['returned', 'force_closed'])
-    .gte('confirmed_at', weekStartIso)
-    .order('confirmed_at', { ascending: false });
-
-  if (error) return { rows: [], error };
-  return { rows: (data ?? []) as unknown as RiderReturnRow[], error: null };
+  // Dashboard penalty notice. A rider's active membership is the tenant
+  // boundary, so a penalty from a previous restaurant never appears here.
+  const tenantId = await riderActiveTenantId(riderId);
+  if (!tenantId) return { rows: [], error: null };
+  return fetchRiderReturns(riderId, weekStartIso, tenantId);
 }
 
 export async function getRiderEarningHistory(
@@ -1706,21 +1698,22 @@ export async function getRiderEarningHistory(
     return { success: false, error: riderCheck.error ?? 'Rider not found' };
   }
 
-  // S2-09: earnings are tenant money. The path tenant is authoritative; an
-  // apex request falls back to the rider's active membership. A rider can
-  // never see another restaurant's settlement or order lines.
-  const requestTenant = await getRequestTenant();
-  if (requestTenant.kind === 'invalid') {
+  // S2-09: earnings are tenant money. A slug request is authoritative; an
+  // apex request uses the deployment bridge for a legacy single-tenant
+  // deployment, then the rider's active membership. A rider can never see
+  // another restaurant's settlement or order lines.
+  let tenantId: string | null = null;
+  try {
+    const ctx = await resolveOrderTenant();
+    if (ctx?.source === 'path') {
+      tenantId = ctx.tenantId;
+    } else {
+      tenantId = riderCheck.membership?.restaurantId ?? ctx?.tenantId ?? null;
+    }
+  } catch (err) {
+    logger.error('getRiderEarningHistory: tenant resolution failed', err);
     return { success: false, error: 'Unknown restaurant' };
   }
-  const tenantId =
-    requestTenant.kind === 'path'
-      ? requestTenant.tenant.id
-      : riderCheck.membership?.restaurantId ?? null;
-  if (!tenantId) {
-    return { success: false, error: 'No active restaurant' };
-  }
-  const db = tenantDb(tenantId);
 
   const { weekStart, weekEnd } = getCurrentWeekRange();
   const { monthStart, monthEnd } = getCurrentMonthRange();
@@ -1728,29 +1721,44 @@ export async function getRiderEarningHistory(
   const windowStartIso = new Date(`${windowStartDate}T00:00:00+05:30`).toISOString();
   const nowIso = new Date().toISOString();
 
-  const [deliveredRes, returnsRes, cancelledRes, settlementRes] = await Promise.all([
-    db
-      .select('orders', 'id, friendly_id, rider_earning, distance_km, delivered_at')
-      .is('deleted_at', null)
-      .eq('rider_id', riderId)
-      .eq('order_status', 'delivered')
-      .gte('delivered_at', windowStartIso)
-      .order('delivered_at', { ascending: false }),
-    fetchRiderReturns(riderId, windowStartIso, tenantId),
-    db
-      .select('orders', 'id, rider_earning, updated_at, cancellation_stage, utf_at')
-      .is('deleted_at', null)
-      .eq('rider_id', riderId)
-      .eq('order_status', 'cancelled')
-      .not('cancellation_stage', 'is', null)
-      .gte('updated_at', windowStartIso)
-      .lte('updated_at', nowIso),
-    db
-      .select('rider_settlements', 'total_amount, settled_at, notes')
-      .eq('rider_id', riderId)
-      .eq('week_start', weekStart)
-      .maybeSingle(),
-  ]);
+  const db = tenantId ? tenantDb(tenantId) : null;
+  let deliveredRes: { data: unknown; error: unknown };
+  let returnsRes: ReturnsReadResult;
+  let cancelledRes: { data: unknown; error: unknown };
+  let settlementRes: { data: unknown; error: unknown };
+
+  if (db && tenantId) {
+    [deliveredRes, returnsRes, cancelledRes, settlementRes] = await Promise.all([
+      db
+        .select('orders', 'id, friendly_id, rider_earning, distance_km, delivered_at')
+        .is('deleted_at', null)
+        .eq('rider_id', riderId)
+        .eq('order_status', 'delivered')
+        .gte('delivered_at', windowStartIso)
+        .order('delivered_at', { ascending: false }),
+      fetchRiderReturns(riderId, windowStartIso, tenantId),
+      db
+        .select('orders', 'id, rider_earning, updated_at, cancellation_stage, utf_at')
+        .is('deleted_at', null)
+        .eq('rider_id', riderId)
+        .eq('order_status', 'cancelled')
+        .not('cancellation_stage', 'is', null)
+        .gte('updated_at', windowStartIso)
+        .lte('updated_at', nowIso),
+      db
+        .select('rider_settlements', 'total_amount, settled_at, notes')
+        .eq('rider_id', riderId)
+        .eq('week_start', weekStart)
+        .maybeSingle(),
+    ]);
+  } else {
+    // No tenant can own this rider's money (apex with no deployment bridge and
+    // no membership): show an empty history rather than cross-tenant data.
+    deliveredRes = { data: [], error: null };
+    returnsRes = { rows: [], error: null };
+    cancelledRes = { data: [], error: null };
+    settlementRes = { data: null, error: null };
+  }
 
   if (deliveredRes.error) {
     logger.error('getRiderEarningHistory: delivered read failed', deliveredRes.error);

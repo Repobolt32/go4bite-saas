@@ -304,6 +304,8 @@ describe('ownerActions', () => {
         weekTotalDue: 100,
         hasPayableActivity: true,
       });
+      // The preview reads through the tenant gatekeeper, not raw supabaseAdmin.
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
     });
 
     it('marks a cancelled-only week payable with zero deliveries', async () => {

@@ -1,13 +1,18 @@
-// HUNT-003: repeatable historical-settlement reconciliation.
+// HUNT-003 / S2-09: repeatable historical-settlement reconciliation.
 //
-// Recompute logic mirrors src/app/actions/settlementActions.ts exactly:
-//   Σ rider_earning over delivered, non-deleted orders in the IST week window
-//   with totalBonus = 0 (no nightly bonus — slab payout has none).
+// Recompute logic mirrors src/lib/riderPayout.ts (computeSettlementBreakdown):
+//   + Σ rider_earning over delivered, non-deleted orders in the IST week window
+//   + Σ rider_earning over stage-3 and owner-UTF stage-2 cancellations
+//   − Σ capped return penalties (a return leg is never paid)
+//   totalBonus = 0 (no nightly bonus — slab payout has none).
 //
-// Truth side: recomputed values are truth (stored rows predate the bonus-aware
-// settle path and all carry total_bonus=0). --fix overwrites stored rows, then
-// re-checks to 0 mismatches. Riders' total_settled ledgers are re-converged
-// afterwards with scripts/reconcile-rider-ledgers.js --fix.
+// Every read and write is tenant-scoped. A legacy settlement row with a NULL
+// restaurant_id is ambiguous and is skipped rather than recomputed against
+// every tenant's orders.
+//
+// Truth side: recomputed values are truth. --fix overwrites the stored row by
+// id, then re-checks to 0 mismatches. Riders' total_settled ledgers are
+// re-converged afterwards with scripts/reconcile-rider-ledgers.js --fix.
 //
 // Usage:
 //   node scripts/reconcile-settlements.js --check   # exit 1 on drift
@@ -15,18 +20,45 @@
 //
 // Reads SUPABASE_DB_URL from the environment (.env). Never prints secrets.
 
-function recomputeSettlement(orders) {
-  let totalDeliveries = 0;
-  let totalEarnings = 0;
+const DEFAULT_PAYOUT = { upTo2Km: 30, upTo3_5Km: 40, perKmRate: 12 };
+
+function riderPayout(distanceKm, config = DEFAULT_PAYOUT) {
+  if (typeof distanceKm !== 'number' || !Number.isFinite(distanceKm) || distanceKm < 0) return 0;
+  if (distanceKm <= 2) return config.upTo2Km;
+  if (distanceKm <= 3.5) return config.upTo3_5Km;
+  return Math.ceil(config.perKmRate * distanceKm - 1e-9);
+}
+
+/** ADR-0003/0004: customer stage 0-2 pays nothing except owner UTF at stage 2. */
+function isPayableCancellation(row) {
+  const stage = Number(row.cancellation_stage);
+  if (stage === 3) return true;
+  return stage === 2 && row.utf_at != null;
+}
+
+function recomputeSettlement(orders, cancelledOrders = [], returnRows = [], payoutConfig = DEFAULT_PAYOUT) {
+  let deliveredEarnings = 0;
   for (const order of orders) {
-    totalDeliveries += 1;
-    totalEarnings += Number(order.rider_earning) || 0;
+    deliveredEarnings +=
+      order.rider_earning ??
+      (order.distance_km != null ? riderPayout(Number(order.distance_km), payoutConfig) : 0);
   }
+
+  const cancelledEarnings = cancelledOrders
+    .filter(isPayableCancellation)
+    .reduce((sum, row) => sum + (Number(row.rider_earning) || 0), 0);
+
+  const penaltyTotal = returnRows.reduce(
+    (sum, row) => sum + (Number(row.penalty_amount) || 0),
+    0,
+  );
+
+  const net = deliveredEarnings + cancelledEarnings - penaltyTotal;
   return {
-    totalDeliveries,
-    totalEarnings,
+    totalDeliveries: orders.length,
+    totalEarnings: net,
     totalBonus: 0,
-    totalAmount: totalEarnings,
+    totalAmount: net,
   };
 }
 
@@ -36,23 +68,44 @@ function istDatePart(value) {
 
 async function loadSettlements(client) {
   const { rows } = await client.query(
-    `SELECT rider_id, week_start, week_end, total_deliveries, total_earnings, total_bonus, total_amount
+    `SELECT id, restaurant_id, rider_id, week_start, week_end, total_deliveries, total_earnings, total_bonus, total_amount
      FROM rider_settlements ORDER BY week_start, rider_id`
   );
   return rows;
 }
 
-async function loadWeekOrders(client, riderId, weekStart, weekEnd) {
-  const startIso = new Date(`${weekStart}T00:00:00+05:30`).toISOString();
-  const endIso = new Date(`${weekEnd}T23:59:59+05:30`).toISOString();
-  const { rows } = await client.query(
-    `SELECT rider_earning, delivered_at, batch_id FROM orders
-     WHERE deleted_at IS NULL AND order_status = 'delivered' AND rider_id = $1
-       AND delivered_at >= $2 AND delivered_at <= $3
+async function loadWeekLines(client, settlement) {
+  const startIso = new Date(`${istDatePart(settlement.week_start)}T00:00:00+05:30`).toISOString();
+  const endIso = new Date(`${istDatePart(settlement.week_end)}T23:59:59+05:30`).toISOString();
+  const tenantId = settlement.restaurant_id;
+
+  const delivered = await client.query(
+    `SELECT rider_earning, distance_km, delivered_at FROM orders
+     WHERE deleted_at IS NULL AND order_status = 'delivered'
+       AND restaurant_id = $1 AND rider_id = $2
+       AND delivered_at >= $3 AND delivered_at <= $4
      ORDER BY delivered_at ASC`,
-    [riderId, startIso, endIso]
+    [tenantId, settlement.rider_id, startIso, endIso]
   );
-  return rows;
+
+  const cancelled = await client.query(
+    `SELECT rider_earning, cancellation_stage, utf_at, updated_at FROM orders
+     WHERE deleted_at IS NULL AND order_status = 'cancelled'
+       AND restaurant_id = $1 AND rider_id = $2
+       AND cancellation_stage IS NOT NULL
+       AND updated_at >= $3 AND updated_at <= $4`,
+    [tenantId, settlement.rider_id, startIso, endIso]
+  );
+
+  const returns = await client.query(
+    `SELECT penalty_amount FROM order_returns
+     WHERE restaurant_id = $1 AND rider_id = $2
+       AND status IN ('returned', 'force_closed')
+       AND confirmed_at >= $3 AND confirmed_at <= $4`,
+    [tenantId, settlement.rider_id, startIso, endIso]
+  );
+
+  return { delivered: delivered.rows, cancelled: cancelled.rows, returns: returns.rows };
 }
 
 function same(a, b) {
@@ -67,12 +120,18 @@ function same(a, b) {
 async function findMismatches(client) {
   const out = [];
   for (const s of await loadSettlements(client)) {
+    if (!s.restaurant_id) {
+      console.log(
+        `  skip rider=${String(s.rider_id).slice(0, 8)} week=${istDatePart(s.week_start)}: legacy settlement has no restaurant_id`
+      );
+      continue;
+    }
     const weekStart = istDatePart(s.week_start);
     const weekEnd = istDatePart(s.week_end);
-    const orders = await loadWeekOrders(client, s.rider_id, weekStart, weekEnd);
-    const recomputed = recomputeSettlement(orders);
+    const lines = await loadWeekLines(client, s);
+    const recomputed = recomputeSettlement(lines.delivered, lines.cancelled, lines.returns);
     if (!same(s, recomputed)) {
-      out.push({ stored: s, weekStart, weekEnd, recomputed, orderCount: orders.length });
+      out.push({ stored: s, weekStart, weekEnd, recomputed, orderCount: lines.delivered.length });
     }
   }
   return out;
@@ -99,8 +158,8 @@ async function run({ client, fix }) {
       const res = await client.query(
         `UPDATE rider_settlements
          SET total_deliveries = $1, total_earnings = $2, total_bonus = $3, total_amount = $4
-         WHERE rider_id = $5 AND week_start = $6`,
-        [r.totalDeliveries, r.totalEarnings, r.totalBonus, r.totalAmount, s.rider_id, m.weekStart]
+         WHERE id = $5 AND restaurant_id = $6`,
+        [r.totalDeliveries, r.totalEarnings, r.totalBonus, r.totalAmount, s.id, s.restaurant_id]
       );
       fixed += res.rowCount ?? 0;
     }

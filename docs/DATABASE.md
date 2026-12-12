@@ -60,7 +60,7 @@ Supabase Postgres backing a clone-per-restaurant ordering app. The schema source
 |---|---|---|
 | `riders` | Rider identity, credentials, current location, token epoch | Referenced by assignments, locations, settlements, push, batches |
 | `rider_locations` | Location breadcrumb history | `rider_id -> riders.id` (cascade) |
-| `rider_settlements` | Weekly payout records | `rider_id -> riders.id` (restrict); unique per rider/week |
+| `rider_settlements` | Weekly payout records, per tenant | `restaurant_id -> restaurants.id` (restrict); `rider_id -> riders.id` (restrict); unique per `(restaurant_id, rider_id, week_start)` |
 | `rider_offer_rejections` | Offer cooldowns | Composite PK (`rider_id`, `order_id`), both FKs cascade |
 | `push_subscriptions` | Native and web push tokens | `rider_id -> riders.id` (cascade) |
 | `delivery_assignments` | Assignment log | Has `order_id` / `rider_id` columns, but no FK constraints are defined |
