@@ -105,7 +105,7 @@ beforeEach(() => {
   mocks.closePickupCode.mockResolvedValue(undefined);
 });
 
-describe('ownerUnableToFulfil — audited post-accept exit (S1-06)', () => {
+describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () => {
   it('requires a reason from the short list', async () => {
     const missing = await ownerUnableToFulfil(ORDER_ID, '');
     expect(missing.success).toBe(false);
@@ -124,18 +124,106 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06)', () => {
     expect(res.error).toMatch(/after accept/i);
   });
 
-  it('refuses once a rider is assigned', async () => {
-    program({ data: { ...baseOrder, rider_id: 'rider-1' }, error: null });
+  it('allows UTF with an assigned rider and records the delivery fee as the settlement line', async () => {
+    const reason = UNABLE_TO_FULFIL_REASONS[0];
+    const { payloads, updateChain } = program({
+      data: {
+        ...baseOrder,
+        order_status: 'preparing',
+        rider_id: 'rider-1',
+        delivery_fee: 40,
+        rider_earning: 40,
+      },
+      error: null,
+    });
+
+    const res = await ownerUnableToFulfil(ORDER_ID, reason);
+
+    expect(res.success).toBe(true);
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]).toMatchObject({
+      order_status: 'cancelled',
+      cancelled_by: 'owner',
+      cancel_reason: `unable_to_fulfil: ${reason}`,
+      delivered_at: null,
+      // Rider assigned, not dispatched => stage 2.
+      cancellation_stage: 2,
+      cancellation_fee_amount: 0,
+      cancellation_refund_amount: 450,
+      rider_earning: 40,
+      utf_at: expect.any(String),
+      utf_by: 'owner',
+      utf_reason: reason,
+      payment_status: 'requires_refund',
+    });
+    // Guarded on the validated status and the same rider.
+    expect(updateChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    expect(updateChain.eq).toHaveBeenCalledWith('order_status', 'preparing');
+    expect(updateChain.eq).toHaveBeenCalledWith('rider_id', 'rider-1');
+    expect(updateChain.is).not.toHaveBeenCalledWith('rider_id', null);
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450);
+    expect(mocks.closePickupCode).toHaveBeenCalledWith(ORDER_ID, 'cancelled', 'owner');
+    // Never creates a return obligation: the food never left the restaurant.
+    expect(mocks.from.mock.calls.map((call) => call[0])).toEqual(['orders', 'orders']);
+  });
+
+  it('pays the stored delivery fee, not a stale accept earning', async () => {
+    const { payloads } = program({
+      data: {
+        ...baseOrder,
+        order_status: 'ready',
+        rider_id: 'rider-1',
+        delivery_fee: 45,
+        rider_earning: 5,
+      },
+      error: null,
+    });
+
+    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[1]);
+
+    expect(res.success).toBe(true);
+    expect(payloads[0]).toMatchObject({ cancellation_stage: 2, rider_earning: 45 });
+  });
+
+  it('falls back to the stored earning for a legacy order without a delivery fee', async () => {
+    const { payloads } = program({
+      data: {
+        ...baseOrder,
+        order_status: 'preparing',
+        rider_id: 'rider-1',
+        delivery_fee: null,
+        rider_earning: 35,
+      },
+      error: null,
+    });
+
     const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/rider|dispatch/i);
+
+    expect(res.success).toBe(true);
+    expect(payloads[0]).toMatchObject({ cancellation_stage: 2, rider_earning: 35 });
   });
 
   it('refuses after dispatch', async () => {
-    program({ data: { ...baseOrder, order_status: 'out_for_delivery' }, error: null });
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/rider|dispatch|only available/i);
+    for (const order_status of ['out_for_delivery', 'delivered']) {
+      vi.resetAllMocks();
+      mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+      mocks.requireTenant.mockResolvedValue({
+        id: 'tenant-1',
+        slug: 'demo',
+        name: 'Demo',
+        status: 'active',
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+      });
+      program({ data: { ...baseOrder, order_status, rider_id: 'rider-1' }, error: null });
+
+      const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/dispatch|only available/i);
+      // Only the tenant-scoped read ran; no write and no refund.
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+      expect(mocks.executeRefund).not.toHaveBeenCalled();
+    }
   });
 
   it("reports another tenant's order as not found", async () => {
@@ -214,6 +302,40 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06)', () => {
     const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/state changed/i);
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('refuses a combined batch instead of stranding the sibling', async () => {
+    program({ data: { ...baseOrder, order_status: 'ready', rider_id: 'rider-1', batch_id: 'batch-1' }, error: null });
+    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/batch/i);
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('maps a zero-row PGRST116 update to the state-changed message', async () => {
+    program(
+      { data: { ...baseOrder, rider_id: 'rider-1', delivery_fee: 40 }, error: null },
+      { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } },
+    );
+
+    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Order state changed — refresh and try again');
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('refuses a concurrent rider change without paying the rider or refunding', async () => {
+    const { updateChain } = program(
+      { data: { ...baseOrder, rider_id: 'rider-1', delivery_fee: 40 }, error: null },
+      { data: null, error: null },
+    );
+
+    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/state changed/i);
+    expect(updateChain.eq).toHaveBeenCalledWith('rider_id', 'rider-1');
     expect(mocks.executeRefund).not.toHaveBeenCalled();
   });
 });
