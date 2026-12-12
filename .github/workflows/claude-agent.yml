@@ -195,3 +195,53 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # Approve the PR's CI runs if the agent's push outlives the 1-hour GitHub
+  # App token. The separate `workflow_run` approver is not reliable for
+  # `action_required` conclusions, and scheduled workflows can be delayed, so
+  # this job watches the ticket's PR while the agent runs.
+  approve-parked:
+    if: |
+      (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent') ||
+      (github.event_name == 'issue_comment' &&
+        contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Approve parked runs for this ticket
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          META=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}")
+          CHILDREN=$(printf '%s' "$META" | jq '.sub_issues_summary.total // 0')
+          BLOCKED=$(printf '%s' "$META" | jq '.issue_dependencies_summary.blocked_by // 0')
+          if [ "$CHILDREN" -gt 0 ] || [ "$BLOCKED" -gt 0 ]; then
+            echo "Parent/blocked issue; nothing for the approver to do."
+            exit 0
+          fi
+          echo "Watching issue #${ISSUE_NUMBER} for parked PR runs."
+          for _ in $(seq 1 120); do
+            STATE=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
+            [ "$STATE" = "CLOSED" ] && { echo "Issue closed; stopping approver."; break; }
+            BRANCH=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 50 \
+              --json headRefName,body \
+              --jq ".[] | select(.body | test(\"Closes #${ISSUE_NUMBER}([^0-9]|$)\")) | .headRefName" \
+              | head -1)
+            if [ -n "${BRANCH:-}" ]; then
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs?branch=${BRANCH}&status=completed&per_page=50" \
+                --jq '.workflow_runs[] | select(.conclusion == "action_required") | .id' |
+              while IFS= read -r RUN_ID; do
+                [ -n "$RUN_ID" ] || continue
+                echo "Approving ${RUN_ID} on ${BRANCH}"
+                gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/approve" || true
+              done
+            fi
+            sleep 60
+          done
