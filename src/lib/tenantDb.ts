@@ -70,6 +70,10 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  // S3 recovery: OTP rows carry the issuing tenant and every RPC requires it.
+  'consume_recovery_otp',
+  'get_pending_recovery_otp',
+  'issue_recovery_otp',
   'mark_customer_reached',
   'open_unreachable_report',
   'record_customer_call',

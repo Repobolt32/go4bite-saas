@@ -1,5 +1,12 @@
 import { formatINR } from './money';
 
+export interface WhatsAppTemplateButtonComponent {
+  type: 'button';
+  sub_type: 'url' | 'quick_reply' | 'copy_code';
+  index: string;
+  parameters: Array<{ type: 'text'; text: string }>;
+}
+
 export interface SendWhatsAppTemplateOptions {
   to: string;
   parameters: [string, string, string, string, string] | string[];
@@ -9,6 +16,7 @@ export interface SendWhatsAppTemplateOptions {
   accessToken?: string;
   apiBaseUrl?: string;
   graphVersion?: string;
+  buttonComponents?: WhatsAppTemplateButtonComponent[];
 }
 
 export type SendWhatsAppResult =
@@ -160,6 +168,7 @@ export async function sendWhatsAppTemplate(
             text: param,
           })),
         },
+        ...(options.buttonComponents ?? []),
       ],
     },
   };
@@ -221,4 +230,41 @@ export async function sendWhatsAppTemplate(
           : 'Network error',
     };
   }
+}
+
+/**
+ * Dispatches a WhatsApp Authentication OTP template message via Meta Cloud API.
+ * Fails closed if WHATSAPP_OTP_TEMPLATE_NAME is unset/empty without falling back
+ * to WHATSAPP_TEMPLATE_NAME. Makes a single request with no automatic retries and
+ * never logs phoneE164 or code.
+ */
+export async function sendWhatsAppOtp(
+  phoneE164: string,
+  code: string
+): Promise<SendWhatsAppResult> {
+  const templateName = process.env.WHATSAPP_OTP_TEMPLATE_NAME?.trim();
+  if (!templateName) {
+    return {
+      status: 'terminal',
+      error:
+        'Missing required WhatsApp OTP template configuration (WHATSAPP_OTP_TEMPLATE_NAME)',
+    };
+  }
+
+  const templateLang = process.env.WHATSAPP_OTP_TEMPLATE_LANG?.trim() || 'en';
+
+  return sendWhatsAppTemplate({
+    to: phoneE164,
+    templateName,
+    templateLang,
+    parameters: [code],
+    buttonComponents: [
+      {
+        type: 'button',
+        sub_type: 'url',
+        index: '0',
+        parameters: [{ type: 'text', text: code }],
+      },
+    ],
+  });
 }
