@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
 
 const authMocks = vi.hoisted(() => ({
   verifyCustomerSession: vi.fn(),
-  signCustomerSession: vi.fn(async () => 'test-token'),
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -28,7 +27,6 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: authMocks.verifyCustomerSession,
-  signCustomerSession: authMocks.signCustomerSession,
 }));
 
 vi.mock('@/lib/rateLimit', () => ({
@@ -40,7 +38,7 @@ vi.mock('next/headers', () => ({
   headers: () => ({ get: mocks.mockHeadersGet }),
 }));
 
-import { getOrdersByPhone, getOrderById, getRecentOrdersForSession, recoverOrdersByPhone } from '@/app/actions/trackActions';
+import { getOrdersByPhone, getOrderById, getRecentOrdersForSession } from '@/app/actions/trackActions';
 
 const VALID_UUID = '11111111-1111-1111-1111-111111111111';
 
@@ -48,7 +46,6 @@ describe('trackActions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     authMocks.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: '1234567890', orderIds: ['1', '2', 'order-1', VALID_UUID] } });
-    authMocks.signCustomerSession.mockResolvedValue('test-token');
     mocks.mockRateLimit.mockReturnValue({ allowed: true, remaining: 9 });
     mocks.mockCookieSet.mockClear();
     mocks.mockCookies.mockReturnValue({ set: mocks.mockCookieSet, get: vi.fn() });
@@ -262,25 +259,4 @@ describe('trackActions', () => {
     });
   });
 
-  describe('recoverOrdersByPhone', () => {
-    it('Invalid phone → error, no query or session', async () => {
-      const result = await recoverOrdersByPhone('123');
-      expect(result).toEqual({ success: false, error: 'Invalid phone' });
-      expect(mocks.mockFrom).not.toHaveBeenCalled();
-      expect(mocks.mockRateLimit).not.toHaveBeenCalled();
-      expect(authMocks.signCustomerSession).not.toHaveBeenCalled();
-      expect(mocks.mockCookieSet).not.toHaveBeenCalled();
-    });
-
-    it('Valid phone → lookup disabled; no DB read, no session mint, no cookie', async () => {
-      const result = await recoverOrdersByPhone('9876543210');
-      expect(result.success).toBe(false);
-      expect(result.error).toMatch(/unavailable|device|restaurant/i);
-      expect(result.data).toBeUndefined();
-      expect(mocks.mockFrom).not.toHaveBeenCalled();
-      expect(mocks.mockRateLimit).not.toHaveBeenCalled();
-      expect(authMocks.signCustomerSession).not.toHaveBeenCalled();
-      expect(mocks.mockCookieSet).not.toHaveBeenCalled();
-    });
-  });
 });

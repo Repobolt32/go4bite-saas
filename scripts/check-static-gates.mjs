@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { verifyCapacitorConfig } from './check-capacitor-config.mjs';
+import {
+  runPhoneOnlyRecoveryGate,
+  runWhatsAppOnlyRecoveryGate,
+} from './lib/recovery-gates.mjs';
 
 function isSensitiveKeyFile(fileName) {
   const base = String(fileName).toLowerCase();
@@ -81,6 +85,16 @@ check('toast infrastructure is wired into the root layout', () => {
   assert.ok(provider.includes('export function ToastProvider'));
   assert.ok(provider.includes('export function useToast'));
   assert.ok(read('src/app/layout.tsx').includes('<ToastProvider>'));
+});
+
+check('no phone-only order recovery action remains under src/', () => {
+  const offenders = runPhoneOnlyRecoveryGate(root);
+  assert.deepEqual(offenders, [], `phone-only recovery action found in: ${offenders.join(', ')}`);
+});
+
+check('recovery path and docs stay WhatsApp-only (no SMS/MSG91/DLT)', () => {
+  const offenders = runWhatsAppOnlyRecoveryGate(root);
+  assert.deepEqual(offenders, [], `SMS/MSG91/DLT found in recovery files: ${offenders.join(', ')}`);
 });
 
 check('HUNT-018 purge RPC is re-revoked after 20260917020000', () => {

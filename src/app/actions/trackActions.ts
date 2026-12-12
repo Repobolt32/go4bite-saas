@@ -4,7 +4,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyCustomerSession } from '@/lib/auth';
 import type { OrderRecord, OrderSummary, OrderRow } from '@/types/orders';
 import { toOrderRecord, toOrderSummary } from '@/types/orders';
-import { isValidUUID, isValidPhone } from '@/lib/validation';
+import { isValidUUID } from '@/lib/validation';
 import { customerSessionAllowsOrder } from '@/lib/customerSession';
 import { logger } from '@/lib/logger';
 import { rateLimit } from '@/lib/rateLimit';
@@ -303,25 +303,6 @@ export async function getRecentOrdersForSession(): Promise<OrderSummary[]> {
     logger.error('Error fetching orders:', err);
     return [];
   }
-}
-
-/**
- * Disabled until a verified recovery factor (OTP) is implemented. A phone
- * number alone is not proof of ownership, and sessions minted here authorize
- * order reads, cancellation, and refunds. Do not reintroduce a query or session
- * mint without proving possession of the phone first.
- */
-export async function recoverOrdersByPhone(
-  phone: string
-): Promise<{ success: boolean; data?: OrderSummary[]; error?: string }> {
-  if (!isValidPhone(phone)) {
-    return { success: false, error: 'Invalid phone' };
-  }
-
-  return {
-    success: false,
-    error: 'Order lookup by phone is unavailable. Use the device you ordered from.',
-  };
 }
 
 export type OrderLookupResult =
