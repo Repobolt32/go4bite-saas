@@ -76,9 +76,8 @@ export function isUnableToFulfilReason(value: string): value is UnableToFulfilRe
 export const UTF_MESSAGES = {
   beforeAccept:
     'Unable to Fulfil is only available after Accept. Use Reject at the bell for an unaccepted order.',
-  withRider:
-    'Unable to Fulfil is not available once a rider is assigned or the order has been dispatched.',
-  notAvailable: 'Unable to Fulfil is only available on an accepted preparing or ready order with no rider.',
+  notAvailable:
+    'Unable to Fulfil is only available on a preparing or ready order before dispatch.',
   reasonRequired: 'Choose a reason before declaring this order unable to fulfil.',
   notFound: 'Order not found',
   stateChanged: 'Order state changed — refresh and try again',

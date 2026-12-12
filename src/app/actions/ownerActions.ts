@@ -388,12 +388,16 @@ export async function ownerRejectOrder(orderId: string, reason: string) {
 }
 
 /**
- * S1-06: the audited post-accept owner exit. Available only on an accepted
- * `preparing` or `ready` order with no rider. The owner supplies a reason,
- * the declaration is recorded (`utf_at`, `utf_by`, `utf_reason`), the order is
- * cancelled with stage 1, and any captured money is refunded in full. With a
- * rider or after dispatch this is out of scope in this slice; before Accept,
- * Reject at the bell is the only exit.
+ * S2-08: the audited post-accept owner exit. Available on an accepted
+ * `preparing` or `ready` order, with or without a rider, and refused once the
+ * order is dispatched or delivered. The owner supplies a reason, the
+ * declaration is recorded (`utf_at`, `utf_by`, `utf_reason`), the order is
+ * cancelled, and any captured money is refunded in full with no customer fee.
+ *
+ * When a rider is already assigned the order is recorded at stage 2 and the
+ * rider's delivery fee is written to `rider_earning` — the settlement line the
+ * weekly payout reads — at the owner's expense. No return obligation is
+ * created: the food never left the restaurant.
  */
 export async function ownerUnableToFulfil(orderId: string, reason: string) {
   const auth = await verifyAdminSession();
@@ -416,7 +420,7 @@ export async function ownerUnableToFulfil(orderId: string, reason: string) {
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select(
-      'id, order_status, rider_id, payment_method, payment_status, total_amount, refunded_amount, razorpay_payment_id, restaurant_id'
+      'id, order_status, rider_id, delivery_fee, rider_earning, payment_method, payment_status, total_amount, refunded_amount, razorpay_payment_id, restaurant_id'
     )
     .eq('id', orderId)
     .eq('restaurant_id', tenantId)
@@ -424,7 +428,6 @@ export async function ownerUnableToFulfil(orderId: string, reason: string) {
 
   if (fetchError || !order) return { success: false, error: UTF_MESSAGES.notFound };
 
-  if (order.rider_id) return { success: false, error: UTF_MESSAGES.withRider };
   if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
     return {
       success: false,
@@ -446,27 +449,53 @@ export async function ownerUnableToFulfil(orderId: string, reason: string) {
       (order.payment_status === 'pending' && !!order.razorpay_payment_id));
   const refundAmount = moneyCaptured ? Math.max(0, Number(order.total_amount ?? 0)) : 0;
 
+  const hasRider = Boolean(order.rider_id);
+  // Owner-caused exits are stage 1 before assignment and stage 2 once a rider
+  // holds the order. Stage 3 is dispatch, which this action refuses above.
+  const cancellationStage = hasRider ? 2 : 1;
+
+  // The assigned rider is paid the order's delivery fee (ADR-0005: rider pay
+  // equals the customer's delivery fee) at the owner's expense. Legacy rows
+  // that predate the fee column keep the earning accept already stored.
+  let riderEarning: number | null = null;
+  if (hasRider) {
+    const deliveryFee = order.delivery_fee != null ? Number(order.delivery_fee) : NaN;
+    const priorEarning = order.rider_earning != null ? Number(order.rider_earning) : NaN;
+    riderEarning =
+      Number.isFinite(deliveryFee) && deliveryFee > 0
+        ? deliveryFee
+        : Number.isFinite(priorEarning) && priorEarning > 0
+          ? priorEarning
+          : 0;
+  }
+
   // Guard on the status and rider we validated against: a concurrent rider
-  // assignment or status change leaves the order untouched.
-  const { data: updated, error: updateError } = await supabaseAdmin
+  // assignment, reassignment, or status change leaves the order untouched.
+  let guardedUpdate = supabaseAdmin
     .from('orders')
     .update({
       order_status: 'cancelled',
       cancelled_by: 'owner',
       cancel_reason: `unable_to_fulfil: ${trimmedReason}`,
       delivered_at: null,
-      cancellation_stage: 1,
+      cancellation_stage: cancellationStage,
       cancellation_fee_amount: 0,
       cancellation_refund_amount: refundAmount,
       utf_at: new Date().toISOString(),
       utf_by: 'owner',
       utf_reason: trimmedReason,
+      ...(riderEarning !== null ? { rider_earning: riderEarning } : {}),
       ...(refundAmount > 0 ? { payment_status: 'requires_refund' } : {}),
     })
     .eq('id', orderId)
     .eq('restaurant_id', tenantId)
-    .eq('order_status', order.order_status)
-    .is('rider_id', null)
+    .eq('order_status', order.order_status);
+  guardedUpdate =
+    order.rider_id == null
+      ? guardedUpdate.is('rider_id', null)
+      : guardedUpdate.eq('rider_id', order.rider_id);
+
+  const { data: updated, error: updateError } = await guardedUpdate
     .select('id, payment_status')
     .single();
 

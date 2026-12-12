@@ -33,6 +33,8 @@ import {
   updatePrepTime,
 } from '@/app/actions/ownerActions';
 import { updateOrderStatus } from '@/app/actions/adminActions';
+import { settleWeeklyPayout } from '@/app/actions/settlementActions';
+import { getCurrentWeekRange } from '@/lib/weekRange';
 import { POST as razorpayWebhook } from '@/app/api/webhook/razorpay/route';
 import { makeAdmin, isDBConfigured, tenantTag, provisionTenant, seedCatalog } from '../tenancy/tenant-helpers';
 
@@ -789,6 +791,123 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(ret?.status).toBe('pending');
       expect(ret?.rider_id).toBe(riderId);
       expect(Number(ret?.return_leg_earning)).toBe(0);
+    }, 30000);
+  });
+
+  describe('S2-08 owner Unable-to-Fulfil at stage 2', () => {
+    it('refuses after dispatch and after delivery', async () => {
+      asTenantPath(slugA);
+      const riderId = await seedRider('utf-refuse');
+      const dispatched = await seedOrder(tenantA, {
+        order_status: 'out_for_delivery',
+        accepted_at: new Date(Date.now() - 20 * 60_000).toISOString(),
+        rider_id: riderId,
+        delivery_fee: 40,
+        rider_earning: 40,
+      });
+      const delivered = await seedOrder(tenantA, {
+        order_status: 'delivered',
+        accepted_at: new Date(Date.now() - 40 * 60_000).toISOString(),
+        rider_id: riderId,
+        delivery_fee: 40,
+        rider_earning: 40,
+      });
+      const callsBefore = provider.state.refundCalls.length;
+
+      for (const orderId of [dispatched, delivered]) {
+        const result = await ownerUnableToFulfil(orderId, 'Out of stock');
+        expect(result.success).toBe(false);
+        const stored = await readOrder(orderId);
+        expect(stored.order_status).not.toBe('cancelled');
+        expect(stored.utf_at).toBeNull();
+      }
+      expect(provider.state.refundCalls).toHaveLength(callsBefore);
+    }, 30000);
+
+    it('A-vs-B: a cross-tenant id is not found; the owner UTFs A and the rider fee enters settlement', async () => {
+      asTenantPath(slugA);
+      const paymentId = `pay_a_utf2_${tag}`;
+      const riderA = await seedRider('utf2-a');
+      const riderB = await seedRider('utf2-b');
+      const orderA = await seedOrder(tenantA, {
+        order_status: 'preparing',
+        accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+        rider_id: riderA,
+        delivery_fee: 40,
+        // Deliberately stale: UTF must rewrite the settlement line to the fee.
+        rider_earning: 5,
+        razorpay_payment_id: paymentId,
+      });
+      const orderB = await seedOrder(tenantB, {
+        order_status: 'preparing',
+        accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+        rider_id: riderB,
+        delivery_fee: 40,
+        rider_earning: 40,
+      });
+
+      // Tenant B cannot declare A's order unable to fulfil.
+      const callsBefore = provider.state.refundCalls.length;
+      asTenantPath(slugB);
+      const cross = await ownerUnableToFulfil(orderA, 'Out of stock');
+      expect(cross).toEqual({ success: false, error: 'Order not found' });
+      expect((await readOrder(orderA)).order_status).toBe('preparing');
+      expect(provider.state.refundCalls).toHaveLength(callsBefore);
+      // B's own order was not touched either.
+      expect((await readOrder(orderB)).order_status).toBe('preparing');
+
+      // A's owner exits with the rider still assigned.
+      asTenantPath(slugA);
+      const result = await ownerUnableToFulfil(orderA, 'Out of stock');
+      expect(result.success).toBe(true);
+
+      const stored = await readOrder(orderA);
+      expect(stored).toMatchObject({
+        order_status: 'cancelled',
+        cancelled_by: 'owner',
+        cancellation_stage: 2,
+        utf_by: 'owner',
+        utf_reason: 'Out of stock',
+      });
+      expect(Number(stored.cancellation_fee_amount)).toBe(0);
+      expect(Number(stored.cancellation_refund_amount)).toBe(340);
+      // The rider's settlement line is the customer's delivery fee.
+      expect(Number(stored.rider_earning)).toBe(40);
+      expect(lastRefund()).toMatchObject({ tenantId: tenantA, paymentId, amount: 34000 });
+
+      // No return obligation: the food never left the restaurant.
+      const { data: returns, error: returnsError } = await admin
+        .from('order_returns')
+        .select('id')
+        .eq('order_id', orderA);
+      expect(returnsError).toBeNull();
+      expect(returns ?? []).toHaveLength(0);
+      const { data: otps, error: otpsError } = await admin
+        .from('order_return_otps')
+        .select('order_id')
+        .eq('order_id', orderA);
+      expect(otpsError).toBeNull();
+      expect(otps ?? []).toHaveLength(0);
+
+      // B's rider is unaffected.
+      expect((await readOrder(orderB)).rider_earning).toBe(40);
+      expect((await readOrder(orderB)).order_status).toBe('preparing');
+
+      // The owner-caused delivery fee is included in the weekly settlement.
+      const { weekStart, weekEnd } = getCurrentWeekRange();
+      const settlementResult = await settleWeeklyPayout({ riderId: riderA, weekStart, weekEnd });
+      expect(settlementResult.success).toBe(true);
+
+      const { data: settlement, error: settlementError } = await admin
+        .from('rider_settlements')
+        .select('total_earnings, total_amount, total_deliveries')
+        .eq('rider_id', riderA)
+        .eq('week_start', weekStart)
+        .single();
+      expect(settlementError).toBeNull();
+      expect(Number(settlement?.total_earnings)).toBe(40);
+      expect(Number(settlement?.total_amount)).toBe(40);
+      expect(Number(settlement?.total_deliveries)).toBe(0);
     }, 30000);
   });
 

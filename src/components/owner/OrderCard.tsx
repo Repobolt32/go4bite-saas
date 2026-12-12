@@ -496,9 +496,10 @@ function OrderCardInner({
           )}
         </div>
 
-        {/* S1-06: secondary, confirm-twice post-accept exit */}
+        {/* S1-06/S2-08: secondary, confirm-twice post-accept exit. Available
+            with or without a rider until dispatch; a rider's delivery fee is
+            paid at the restaurant's expense. */}
         {(order.order_status === 'preparing' || order.order_status === 'ready') &&
-          !order.rider_id &&
           onUnableToFulfil && (
             <div className="rounded-2xl border border-red-100 bg-red-50/50 p-3">
               {!utfOpen ? (
@@ -513,7 +514,11 @@ function OrderCardInner({
               ) : (
                 <div className="flex flex-col gap-2">
                   <p className="text-[10px] font-semibold text-red-700">
-                    This cancels the order and refunds the customer in full. Declare it only if the order cannot be fulfilled.
+                    This cancels the order and refunds the customer in full.
+                    {order.rider_id
+                      ? " The assigned rider's delivery fee is paid at the restaurant's expense."
+                      : ''}{' '}
+                    Declare it only if the order cannot be fulfilled.
                   </p>
                   <select
                     aria-label="Unable to fulfil reason"
