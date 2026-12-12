@@ -792,7 +792,7 @@ export default function OrderTracker({
                     <p className="text-[9px] text-slate-500 font-bold uppercase tracking-wider">
                       {FREE_CANCEL_STATUSES.includes(status) && timeLeft > 0
                         ? 'Please provide an optional reason for cancellation:'
-                        : 'This is a late cancellation. Any refund may be partial — delivery fees and GST can be retained.'}
+                        : 'This is a late cancellation. Any refund may be partial — the cancellation fee and delivery fee can be retained.'}
                     </p>
                     {cancelPreview && (previewRefundText || previewRetainedText) && (
                       <div
@@ -889,12 +889,13 @@ export default function OrderTracker({
                         {FREE_CANCEL_STATUSES.includes(status) && timeLeft > 0
                           ? 'You can self-cancel within this window for a full refund.'
                           : status === 'out_for_delivery'
-                            // F4A stage-3: delivery fee AND food GST are retained (bill.base only refunded)
-                            ? 'Your rider is on the way. Cancelling retains the delivery fee and food GST. The rider will return your food.'
-                            // F4A stage-1/2: be explicit about what is kept.
-                            // riderPhone present ≈ rider assigned ≈ stage 2 (delivery fee retained).
+                            // S2-06: stage 3 retains the cancellation fee + the
+                            // delivery fee (paid once to the rider); GST is refunded.
+                            ? 'Your rider is on the way. Cancelling retains the delivery fee and any cancellation fee. The rider will return your food.'
+                            // S2-06: stage 1/2 never retains the delivery fee —
+                            // only the cancellation fee can be deducted.
                             : riderPhone
-                              ? 'A rider is assigned. Cancelling now retains the delivery fee; your food amount will be refunded.'
+                              ? 'A rider is assigned. Cancelling now refunds the delivery fee — only any cancellation fee is deducted.'
                               : 'Your order is being prepared. A full refund (minus any cancellation fee) will be processed.'}
                       </p>
                       {cancelPreview && (previewRefundText || previewRetainedText) && (

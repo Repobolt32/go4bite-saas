@@ -85,14 +85,15 @@ describe('getCancelPreview', () => {
     });
   });
 
-  it('returns a stage-3 preview that retains delivery fee and food GST', async () => {
+  it('returns a stage-3 preview that retains only the delivery fee, never food GST', async () => {
     stubDb({ order_status: 'out_for_delivery' });
     const res = await getCancelPreview(ORDER_ID);
     expect(res.success).toBe(true);
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 3,
-      refundAmount: 476.19,
+      // paid 545 - delivery 45; the ₹23.81 GST is part of the refund.
+      refundAmount: 500,
       keptDeliveryFee: 45,
       foodGst: 23.81,
       cancellationFee: 0,
@@ -149,7 +150,7 @@ describe('getCancelPreview', () => {
     expect(profileCalls.length).toBe(0);
   });
 
-  it('uses stored tax in exclusive mode and keeps delivery fee for stage 3 without querying profile', async () => {
+  it('uses stored tax in exclusive mode and keeps only the delivery fee for stage 3', async () => {
     stubDb({
       items: [{ name: 'Thali', quantity: 1, price: 200 }],
       total_amount: 250,
@@ -163,7 +164,8 @@ describe('getCancelPreview', () => {
     if (!res.success) return;
     expect(res.data).toEqual({
       stage: 3,
-      refundAmount: 200,
+      // paid 250 - delivery 40; the ₹10 stored GST is refunded, not subtracted.
+      refundAmount: 210,
       keptDeliveryFee: 40,
       foodGst: 10,
       cancellationFee: 0,
