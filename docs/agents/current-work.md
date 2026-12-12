@@ -75,8 +75,9 @@ Read this before exploring or continuing implementation. It is the cached answer
 | 56 | S2 verification: gate, A-vs-B suite, demo/docs | 45–55 |
 
 - **Review gates (risk-gated, not per ticket):** after #46 (Cluster A), after #49 (Cluster B),
-  after #52 (Cluster C; #50 gets the high-effort review), after #55 (Cluster D; #53 gets the
-  high-effort review, #55 is a diff self-read). #56 runs the final full-slice review.
+  after #52 (Cluster C; #50 high-effort), after #55 (Cluster D; #53 high-effort), and #56
+  (final full-slice). Every `code-review` pass runs at **high** effort, with the level passed
+  first: `code-review high <pr>`; never `max` and never a bare PR number.
 
 ## Decisions / notes
 

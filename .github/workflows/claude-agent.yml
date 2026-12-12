@@ -144,7 +144,7 @@ jobs:
 
             Drive the PR to merge yourself:
             1. Wait for CI: `gh pr checks <number> --watch --interval 15`. If a check fails, fix it on the branch, push, and re-run.
-            2. Risk-gated review: for issues #49, #52, and #55, run the built-in `code-review` skill on the PR diff before merging; for #50 and #53, run it at `high` effort. Fix every confirmed finding, re-run verification, and push.
+            2. Risk-gated review: for issues #49, #52, #55, #50, #53, and the final #56 pass, invoke the built-in `code-review` skill with the level FIRST: `code-review high <pr-number>`. The `--effort` flag applies to your implementation, not to the reviewer; a bare `code-review <pr-number>` runs at the skill default, which is too low. Never use `max`. Fix every confirmed finding, re-run verification, and push.
             3. Merge only when every check is green and every acceptance criterion has evidence: `gh pr merge <number> --squash --delete-branch`. Confirm the issue is closed. Do not leave a green PR unmerged.
             4. If merge is blocked (permissions, required review, conflict), post a comment naming the exact error and stop.
 
