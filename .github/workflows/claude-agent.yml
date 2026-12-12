@@ -115,17 +115,41 @@ jobs:
         # Live tenant-isolation tests need a real Postgres with RLS. The safety
         # core forbids probing a deployed project, so the job runs the Supabase
         # CLI's local stack and exports its credentials to later steps.
-        # `db reset --no-seed` applies supabase/migrations from scratch, so the
-        # schema the agent tests against is exactly what the migrations build.
+        # `supabase db reset` cannot replay this repo: three migration versions
+        # (20260918000000, 20260920000000, 20260920000001) are shared by two
+        # files each, and the CLI's schema_migrations primary key rejects the
+        # second file. The database is throwaway, so apply every file directly
+        # in lexical order instead of using the CLI's version ledger.
         run: |
           set -euo pipefail
           npx --yes supabase@latest start
-          npx --yes supabase@latest db reset --no-seed
-          npx --yes supabase@latest status -o env \
-            | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY)=' \
-            | sed 's/^/export /' > "$RUNNER_TEMP/supabase-env.sh"
-          # shellcheck disable=SC1091
-          source "$RUNNER_TEMP/supabase-env.sh"
+          DB_CONTAINER=$(docker ps --filter 'name=supabase_db_' --format '{{.Names}}' | sed -n '1p')
+          if [ -z "$DB_CONTAINER" ]; then
+            echo 'Supabase database container not found'
+            docker ps
+            exit 1
+          fi
+          for migration in supabase/migrations/*.sql; do
+            echo "Applying ${migration}"
+            docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres \
+              -v ON_ERROR_STOP=1 < "$migration"
+          done
+          STATUS_ENV=$(npx --yes supabase@latest status -o env)
+          get_env() {
+            printf '%s\n' "$STATUS_ENV" \
+              | sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p"
+          }
+          API_URL=$(get_env API_URL)
+          ANON_KEY=$(get_env ANON_KEY)
+          SERVICE_ROLE_KEY=$(get_env SERVICE_ROLE_KEY)
+          # Newer CLI builds emit the sb_* key names instead of the legacy JWT ones.
+          [ -n "$ANON_KEY" ] || ANON_KEY=$(get_env PUBLISHABLE_KEY)
+          [ -n "$SERVICE_ROLE_KEY" ] || SERVICE_ROLE_KEY=$(get_env SECRET_KEY)
+          if [ -z "$API_URL" ] || [ -z "$ANON_KEY" ] || [ -z "$SERVICE_ROLE_KEY" ]; then
+            echo 'Could not parse the local Supabase status output:'
+            printf '%s\n' "$STATUS_ENV"
+            exit 1
+          fi
           {
             echo "NEXT_PUBLIC_SUPABASE_URL=${API_URL}"
             echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY}"
