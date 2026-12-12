@@ -196,6 +196,20 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
       ).rows[0].id;
       const sameBatchId = '44444444-4444-4444-4444-444444444444';
       await client.query('UPDATE public.orders SET rider_id = NULL WHERE id = $1', [oBHeld]);
+
+      // S2-10: same-tenant is not enough — the rider must be an ACTIVE member.
+      await expect(
+        client.query(
+          `SELECT public.join_batch($1, $2, $3, $4, '9999900001', $5::jsonb, 40, 40, 2.5, 10, 8, 18, 0, 'admin')`,
+          ['55555555-5555-4555-8555-555555555555', oA, oASame, riderId, JSON.stringify([oA, oASame])],
+        ),
+      ).rejects.toThrow(/not an active member/i);
+
+      await client.query(
+        `INSERT INTO public.rider_memberships (rider_id, restaurant_id, status)
+         VALUES ($1, $2, 'active')`,
+        [riderId, tA],
+      );
       await client.query(
         `SELECT public.join_batch($1, $2, $3, $4, '9999900001', $5::jsonb, 40, 40, 2.5, 10, 8, 18, 0, 'admin')`,
         [sameBatchId, oA, oASame, riderId, JSON.stringify([oA, oASame])],

@@ -2,6 +2,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import bcrypt from 'bcryptjs';
+import { provisionTenant, tenantTag } from './tenancy/tenant-helpers';
 
 // HUNT-007: an offline rider's join_batch attempt must fail at the DB layer
 // with rider/order rows unchanged. Tagged fixture only; swept in afterAll.
@@ -12,13 +13,18 @@ const isDBConfigured =
   supabaseUrl && !supabaseUrl.includes('your-project') && serviceKey !== '' && serviceKey !== 'placeholder';
 
 const TAG = `ZZ-VERIFY-H007-${Date.now()}`;
+const TENANT_SLUG = tenantTag();
 let admin: SupabaseClient;
 let riderId = '';
+let tenantId = '';
 const orderIds: string[] = [];
 
 describe.skipIf(!isDBConfigured)('HUNT-007 offline batch backstop (live)', () => {
   it('rejects an offline rider join with rows unchanged', async () => {
     admin = createClient(supabaseUrl, serviceKey);
+    // S2-10: the RPC now asserts the order tenant + active membership, so the
+    // fixture must reach the offline trigger legitimately.
+    tenantId = await provisionTenant(admin, TENANT_SLUG, 'HUNT-007 Offline');
     const { data: rider, error: riderError } = await admin
       .from('riders')
       .insert({
@@ -36,6 +42,10 @@ describe.skipIf(!isDBConfigured)('HUNT-007 offline batch backstop (live)', () =>
       .single();
     expect(riderError).toBeNull();
     riderId = (rider as { id: string }).id;
+    const { error: membershipError } = await admin
+      .from('rider_memberships')
+      .insert({ rider_id: riderId, restaurant_id: tenantId, status: 'active' });
+    expect(membershipError).toBeNull();
 
     async function makeOrder(suffix: string, lat: number, lng: number, rider: string | null) {
       const { data, error } = await admin
@@ -52,6 +62,7 @@ describe.skipIf(!isDBConfigured)('HUNT-007 offline batch backstop (live)', () =>
           lat,
           lng,
           distance_km: 1.5,
+          restaurant_id: tenantId,
         })
         .select('id')
         .single();

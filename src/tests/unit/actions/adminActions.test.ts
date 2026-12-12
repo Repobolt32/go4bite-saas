@@ -511,7 +511,7 @@ describe('adminActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'pending', batch_id: 'batch-1', restaurant_id: 'tenant-1' }, error: null }) }) }) })
         .mockReturnValueOnce(profileStub())
         .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }) }) }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', distance_km: 2.5, order_status: 'ready' }], error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }], error: null }) }) }) })
         .mockReturnValueOnce({
           update: (payload: Record<string, unknown>) => {
             capturedSurvivorUpdate = payload;
@@ -676,7 +676,7 @@ describe('adminActions', () => {
       mocks.mockFrom
         .mockReturnValueOnce({ select: mockSelect })
         .mockReturnValueOnce({ update: mockUpdate })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', distance_km: 2.5, order_status: 'ready' }], error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }], error: null }) }) }) })
         .mockReturnValueOnce({
           update: (payload: Record<string, unknown>) => {
             capturedSurvivorUpdate = payload;
@@ -709,7 +709,7 @@ describe('adminActions', () => {
             eq: () => ({
               neq: () =>
                 Promise.resolve({
-                  data: [{ id: 'survivor-id', distance_km: 2.5, order_status: 'ready' }],
+                  data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }],
                   error: null,
                 }),
             }),
@@ -744,7 +744,7 @@ describe('adminActions', () => {
             eq: () => ({
               neq: () =>
                 Promise.resolve({
-                  data: [{ id: 'survivor-id', distance_km: 2.5, order_status: 'ready' }],
+                  data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }],
                   error: null,
                 }),
             }),
