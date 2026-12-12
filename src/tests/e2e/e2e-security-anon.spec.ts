@@ -44,6 +44,7 @@ test.describe.serial('e2e security / anon lockdown', () => {
     expect(deliver.error).toBeTruthy();
 
     const settle = await anon.rpc('settle_rider_week', {
+      p_restaurant_id: '00000000-0000-4000-8000-0000000000e2',
       p_rider_id: '00000000-0000-4000-8000-0000000000e2',
       p_week_start: '2026-11-16',
       p_week_end: '2026-11-22',

@@ -86,20 +86,30 @@ describe('hasSettlementActivity', () => {
     expect(hasSettlementActivity([{ rider_earning: 0 }], [], [])).toBe(true);
   });
 
-  it('is true for a non-zero cancelled-after-pickup earning', () => {
-    expect(hasSettlementActivity([], [{ rider_earning: 49 }], [])).toBe(true);
-    expect(hasSettlementActivity([], [{ rider_earning: 0 }], [])).toBe(false);
+  it('is true for a payable stage-3 or owner-UTF stage-2 earning', () => {
+    expect(hasSettlementActivity([], [{ rider_earning: 49, cancellation_stage: 3 }], [])).toBe(true);
+    expect(
+      hasSettlementActivity(
+        [],
+        [{ rider_earning: 40, cancellation_stage: 2, utf_at: '2026-12-12T03:00:00.000Z' }],
+        [],
+      ),
+    ).toBe(true);
+    expect(hasSettlementActivity([], [{ rider_earning: 0, cancellation_stage: 3 }], [])).toBe(false);
   });
 
-  it('is true only for returned rows carrying a non-zero return leg', () => {
+  it('is false for a customer stage-0/1/2 cancellation', () => {
+    expect(hasSettlementActivity([], [{ rider_earning: 49, cancellation_stage: 2, utf_at: null }], [])).toBe(false);
+    expect(hasSettlementActivity([], [{ rider_earning: 49, cancellation_stage: 1 }], [])).toBe(false);
+    expect(hasSettlementActivity([], [{ rider_earning: 49, cancellation_stage: 0 }], [])).toBe(false);
+  });
+
+  it('is false when only return rows exist (a return leg never pays)', () => {
     expect(hasSettlementActivity([], [], [
-      { status: 'returned', return_leg_earning: 49, penalty_amount: 0 },
-    ])).toBe(true);
-    expect(hasSettlementActivity([], [], [
-      { status: 'returned', return_leg_earning: 0, penalty_amount: 0 },
+      { status: 'returned', penalty_amount: 0 },
     ])).toBe(false);
     expect(hasSettlementActivity([], [], [
-      { status: 'force_closed', return_leg_earning: 49, penalty_amount: 100 },
+      { status: 'force_closed', penalty_amount: 100 },
     ])).toBe(false);
   });
 

@@ -18,6 +18,22 @@ const SAVE_NON_DEFAULT = "UPDATE public.app_settings SET rider_pay_up_to_2_km = 
 let db: Client;
 let riderId = '';
 let settlerId = '';
+let tenantId = '';
+
+/**
+ * The acceptance app runs at apex, so the settlement preview resolves the
+ * deployment tenant (NEXT_PUBLIC_RESTO_ID). Stamp every seeded order with that
+ * same tenant; a NULL-tenant fixture is invisible to the tenant-scoped reads.
+ */
+async function resolveDeploymentTenant() {
+  const cloneId = process.env.NEXT_PUBLIC_RESTO_ID?.trim() || null;
+  const res = cloneId
+    ? await db.query<{ id: string }>("SELECT id FROM public.restaurants WHERE restaurant_id = $1 LIMIT 1", [cloneId])
+    : await db.query<{ id: string }>("SELECT id FROM public.restaurants ORDER BY created_at LIMIT 1");
+  const id = res.rows[0]?.id;
+  if (!id) throw new Error('AC-ENV FAIL — no restaurants row to own the seeded orders');
+  tenantId = id;
+}
 
 async function probe(ac: string, label: string, query: string, expected: string) {
   const res = await db.query(query);
@@ -82,6 +98,7 @@ async function putRiderAt(lat: number, lng: number, id: string) {
 test.beforeAll(async () => {
   db = new Client({ connectionString: dbUrl, ssl: { rejectUnauthorized: false } });
   await db.connect();
+  await resolveDeploymentTenant();
   await wipeFixtures();
   await db.query(RESET_DEFAULTS);
   riderId = await insertRider(RIDER);
@@ -147,7 +164,7 @@ test('A2|A3 — admin payout settings: render, invalid write-nothing, effective 
 test('A4 — accept stores the configured payout through the real broadcast', async ({ page, context }) => {
   await db.query(SAVE_NON_DEFAULT); // the accept must follow the saved config, not a hardcoded default
   const drop = await restoOffsetKm(); // getOffersForRider only offers candidates with coordinates
-  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, distance_km, duration_seconds, lat, lng) VALUES ('ACC_PAYOUT_ACCEPTED', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'preparing', 2.5, 600, $2, $3)", [CUSTOMER_PHONE, drop.lat, drop.lng]);
+  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, distance_km, duration_seconds, lat, lng, restaurant_id) VALUES ('ACC_PAYOUT_ACCEPTED', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'preparing', 2.5, 600, $2, $3, $4)", [CUSTOMER_PHONE, drop.lat, drop.lng, tenantId]);
 
   await context.addCookies([{ name: 'rider_session', value: await mintRiderToken({ id: riderId, name: RIDER.name, phone: RIDER.phone }), domain: 'localhost', path: '/', httpOnly: true }]);
   await page.addInitScript(() => localStorage.setItem('rider_isOnline', 'true'));
@@ -171,7 +188,7 @@ test('A10|A6 — deliver edge cases and a clean rider dashboard', async ({ page,
   await db.query(RESET_DEFAULTS);
   const drop = await restoOffsetKm();
   // One active order at a time, so the single Delivered button is unambiguous.
-  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, lat, lng, pickup_otp_verified_at) VALUES ('ACC_PAYOUT_DELIVERED', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'out_for_delivery', $2, 0, 5.0, $3, $4, now())", [CUSTOMER_PHONE, riderId, drop.lat, drop.lng]);
+  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, lat, lng, pickup_otp_verified_at, restaurant_id) VALUES ('ACC_PAYOUT_DELIVERED', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'out_for_delivery', $2, 0, 5.0, $3, $4, now(), $5)", [CUSTOMER_PHONE, riderId, drop.lat, drop.lng, tenantId]);
   await putRiderAt(drop.lat, drop.lng, riderId);
 
   await context.addCookies([{ name: 'rider_session', value: await mintRiderToken({ id: riderId, name: RIDER.name, phone: RIDER.phone }), domain: 'localhost', path: '/', httpOnly: true }]);
@@ -189,7 +206,7 @@ test('A10|A6 — deliver edge cases and a clean rider dashboard', async ({ page,
   console.log('AC-A10 PASS (1/2) — zero-earning 5 km delivery recomputed 60, never 41');
 
   // Zero earning + NULL distance must be REFUSED (stays out for delivery).
-  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at) VALUES ('ACC_PAYOUT_NO_DISTANCE', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'out_for_delivery', $2, 0, NULL, now())", [CUSTOMER_PHONE, riderId]);
+  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at, restaurant_id) VALUES ('ACC_PAYOUT_NO_DISTANCE', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'out_for_delivery', $2, 0, NULL, now(), $3)", [CUSTOMER_PHONE, riderId, tenantId]);
   await page.reload();
   const refusedBtn = page.getByRole('button', { name: 'Delivered', exact: true }).first();
   await expect(refusedBtn).toBeVisible({ timeout: 30_000 });
@@ -206,7 +223,7 @@ test('A10|A6 — deliver edge cases and a clean rider dashboard', async ({ page,
   // Rider-today surfaces: the delivered 5 km (60) plus two settled-style
   // delivered rows (30+48) should render ₹138 with zero bonus anywhere.
   for (const [n, pay, km] of [['1', 30, 1.5], ['2', 48, 4.0]] as Array<[string, number, number]>) {
-    await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, delivered_at) VALUES ($1, $2, 'Acc', '[]'::jsonb, 100, 'cod', 'delivered', $3, $4, $5, now())", [`ACC_PAYOUT_STATS_${n}`, CUSTOMER_PHONE, riderId, pay, km]);
+    await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, delivered_at, restaurant_id) VALUES ($1, $2, 'Acc', '[]'::jsonb, 100, 'cod', 'delivered', $3, $4, $5, now(), $6)", [`ACC_PAYOUT_STATS_${n}`, CUSTOMER_PHONE, riderId, pay, km, tenantId]);
   }
   await page.goto('/rider/dashboard');
   await expect(page.getByText('₹138').first()).toBeVisible({ timeout: 30_000 });
@@ -222,15 +239,15 @@ test('A6|A8|A5 — admin: combine, payouts panel, settle, reports', async ({ pag
   page.on('dialog', (dialog) => { void dialog.accept(); }); // Settle's browser confirm
 
   for (const [n, pay, km] of [['1', 30, 1.5], ['2', 48, 4.0], ['3', 60, 5.0], ['4', 30, 2.0], ['5', 40, 3.5], ['6', 30, 1.0]] as Array<[string, number, number]>) {
-    await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, delivered_at) VALUES ($1, $2, 'Acc', '[]'::jsonb, 100, 'cod', 'delivered', $3, $4, $5, now())", [`ACC_PAYOUT_SETTLE_${n}`, CUSTOMER_PHONE, settlerId, pay, km]);
+    await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, delivered_at, restaurant_id) VALUES ($1, $2, 'Acc', '[]'::jsonb, 100, 'cod', 'delivered', $3, $4, $5, now(), $6)", [`ACC_PAYOUT_SETTLE_${n}`, CUSTOMER_PHONE, settlerId, pay, km, tenantId]);
   }
 
   const drop = await restoOffsetKm();
   // Anchor: an order the rider already holds; candidate: a riderless READY
   // order. getBatchRecommendations pairs exactly this and keys the Combine
   // button onto the candidate card. Stored distance_km drives the stop fees.
-  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, duration_seconds, lat, lng) VALUES ('ACC_PAYOUT_BATCH_A', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'ready', $2, 30, 1.5, 600, $3, $4)", [CUSTOMER_PHONE, riderId, drop.lat, drop.lng]);
-  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, distance_km, duration_seconds, lat, lng) VALUES ('ACC_PAYOUT_BATCH_B', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'ready', 4.0, 1200, $2, $3)", [CUSTOMER_PHONE, drop.lat, drop.lng]);
+  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, duration_seconds, lat, lng, restaurant_id) VALUES ('ACC_PAYOUT_BATCH_A', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'ready', $2, 30, 1.5, 600, $3, $4, $5)", [CUSTOMER_PHONE, riderId, drop.lat, drop.lng, tenantId]);
+  await db.query("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, distance_km, duration_seconds, lat, lng, restaurant_id) VALUES ('ACC_PAYOUT_BATCH_B', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'ready', 4.0, 1200, $2, $3, $4)", [CUSTOMER_PHONE, drop.lat, drop.lng, tenantId]);
 
   await page.goto('/admin/orders');
   await page.getByRole('button', { name: /Combine/ }).first().click();
@@ -278,7 +295,7 @@ test('A6|A8|A5 — admin: combine, payouts panel, settle, reports', async ({ pag
 test('A7 — stage-3 cancellation creates the return with no return-leg pay', async ({ page }) => {
   await db.query(RESET_DEFAULTS);
   await wipeNonDelivered(); // test 5's combine leaves its batched stops active; the 2-active cap must not trip
-  const ins = await db.query<{ id: string }>("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at) VALUES ('ACC_PAYOUT_RETURN', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'out_for_delivery', $2, 48, 4.0, now()) RETURNING id", [CUSTOMER_PHONE, riderId]);
+  const ins = await db.query<{ id: string }>("INSERT INTO public.orders (customer_name, customer_phone, delivery_address, items, total_amount, payment_method, order_status, rider_id, rider_earning, distance_km, pickup_otp_verified_at, restaurant_id) VALUES ('ACC_PAYOUT_RETURN', $1, 'Acc', '[]'::jsonb, 100, 'cod', 'out_for_delivery', $2, 48, 4.0, now(), $3) RETURNING id", [CUSTOMER_PHONE, riderId, tenantId]);
   const orderId = ins.rows[0].id;
 
   const base = await db.query<{ n: string; e: string }>("SELECT COUNT(*)::int::text AS n, COALESCE(SUM(rider_earning)::int::text, '0') AS e FROM public.orders WHERE rider_id = $1 AND order_status = 'delivered'", [riderId]);

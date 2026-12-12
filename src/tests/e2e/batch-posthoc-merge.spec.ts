@@ -55,6 +55,7 @@ interface SeedRider {
 
 const riders: Record<string, SeedRider> = {};
 const orderIds: Record<string, string> = {};
+let tenantId = '';
 // Banner-parsed figures from Case 1 (shared with settlement assertions)
 let tripTotal = 0;
 // Actual merged payout (stored earnings sum), Case 1
@@ -83,6 +84,7 @@ function seedOrderDef(
     lat,
     lng,
     friendly_id: `${TAG}-${key}`,
+    restaurant_id: tenantId,
     items: [{ name: 'E2E Thali', quantity: 1, price: 250 }],
   };
 }
@@ -134,6 +136,16 @@ test.beforeAll(async () => {
   console.log(
     `[e2e-hygiene] swept ${(staleOrders || []).length} orders / ${(staleRiders || []).length} riders`,
   );
+
+  // Tenant-scoped reads require every seeded order to name its restaurant.
+  const cloneId = process.env.NEXT_PUBLIC_RESTO_ID?.trim();
+  const { data: tenantRow, error: tenantError } = cloneId
+    ? await supabase.from('restaurants').select('id').eq('restaurant_id', cloneId).maybeSingle()
+    : await supabase.from('restaurants').select('id').limit(1).maybeSingle();
+  if (tenantError || !tenantRow) {
+    throw new Error(`seed tenant: ${tenantError?.message ?? 'no restaurants row'}`);
+  }
+  tenantId = tenantRow.id as string;
 
   riders.r1 = await makeRider('R1', '11');
   riders.r2 = await makeRider('R2', '22');

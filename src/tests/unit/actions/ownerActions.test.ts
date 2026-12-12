@@ -144,7 +144,7 @@ describe('ownerActions', () => {
     // used before, but injects p_restaurant_id like the real gatekeeper.
     tenantMocks.mockTenantDb.mockImplementation((tenantId: string) => ({
       select: (table: string, columns: string) =>
-        table === 'orders'
+        table === 'orders' || table === 'rider_settlements' || table === 'order_returns'
           ? mocks.mockFrom(table).select(columns)
           : tenantMocks.mockTenantSelect(table, columns),
       upsert: tenantMocks.mockTenantUpsert,
@@ -176,6 +176,7 @@ describe('ownerActions', () => {
       if (table === 'order_returns') {
         const retChain = {
           select: () => retChain,
+          eq: () => retChain,
           in: () => retChain,
           gte: () => Promise.resolve({ data: [], error: null }),
           lte: () => Promise.resolve({ data: [], error: null }),
@@ -222,17 +223,21 @@ describe('ownerActions', () => {
         eq: () => ordersChain,
         gte: () => ordersChain,
         not: () => ordersChain,
+        in: () => ordersChain,
         order: () => Promise.resolve(opts.delivered ?? { data: [], error: null }),
         lte: () => Promise.resolve(opts.cancelled ?? { data: [], error: null }),
       };
       const returnsChain = {
         select: () => returnsChain,
+        eq: () => returnsChain,
         in: () => returnsChain,
         gte: () => Promise.resolve(opts.returns ?? { data: [], error: null }),
       };
       const settlementsChain = {
         select: () => settlementsChain,
-        eq: () => Promise.resolve(opts.settlements ?? { data: [], error: null }),
+        eq: () => settlementsChain,
+        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          Promise.resolve(opts.settlements ?? { data: [], error: null }).then(resolve, reject),
       };
       const ridersChain = {
         select: () => ridersChain,
@@ -299,11 +304,16 @@ describe('ownerActions', () => {
         weekTotalDue: 100,
         hasPayableActivity: true,
       });
+      // The preview reads through the tenant gatekeeper, not raw supabaseAdmin.
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
     });
 
     it('marks a cancelled-only week payable with zero deliveries', async () => {
       ownerChains({
-        cancelled: { data: [{ rider_id: 'rider-1', rider_earning: 49 }], error: null },
+        cancelled: {
+          data: [{ rider_id: 'rider-1', rider_earning: 49, cancellation_stage: 3, utf_at: null }],
+          error: null,
+        },
         riders: { data: [riderRow], error: null },
       });
 
@@ -317,10 +327,10 @@ describe('ownerActions', () => {
       });
     });
 
-    it('marks a returned-only week payable', async () => {
+    it('does not pay a customer stage-2 cancellation', async () => {
       ownerChains({
-        returns: {
-          data: [{ rider_id: 'rider-1', status: 'returned', return_leg_earning: 49, penalty_amount: 0 }],
+        cancelled: {
+          data: [{ rider_id: 'rider-1', rider_earning: 49, cancellation_stage: 2, utf_at: null }],
           error: null,
         },
         riders: { data: [riderRow], error: null },
@@ -330,15 +340,56 @@ describe('ownerActions', () => {
 
       expect(result.data![0]).toMatchObject({
         weekDeliveries: 0,
-        weekTotalDue: 49,
+        weekTotalDue: 0,
+        hasPayableActivity: false,
+      });
+    });
+
+    it('pays an owner Unable-to-Fulfil at stage 2', async () => {
+      ownerChains({
+        cancelled: {
+          data: [{
+            rider_id: 'rider-1',
+            rider_earning: 40,
+            cancellation_stage: 2,
+            utf_at: '2026-12-12T03:00:00.000Z',
+          }],
+          error: null,
+        },
+        riders: { data: [riderRow], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+
+      expect(result.data![0]).toMatchObject({
+        weekDeliveries: 0,
+        weekTotalDue: 40,
         hasPayableActivity: true,
+      });
+    });
+
+    it('never pays a return leg', async () => {
+      ownerChains({
+        returns: {
+          data: [{ rider_id: 'rider-1', status: 'returned', penalty_amount: 0 }],
+          error: null,
+        },
+        riders: { data: [riderRow], error: null },
+      });
+
+      const result = await getWeeklyRiderPayouts();
+
+      expect(result.data![0]).toMatchObject({
+        weekDeliveries: 0,
+        weekTotalDue: 0,
+        hasPayableActivity: false,
       });
     });
 
     it('does not mark a penalty-only week payable', async () => {
       ownerChains({
         returns: {
-          data: [{ rider_id: 'rider-1', status: 'force_closed', return_leg_earning: 49, penalty_amount: 100 }],
+          data: [{ rider_id: 'rider-1', status: 'force_closed', penalty_amount: 100 }],
           error: null,
         },
         riders: { data: [riderRow], error: null },
@@ -488,6 +539,7 @@ describe('ownerActions', () => {
         is: () => ordersChain,
         eq: () => ordersChain,
         not: () => ordersChain,
+        in: () => ordersChain,
         gte: () => ordersChain,
         lte: () => Promise.resolve({ data: [], error: null }),
         order: () => Promise.resolve({ data: mockOrders, error: null }),
@@ -496,7 +548,9 @@ describe('ownerActions', () => {
       const settlementChain = {
         select: () => settlementChain,
         in: () => settlementChain,
-        eq: () => Promise.resolve({ data: mockSettlements, error: null }),
+        eq: () => settlementChain,
+        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          Promise.resolve({ data: mockSettlements, error: null }).then(resolve, reject),
       };
 
       const ridersChain = {
@@ -506,6 +560,7 @@ describe('ownerActions', () => {
 
       const emptyReturnsChain = {
         select: () => emptyReturnsChain,
+        eq: () => emptyReturnsChain,
         in: () => emptyReturnsChain,
         gte: () => Promise.resolve({ data: [], error: null }),
       };
@@ -545,6 +600,7 @@ describe('ownerActions', () => {
         is: () => ordersChain,
         eq: () => ordersChain,
         not: () => ordersChain,
+        in: () => ordersChain,
         gte: () => ordersChain,
         lte: () => Promise.resolve({ data: [], error: null }),
         order: () => Promise.resolve({ data: mockOrders, error: null }),
@@ -553,7 +609,9 @@ describe('ownerActions', () => {
       const settlementChain = {
         select: () => settlementChain,
         in: () => settlementChain,
-        eq: () => Promise.resolve({ data: mockSettlements, error: null }),
+        eq: () => settlementChain,
+        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          Promise.resolve({ data: mockSettlements, error: null }).then(resolve, reject),
       };
 
       const ridersChain = {
@@ -563,6 +621,7 @@ describe('ownerActions', () => {
 
       const emptyReturnsChain = {
         select: () => emptyReturnsChain,
+        eq: () => emptyReturnsChain,
         in: () => emptyReturnsChain,
         gte: () => Promise.resolve({ data: [], error: null }),
       };
@@ -581,13 +640,15 @@ describe('ownerActions', () => {
       expect(payout.balance).toBe(100);
     });
 
-    it('nets penalties and return legs into the weekly due and balance', async () => {
+    it('deducts penalties and never pays a return leg', async () => {
       const mockOrders = [
         { rider_id: 'rider-1', rider_earning: 167, distance_km: 2.0, delivered_at: '2026-06-16T10:00:00.000Z' },
       ];
-      const mockCancelled = [{ rider_id: 'rider-1', rider_earning: 49 }];
+      const mockCancelled = [
+        { rider_id: 'rider-1', rider_earning: 49, cancellation_stage: 3, utf_at: null },
+      ];
       const mockReturns = [
-        { rider_id: 'rider-1', status: 'returned', return_leg_earning: 49, penalty_amount: 410 },
+        { rider_id: 'rider-1', status: 'returned', penalty_amount: 410 },
       ];
       const mockSettlements = [
         { rider_id: 'rider-1', total_amount: 69, settled_at: '2026-11-06T12:25:51.000Z' },
@@ -606,6 +667,7 @@ describe('ownerActions', () => {
         is: () => cancelledChain,
         eq: () => cancelledChain,
         not: () => cancelledChain,
+        in: () => cancelledChain,
         gte: () => cancelledChain,
         lte: () => Promise.resolve({ data: mockCancelled, error: null }),
       };
@@ -618,7 +680,9 @@ describe('ownerActions', () => {
       };
       const settlementChain = {
         select: () => settlementChain,
-        eq: () => Promise.resolve({ data: mockSettlements, error: null }),
+        eq: () => settlementChain,
+        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          Promise.resolve({ data: mockSettlements, error: null }).then(resolve, reject),
       };
       const ridersChain = {
         select: () => ridersChain,
@@ -641,11 +705,11 @@ describe('ownerActions', () => {
       const payout = result.data!.find((p) => p.riderId === 'rider-1')!;
 
       expect(payout.weekDeliveries).toBe(1);
-      expect(payout.weekTotalDue).toBe(167 + 49 + 49 - 410);
+      expect(payout.weekTotalDue).toBe(167 + 49 - 410);
       expect(payout.penaltyTotal).toBe(410);
       expect(payout.settledAmount).toBe(69);
       expect(payout.settledAt).toBe('2026-11-06T12:25:51.000Z');
-      expect(payout.balance).toBe(-145 - 69);
+      expect(payout.balance).toBe(-194 - 69);
       expect(payout.isSettled).toBe(false);
     });
   });

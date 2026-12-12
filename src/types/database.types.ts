@@ -887,14 +887,14 @@ isOneToOne: false
                   ]
                 },"rider_settlements": {
                   Row: {
-                    "created_at": string,"id": string,"notes": string | null,"rider_id": string,"settled_at": string,"total_amount": number,"total_bonus": number,"total_deliveries": number,"total_earnings": number,"week_end": string,"week_start": string
+                    "created_at": string,"id": string,"notes": string | null,"restaurant_id": string | null,"rider_id": string,"settled_at": string,"total_amount": number,"total_bonus": number,"total_deliveries": number,"total_earnings": number,"week_end": string,"week_start": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"id"?: string,"notes"?: string | null,"rider_id": string,"settled_at"?: string,"total_amount"?: number,"total_bonus"?: number,"total_deliveries"?: number,"total_earnings"?: number,"week_end": string,"week_start": string
+                    "created_at"?: string,"id"?: string,"notes"?: string | null,"restaurant_id"?: string | null,"rider_id": string,"settled_at"?: string,"total_amount"?: number,"total_bonus"?: number,"total_deliveries"?: number,"total_earnings"?: number,"week_end": string,"week_start": string
                   }
                   Update: {
-                    "created_at"?: string,"id"?: string,"notes"?: string | null,"rider_id"?: string,"settled_at"?: string,"total_amount"?: number,"total_bonus"?: number,"total_deliveries"?: number,"total_earnings"?: number,"week_end"?: string,"week_start"?: string
+                    "created_at"?: string,"id"?: string,"notes"?: string | null,"restaurant_id"?: string | null,"rider_id"?: string,"settled_at"?: string,"total_amount"?: number,"total_bonus"?: number,"total_deliveries"?: number,"total_earnings"?: number,"week_end"?: string,"week_start"?: string
                   }
                   Relationships: [
                     {
@@ -1208,7 +1208,7 @@ isOneToOne: false
             }[]
                            },
 "settle_rider_week":
-{ Args: { "p_notes": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
+{ Args: { "p_notes": string,"p_restaurant_id": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
                            },
 "verify_delivery_code":
 { Args: { "p_code_hash": string,"p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {

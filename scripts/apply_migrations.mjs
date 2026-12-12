@@ -125,6 +125,7 @@ async function main() {
   'supabase/migrations/20261211000004_delivery_rate_per_km.sql',
   'supabase/migrations/20261211000005_tenant_pickup_dispatch.sql',
   'supabase/migrations/20261211000006_tenant_delivery_pay_once.sql',
+  'supabase/migrations/20261212000000_tenant_settlement.sql',
 ];
 
   // Drop old settle_rider_week if return type differed

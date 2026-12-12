@@ -159,7 +159,31 @@ describe('tenantDb', () => {
   });
 
   it('still rejects RPCs outside the tenant allow-list', () => {
-    expect(() => tenantDb(TENANT).rpc('settle_rider_week')).toThrow('not tenant-scoped');
+    expect(() => tenantDb(TENANT).rpc('increment_rider_settlement')).toThrow('not tenant-scoped');
+  });
+
+  it('injects p_restaurant_id into the tenant settlement RPC', () => {
+    tenantDb(TENANT).rpc('settle_rider_week', {
+      p_rider_id: 'rider',
+      p_week_start: '2026-12-07',
+      p_week_end: '2026-12-13',
+      p_total_deliveries: 1,
+      p_total_earnings: 40,
+      p_total_bonus: 0,
+      p_total_amount: 40,
+      p_notes: null,
+    });
+    expect(mocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', {
+      p_rider_id: 'rider',
+      p_week_start: '2026-12-07',
+      p_week_end: '2026-12-13',
+      p_total_deliveries: 1,
+      p_total_earnings: 40,
+      p_total_bonus: 0,
+      p_total_amount: 40,
+      p_notes: null,
+      p_restaurant_id: TENANT,
+    });
   });
 
   it('injects p_restaurant_id into the delivery RPCs', () => {
@@ -189,6 +213,7 @@ describe('tenantDb', () => {
     expect(TENANT_TABLES.has('customers')).toBe(true);
     expect(TENANT_TABLES.has('rider_memberships')).toBe(true);
     expect(TENANT_TABLES.has('rider_join_codes')).toBe(true);
+    expect(TENANT_TABLES.has('rider_settlements')).toBe(true);
     // riders stays a global identity.
     expect(TENANT_TABLES.has('riders' as unknown as TenantTable)).toBe(false);
   });

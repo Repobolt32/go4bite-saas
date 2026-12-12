@@ -32,6 +32,7 @@ import {
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { tenantDb } from '@/lib/tenantDb';
+import { resolveOrderTenant } from '@/lib/requestTenant';
 import { pickupOtpMatches, hashPickupOtp } from '@/lib/pickupOtp';
 import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
@@ -1560,13 +1561,14 @@ interface RiderCancelledRow {
   id: string;
   rider_earning: number | null;
   updated_at: string;
+  cancellation_stage: number | null;
+  utf_at: string | null;
 }
 
 interface RiderReturnRow {
   id: string;
   order_id: string;
   status: string;
-  return_leg_earning: number | null;
   penalty_amount: number | null;
   penalty_reason: string | null;
   confirmed_at: string | null;
@@ -1626,7 +1628,9 @@ function bucketForDay(rows: EarningsDayRows, payoutConfig: RiderPayoutConfig): E
   return {
     deliveredEarnings: breakdown.deliveredEarnings,
     cancelledEarnings: breakdown.cancelledLegEarnings,
-    otherEarnings: breakdown.returnLegEarnings,
+    // Return legs are never paid (ADR-0003/0005); penalties are the only
+    // return-related line and they are deducted below.
+    otherEarnings: 0,
     penaltyTotal: breakdown.penaltyTotal,
     netTotal: breakdown.netTotal,
     deliveries: rows.delivered.length,
@@ -1638,10 +1642,13 @@ interface ReturnsReadResult {
   error: { message: string } | null;
 }
 
-async function fetchRiderReturns(riderId: string, windowStartIso: string): Promise<ReturnsReadResult> {
-  const { data, error } = await supabaseAdmin
-    .from('order_returns')
-    .select('id, order_id, status, return_leg_earning, penalty_amount, penalty_reason, confirmed_at, orders(friendly_id)')
+async function fetchRiderReturns(
+  riderId: string,
+  windowStartIso: string,
+  tenantId: string,
+): Promise<ReturnsReadResult> {
+  const { data, error } = await tenantDb(tenantId)
+    .select('order_returns', 'id, order_id, status, penalty_amount, penalty_reason, confirmed_at, orders(friendly_id)')
     .eq('rider_id', riderId)
     .in('status', ['returned', 'force_closed'])
     .gte('confirmed_at', windowStartIso)
@@ -1666,7 +1673,11 @@ async function fetchRiderWeekReturns(
   riderId: string,
   weekStartIso: string,
 ): Promise<ReturnsReadResult> {
-  return fetchRiderReturns(riderId, weekStartIso);
+  // Dashboard penalty notice. A rider's active membership is the tenant
+  // boundary, so a penalty from a previous restaurant never appears here.
+  const tenantId = await riderActiveTenantId(riderId);
+  if (!tenantId) return { rows: [], error: null };
+  return fetchRiderReturns(riderId, weekStartIso, tenantId);
 }
 
 export async function getRiderEarningHistory(
@@ -1687,38 +1698,67 @@ export async function getRiderEarningHistory(
     return { success: false, error: riderCheck.error ?? 'Rider not found' };
   }
 
+  // S2-09: earnings are tenant money. A slug request is authoritative; an
+  // apex request uses the deployment bridge for a legacy single-tenant
+  // deployment, then the rider's active membership. A rider can never see
+  // another restaurant's settlement or order lines.
+  let tenantId: string | null = null;
+  try {
+    const ctx = await resolveOrderTenant();
+    if (ctx?.source === 'path') {
+      tenantId = ctx.tenantId;
+    } else {
+      tenantId = riderCheck.membership?.restaurantId ?? ctx?.tenantId ?? null;
+    }
+  } catch (err) {
+    logger.error('getRiderEarningHistory: tenant resolution failed', err);
+    return { success: false, error: 'Unknown restaurant' };
+  }
+
   const { weekStart, weekEnd } = getCurrentWeekRange();
   const { monthStart, monthEnd } = getCurrentMonthRange();
   const windowStartDate = weekStart < monthStart ? weekStart : monthStart;
   const windowStartIso = new Date(`${windowStartDate}T00:00:00+05:30`).toISOString();
   const nowIso = new Date().toISOString();
 
-  const [deliveredRes, returnsRes, cancelledRes, settlementRes] = await Promise.all([
-    supabaseAdmin
-      .from('orders')
-      .select('id, friendly_id, rider_earning, distance_km, delivered_at')
-      .is('deleted_at', null)
-      .eq('rider_id', riderId)
-      .eq('order_status', 'delivered')
-      .gte('delivered_at', windowStartIso)
-      .order('delivered_at', { ascending: false }),
-    fetchRiderReturns(riderId, windowStartIso),
-    supabaseAdmin
-      .from('orders')
-      .select('id, rider_earning, updated_at')
-      .is('deleted_at', null)
-      .eq('rider_id', riderId)
-      .eq('order_status', 'cancelled')
-      .not('cancellation_stage', 'is', null)
-      .gte('updated_at', windowStartIso)
-      .lte('updated_at', nowIso),
-    supabaseAdmin
-      .from('rider_settlements')
-      .select('total_amount, settled_at, notes')
-      .eq('rider_id', riderId)
-      .eq('week_start', weekStart)
-      .maybeSingle(),
-  ]);
+  const db = tenantId ? tenantDb(tenantId) : null;
+  let deliveredRes: { data: unknown; error: unknown };
+  let returnsRes: ReturnsReadResult;
+  let cancelledRes: { data: unknown; error: unknown };
+  let settlementRes: { data: unknown; error: unknown };
+
+  if (db && tenantId) {
+    [deliveredRes, returnsRes, cancelledRes, settlementRes] = await Promise.all([
+      db
+        .select('orders', 'id, friendly_id, rider_earning, distance_km, delivered_at')
+        .is('deleted_at', null)
+        .eq('rider_id', riderId)
+        .eq('order_status', 'delivered')
+        .gte('delivered_at', windowStartIso)
+        .order('delivered_at', { ascending: false }),
+      fetchRiderReturns(riderId, windowStartIso, tenantId),
+      db
+        .select('orders', 'id, rider_earning, updated_at, cancellation_stage, utf_at')
+        .is('deleted_at', null)
+        .eq('rider_id', riderId)
+        .eq('order_status', 'cancelled')
+        .not('cancellation_stage', 'is', null)
+        .gte('updated_at', windowStartIso)
+        .lte('updated_at', nowIso),
+      db
+        .select('rider_settlements', 'total_amount, settled_at, notes')
+        .eq('rider_id', riderId)
+        .eq('week_start', weekStart)
+        .maybeSingle(),
+    ]);
+  } else {
+    // No tenant can own this rider's money (apex with no deployment bridge and
+    // no membership): show an empty history rather than cross-tenant data.
+    deliveredRes = { data: [], error: null };
+    returnsRes = { rows: [], error: null };
+    cancelledRes = { data: [], error: null };
+    settlementRes = { data: null, error: null };
+  }
 
   if (deliveredRes.error) {
     logger.error('getRiderEarningHistory: delivered read failed', deliveredRes.error);
