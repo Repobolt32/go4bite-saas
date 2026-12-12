@@ -20,6 +20,7 @@ export type TenantTable =
   | 'offers'
   | 'order_items'
   | 'order_returns'
+  | 'order_unreachable_reports'
   | 'orders'
   | 'payments'
   | 'restaurant_profile'
@@ -43,6 +44,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'offers',
   'order_items',
   'order_returns',
+  'order_unreachable_reports',
   'orders',
   'payments',
   'restaurant_profile',
@@ -65,11 +67,17 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'create_order_with_items',
   'create_rider_join_code',
   'deliver_order',
+  'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  'mark_customer_reached',
+  'open_unreachable_report',
+  'record_customer_call',
   'record_pickup_code_failure',
   'record_rider_location',
+  'record_unreachable_retry',
   'redeem_rider_join_code',
+  'resolve_customer_unreachable',
   'settle_rider_week',
   'verify_delivery_code',
   'verify_pickup_code',

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCart } from '@/hooks/useCart';
 import { createOrder, generateRazorpayOrder, verifyPaymentSignature, quoteOrder, cancelOrder } from '@/app/actions/orderActions';
 import { getActiveOffers } from '@/app/actions/offerActions';
-import { getCheckoutBootstrap } from '@/app/actions/checkoutBootstrapActions';
+import { getCheckoutBootstrap, getPhoneOrderEligibility } from '@/app/actions/checkoutBootstrapActions';
 import { applyOffers, type ActiveOffer, type OfferResult } from '@/lib/offers';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Phone, User, MapPin, CreditCard, Loader2, Navigation, Tag, RefreshCw, AlertTriangle } from 'lucide-react';
@@ -26,7 +26,6 @@ import AddressPicker from '@/components/AddressPicker';
 
 const RAZORPAY_KEY_ID = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
 const ONLINE_PAY_ENABLED = Boolean(RAZORPAY_KEY_ID);
-const COD_ENABLED = process.env.NEXT_PUBLIC_ENABLE_COD === 'true';
 
 type LocationStatusType = 'success' | 'warning' | 'error' | 'info' | 'loading';
 
@@ -187,6 +186,17 @@ export default function CheckoutForm({
 
   const [taxCfg, setTaxCfg] = useState({ taxEnabled: false, gstRate: 5 });
 
+  // S3: COD is a per-tenant policy delivered by the checkout bootstrap. The
+  // optimistic default keeps the legacy first paint; the server enforces the
+  // tenant rule regardless, and the bootstrap hides it as soon as it loads.
+  const [codEnabled, setCodEnabled] = useState(true);
+  const [codEligibility, setCodEligibility] = useState<{
+    checked: boolean;
+    codAllowed: boolean;
+    prepaidOnly: boolean;
+    message: string | null;
+  }>({ checked: false, codAllowed: true, prepaidOnly: false, message: null });
+
   const [formData, setFormData] = useState({
     name: '',
     phone: '',
@@ -242,6 +252,7 @@ export default function CheckoutForm({
         if (cancelled || !res.success || !res.data) return;
         const { payment, tax, offers } = res.data;
         setPaymentCfg({ enabled: payment.onlinePayEnabled, keyId: payment.keyId });
+        setCodEnabled(res.data.codEnabled === true);
         setTaxCfg(tax);
         onTaxConfigChange?.(tax);
         if (Array.isArray(offers) && offers.length > 0) {
@@ -269,6 +280,54 @@ export default function CheckoutForm({
       setIsRazorpayReady(true);
     }
   }, []);
+
+  // S3: once the phone is complete, ask the server whether COD is allowed for
+  // this tenant/phone. The check returns policy booleans only, so the customer
+  // sees a restriction before submitting the whole form.
+  useEffect(() => {
+    const phone = formData.phone.trim();
+    if (!codEnabled || !/^\d{10}$/.test(phone)) {
+      setCodEligibility({ checked: false, codAllowed: true, prepaidOnly: false, message: null });
+      return;
+    }
+    let cancelled = false;
+    getPhoneOrderEligibility(phone)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.success || !res.data) {
+          // Fail closed on the client; createOrder still enforces server-side.
+          setCodEligibility({
+            checked: true,
+            codAllowed: false,
+            prepaidOnly: false,
+            message: 'Cash on Delivery could not be checked right now. Please pay online.',
+          });
+          return;
+        }
+        const { codAllowed, prepaidOnly } = res.data;
+        setCodEligibility({
+          checked: true,
+          codAllowed,
+          prepaidOnly,
+          message: codAllowed
+            ? null
+            : 'Cash on Delivery is unavailable for this phone at this restaurant. Please pay online or contact the restaurant.',
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCodEligibility({
+            checked: true,
+            codAllowed: false,
+            prepaidOnly: false,
+            message: 'Cash on Delivery could not be checked right now. Please pay online.',
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [codEnabled, formData.phone]);
 
   // Google calls this global exactly when the Maps JS API loads but rejects
   // the key (invalid key, billing disabled, API not enabled, referrer not
@@ -1246,7 +1305,7 @@ export default function CheckoutForm({
             <div className="min-w-0">
               <p className="text-xs font-black uppercase tracking-widest">Online payment is disabled</p>
               <p className="text-[10px] font-bold tracking-tight break-words">
-                {COD_ENABLED
+                {codEnabled
                   ? 'Online payment is not configured for this restaurant. Pay with Cash on Delivery.'
                   : 'Online ordering is currently unavailable. Please contact the restaurant.'}
               </p>
@@ -1314,10 +1373,31 @@ export default function CheckoutForm({
         </motion.button>
       )}
 
-      {COD_ENABLED && (
+      {codEligibility.message && codEnabled && (
+        <div
+          role="status"
+          className="bg-amber-50 text-amber-800 p-4 rounded-xl text-sm font-bold border border-amber-200"
+        >
+          {codEligibility.message}
+          {!paymentCfg.enabled && (
+            <span className="block mt-1 font-semibold">
+              Online payment is not configured here, so this phone cannot place an order until the
+              restaurant resets the restriction or enables online payment.
+            </span>
+          )}
+        </div>
+      )}
+
+      {codEnabled && (
         <motion.button
           whileTap={{ scale: 0.98 }}
-          disabled={loading || items.length === 0 || !formData.lat || !formData.lng}
+          disabled={
+            loading ||
+            items.length === 0 ||
+            !formData.lat ||
+            !formData.lng ||
+            (codEligibility.checked && !codEligibility.codAllowed)
+          }
           type="button"
           onClick={handleCOD}
           className="w-full py-4 bg-slate-900 text-white rounded-2xl font-bold text-lg shadow-xl flex items-center justify-center gap-3 disabled:opacity-50 disabled:grayscale transition-all mt-4 border-2 border-slate-800 relative overflow-hidden group"
@@ -1334,7 +1414,7 @@ export default function CheckoutForm({
         </motion.button>
       )}
 
-      {!paymentCfg.enabled && !COD_ENABLED && (
+      {!paymentCfg.enabled && !codEnabled && (
         <div className="w-full py-4 px-6 bg-slate-50 border border-slate-200 rounded-2xl text-center text-sm font-medium text-slate-500 mt-4">
           Online ordering is currently unavailable.
         </div>

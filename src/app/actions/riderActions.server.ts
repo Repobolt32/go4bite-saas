@@ -35,6 +35,13 @@ import { tenantDb } from '@/lib/tenantDb';
 import { resolveOrderTenant } from '@/lib/requestTenant';
 import { pickupOtpMatches, hashPickupOtp } from '@/lib/pickupOtp';
 import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
+import {
+  canUseLeaveAtDoor,
+  isUnreachableReportKind,
+  normalizeReportKind,
+  validatePinProof,
+} from '@/lib/unreachable';
+import { resolveCustomerUnreachable } from '@/lib/unreachableService';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
@@ -862,7 +869,17 @@ export async function markOrderAsDeliveredRider(
         .single();
       const firstStop = firstStopData as unknown as { order_status: string } | null;
       if (!firstStop || firstStop.order_status !== 'delivered') {
-        return { success: false, error: 'Batch: deliver stop 1 first' };
+        // S3 narrow exception: stop 2 may proceed while stop 1 has an open,
+        // formally reported customer-unreachable report in the same batch.
+        const { data: unreachable } = await tenantDb(tenantId)
+          .select('order_unreachable_reports', 'id')
+          .eq('batch_id', order.batch_id)
+          .eq('status', 'open')
+          .not('reported_at', 'is', null)
+          .limit(1);
+        if (!unreachable || (unreachable as unknown[]).length === 0) {
+          return { success: false, error: 'Batch: deliver stop 1 first' };
+        }
       }
     } catch (err) {
       logger.error('Batch order guard failed:', err);
@@ -970,6 +987,382 @@ export async function markOrderAsDeliveredRider(
       };
     }
     return { success: false, error: error.message };
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin/reports');
+  revalidatePath(`/track/order/${orderId}`);
+  return { success: true };
+}
+
+// ─── S3: customer-unreachable protocol ──────────────────────────────────────
+//
+// A rider's call tap, unreachable/refused report, reached marker, batch retry,
+// and leave-at-door completion all resolve the tenant from the rider's active
+// membership and assert order ownership at the tenant boundary. A cross-tenant
+// or non-owned order is "not found".
+
+interface UnreachableOrderContext {
+  tenantId: string;
+  orderId: string;
+  riderId: string;
+  order: {
+    id: string;
+    order_status: string;
+    rider_id: string | null;
+    batch_id: string | null;
+    batch_index: number | null;
+    payment_method: string | null;
+    lat: number | null;
+    lng: number | null;
+  };
+  lat: number;
+  lng: number;
+}
+
+type UnreachableContextResult =
+  | { ok: true; ctx: UnreachableOrderContext }
+  | { ok: false; error: string };
+
+async function loadUnreachableContext(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+): Promise<UnreachableContextResult> {
+  if (!isValidUUID(orderId) || !isValidUUID(riderId)) {
+    return { ok: false, error: 'Invalid order or rider ID' };
+  }
+
+  const session = await verifyRiderToken(sessionToken);
+  if (!session.success) return { ok: false, error: session.error ?? 'Unauthorized' };
+  if (!session.session || session.session.id !== riderId) {
+    return { ok: false, error: 'Unauthorized: rider session does not match' };
+  }
+
+  const riderCheck = await verifyRiderExists(riderId, sessionToken);
+  if (!riderCheck.success) return { ok: false, error: riderCheck.error ?? 'Unauthorized' };
+  const membership = riderCheck.membership;
+  if (!membership) return { ok: false, error: RIDER_NOT_MEMBER_ERROR };
+  const tenantId = membership.restaurantId;
+
+  const { data, error } = await tenantDb(tenantId)
+    .select(
+      'orders',
+      'id, order_status, rider_id, batch_id, batch_index, payment_method, lat, lng',
+    )
+    .eq('id', orderId)
+    .maybeSingle();
+
+  const order = data as unknown as UnreachableOrderContext['order'] | null;
+  if (error || !order) return { ok: false, error: 'Order not found' };
+  if (order.rider_id !== riderId) return { ok: false, error: 'Not your order' };
+  if (order.order_status !== 'out_for_delivery') {
+    return { ok: false, error: 'Order must be out for delivery' };
+  }
+
+  const { data: rider } = await supabaseAdmin
+    .from('riders')
+    .select('current_location, location_updated_at')
+    .eq('id', riderId)
+    .single();
+  const loc = rider?.current_location as { lat?: unknown; lng?: unknown } | null;
+
+  const proof = validatePinProof({
+    riderLat: typeof loc?.lat === 'number' ? loc.lat : null,
+    riderLng: typeof loc?.lng === 'number' ? loc.lng : null,
+    fixUpdatedAt: rider?.location_updated_at ?? null,
+    orderLat: order.lat,
+    orderLng: order.lng,
+    distanceKm: haversineKm,
+  });
+  if (!proof.ok) return { ok: false, error: proof.error };
+
+  return { ok: true, ctx: { tenantId, orderId, riderId, order, lat: proof.lat, lng: proof.lng } };
+}
+
+type UnreachableRpcRow = {
+  status?: string | null;
+  report_id?: string | null;
+  report_kind?: string | null;
+  first_call_at?: string | null;
+  reported_at?: string | null;
+  retry_call_at?: string | null;
+  cancel_due_at?: string | null;
+};
+
+function firstRow<T>(data: unknown): T | null {
+  if (Array.isArray(data)) return (data[0] as T) ?? null;
+  return (data as T) ?? null;
+}
+
+/** Records the audited call tap at the delivery pin. */
+export async function recordCustomerCall(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+  opts: { retry?: boolean } = {},
+) {
+  const loaded = await loadUnreachableContext(sessionToken, orderId, riderId);
+  if (!loaded.ok) return { success: false, error: loaded.error };
+  const { ctx } = loaded;
+
+  const { data, error } = await tenantDb(ctx.tenantId).rpc('record_customer_call', {
+    p_order_id: orderId,
+    p_rider_id: riderId,
+    p_lat: ctx.lat,
+    p_lng: ctx.lng,
+    p_is_retry: opts.retry === true,
+  });
+  if (error) {
+    logger.error('[recordCustomerCall] RPC failed:', error);
+    return { success: false, error: 'Could not record the call. Please try again.' };
+  }
+
+  const row = firstRow<UnreachableRpcRow>(data);
+  if (!row || !row.status || row.status === 'not_found') {
+    return { success: false, error: 'Order not found' };
+  }
+  if (row.status === 'no_report') {
+    return { success: false, error: 'Open the unreachable report first' };
+  }
+
+  return {
+    success: true,
+    data: {
+      reportId: row.report_id ?? null,
+      firstCallAt: row.first_call_at ?? null,
+      retryCallAt: row.retry_call_at ?? null,
+      cancelDueAt: row.cancel_due_at ?? null,
+    },
+  };
+}
+
+/** Opens the unreachable or refused report (separate from the call tap). */
+export async function reportCustomerUnreachable(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+  kind: 'unreachable' | 'refused',
+) {
+  if (!isUnreachableReportKind(kind)) {
+    return { success: false, error: 'Invalid report kind' };
+  }
+  const loaded = await loadUnreachableContext(sessionToken, orderId, riderId);
+  if (!loaded.ok) return { success: false, error: loaded.error };
+  const { ctx } = loaded;
+
+  const { data, error } = await tenantDb(ctx.tenantId).rpc('open_unreachable_report', {
+    p_order_id: orderId,
+    p_rider_id: riderId,
+    p_kind: kind,
+    p_lat: ctx.lat,
+    p_lng: ctx.lng,
+  });
+  if (error) {
+    logger.error('[reportCustomerUnreachable] RPC failed:', error);
+    return { success: false, error: 'Could not open the report. Please try again.' };
+  }
+
+  const row = firstRow<UnreachableRpcRow>(data);
+  if (!row || !row.status) {
+    return { success: false, error: 'Could not open the report. Please try again.' };
+  }
+  if (row.status === 'not_found') return { success: false, error: 'Order not found' };
+  if (row.status === 'invalid_kind') return { success: false, error: 'Invalid report kind' };
+  if (row.status === 'no_call') {
+    return { success: false, error: 'Record a call attempt first.' };
+  }
+  // `already_open` is retry-safe: the same report is returned without a write.
+  if (row.status !== 'ok' && row.status !== 'already_open') {
+    return { success: false, error: 'Could not open the report. Please try again.' };
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin');
+  return {
+    success: true,
+    data: {
+      reportId: row.report_id ?? null,
+      reportKind: row.report_kind ?? kind,
+      firstCallAt: row.first_call_at ?? null,
+      reportedAt: row.reported_at ?? null,
+      cancelDueAt: row.cancel_due_at ?? null,
+    },
+  };
+}
+
+/** Aborts the protocol when the customer calls back. */
+export async function markCustomerReachedByRider(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+) {
+  const loaded = await loadUnreachableContext(sessionToken, orderId, riderId);
+  if (!loaded.ok) return { success: false, error: loaded.error };
+  const { ctx } = loaded;
+
+  const { data, error } = await tenantDb(ctx.tenantId).rpc('mark_customer_reached', {
+    p_order_id: orderId,
+    p_rider_id: riderId,
+    p_actor: 'rider',
+  });
+  if (error) {
+    logger.error('[markCustomerReachedByRider] RPC failed:', error);
+    return { success: false, error: 'Could not mark the customer reached. Please try again.' };
+  }
+
+  const row = firstRow<UnreachableRpcRow>(data);
+  if (!row || row.status === 'not_found') return { success: false, error: 'Order not found' };
+  if (row.status === 'no_report') return { success: false, error: 'No open report' };
+  if (row.status !== 'ok') {
+    return { success: false, error: 'Could not mark the customer reached.' };
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin');
+  return { success: true, data: { reportId: row.report_id ?? null } };
+}
+
+/**
+ * After stop 2 is delivered, retry stop 1. Reached delivers normally; still
+ * unreachable finalizes the cancellation immediately (no second wait).
+ */
+export async function recordUnreachableRetry(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+  reached: boolean,
+) {
+  const loaded = await loadUnreachableContext(sessionToken, orderId, riderId);
+  if (!loaded.ok) return { success: false, error: loaded.error };
+  const { ctx } = loaded;
+
+  const { data, error } = await tenantDb(ctx.tenantId).rpc('record_unreachable_retry', {
+    p_order_id: orderId,
+    p_rider_id: riderId,
+    p_reached: reached,
+    p_lat: ctx.lat,
+    p_lng: ctx.lng,
+    p_actor: 'rider',
+  });
+  if (error) {
+    logger.error('[recordUnreachableRetry] RPC failed:', error);
+    return { success: false, error: 'Could not record the retry. Please try again.' };
+  }
+
+  const row = firstRow<UnreachableRpcRow>(data);
+  if (!row || !row.status) {
+    return { success: false, error: 'Could not record the retry. Please try again.' };
+  }
+  if (row.status === 'not_found') return { success: false, error: 'Order not found' };
+  if (row.status === 'stop2_not_delivered') {
+    return { success: false, error: 'Deliver stop 2 before retrying stop 1' };
+  }
+  if (row.status === 'no_report') return { success: false, error: 'No open report' };
+  if (row.status === 'reached') {
+    revalidatePath('/admin/orders');
+    return { success: true, data: { outcome: 'reached' as const } };
+  }
+  if (row.status !== 'unreachable') {
+    return { success: false, error: 'Could not record the retry. Please try again.' };
+  }
+
+  const resolved = await resolveCustomerUnreachable({
+    tenantId: ctx.tenantId,
+    orderId,
+    riderId,
+    actor: 'rider',
+    resolution: 'cancelled',
+    reportKind: normalizeReportKind(row.report_kind ?? 'unreachable'),
+    note: 'customer_unreachable',
+    requireReport: true,
+  });
+  if (!resolved.success) {
+    return {
+      success: false,
+      error:
+        resolved.outcome === 'stale'
+          ? 'Order is no longer out for delivery'
+          : resolved.error ?? 'Could not finalize the unreachable cancellation',
+    };
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin');
+  revalidatePath(`/track/order/${orderId}`);
+  return { success: true, data: { outcome: 'cancelled' as const, ...resolved.data } };
+}
+
+/** Completes a prepaid delivery at the pin without the customer code. */
+export async function deliverLeaveAtDoor(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+) {
+  const loaded = await loadUnreachableContext(sessionToken, orderId, riderId);
+  if (!loaded.ok) return { success: false, error: loaded.error };
+  const { ctx } = loaded;
+
+  const [settingsRes, reportRes] = await Promise.all([
+    tenantDb(ctx.tenantId)
+      .select('restaurant_settings_v2', 'leave_at_door_enabled')
+      .maybeSingle(),
+    tenantDb(ctx.tenantId)
+      .select(
+        'order_unreachable_reports',
+        'id, leave_at_door_authorized_at',
+      )
+      .eq('order_id', orderId)
+      .eq('status', 'open')
+      .maybeSingle(),
+  ]);
+  const tenantEnabled = Boolean(
+    (settingsRes.data as { leave_at_door_enabled?: boolean | null } | null)
+      ?.leave_at_door_enabled,
+  );
+  const ownerAuthorized = Boolean(
+    (reportRes.data as { leave_at_door_authorized_at?: string | null } | null)
+      ?.leave_at_door_authorized_at,
+  );
+
+  const allowed = canUseLeaveAtDoor({
+    tenantEnabled,
+    ownerAuthorized,
+    paymentMethod: ctx.order.payment_method,
+    orderStatus: ctx.order.order_status,
+  });
+  if (!allowed.allowed) {
+    return { success: false, error: allowed.error ?? 'Leave at door is not available.' };
+  }
+
+  const { error } = await tenantDb(ctx.tenantId).rpc('deliver_order_leave_at_door', {
+    p_order_id: orderId,
+    p_rider_id: riderId,
+    p_lat: ctx.lat,
+    p_lng: ctx.lng,
+  });
+
+  if (error) {
+    logger.error('[deliverLeaveAtDoor] RPC failed:', error);
+    if (error.message === 'Leave at door is prepaid only') {
+      return { success: false, error: 'Leave at door is prepaid only.' };
+    }
+    if (error.message === 'Leave at door is not available') {
+      return { success: false, error: 'Leave at door is not enabled for this restaurant.' };
+    }
+    if (error.message === 'Batch: deliver stop 1 first') {
+      return { success: false, error: 'Batch: deliver stop 1 first' };
+    }
+    if (error.message === 'Delivery pay unavailable') {
+      return {
+        success: false,
+        error: 'Delivery pay unavailable — ask the owner to re-dispatch this order',
+      };
+    }
+    return {
+      success: false,
+      error: 'Leave at door not recorded — order state or proof changed. Refresh and try again.',
+    };
   }
 
   revalidatePath('/admin/orders');
@@ -1163,7 +1556,7 @@ async function computeRiderStats(riderId: string, tenantId: string) {
 }
 
 const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
@@ -1182,6 +1575,9 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'rider_accepted_at',
   'rider_id',
   'delivery_code_required',
+  'payment_method',
+  'unreachable_report',
+  'leave_at_door_enabled',
 ] as const;
 
 function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, unknown> {
@@ -1208,7 +1604,50 @@ async function fetchActiveOrders(riderId: string, tenantId: string): Promise<Rec
     logger.error('Failed to fetch rider active orders:', error);
     throw new Error(`rider active orders read failed: ${error.message}`);
   }
-  return ((data || []) as unknown as Record<string, unknown>[]).map(sanitizeRiderActiveOrder);
+
+  const rows = ((data || []) as unknown as Record<string, unknown>[]).map(
+    sanitizeRiderActiveOrder,
+  );
+
+  // S3: one round trip carries the open report state and the tenant
+  // leave-at-door flag so the dashboard can render the countdown and the
+  // allowed actions without a second call.
+  let leaveAtDoorEnabled = false;
+  let reportsByOrder = new Map<string, Record<string, unknown>>();
+  try {
+    const [settingsRes, reportsRes] = await Promise.all([
+      tenantDb(tenantId)
+        .select('restaurant_settings_v2', 'leave_at_door_enabled')
+        .maybeSingle(),
+      rows.length > 0
+        ? tenantDb(tenantId)
+            .select(
+              'order_unreachable_reports',
+              'id, order_id, report_kind, status, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at',
+            )
+            .in('order_id', rows.map((r) => r.id as string))
+            .eq('status', 'open')
+        : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    ]);
+    leaveAtDoorEnabled = Boolean(
+      (settingsRes.data as { leave_at_door_enabled?: boolean | null } | null)
+        ?.leave_at_door_enabled,
+    );
+    reportsByOrder = new Map(
+      ((reportsRes.data ?? []) as unknown as Record<string, unknown>[]).map((row) => [
+        String(row.order_id),
+        row,
+      ]),
+    );
+  } catch (err) {
+    logger.warn('[RiderActions] unreachable report enrichment failed:', err);
+  }
+
+  return rows.map((row) => ({
+    ...row,
+    leave_at_door_enabled: leaveAtDoorEnabled,
+    unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
+  }));
 }
 
 export async function getRiderActiveOrders(riderId: string, sessionToken?: string): Promise<{ data: Record<string, unknown>[]; authExpired?: boolean }> {

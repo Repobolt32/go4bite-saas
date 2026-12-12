@@ -45,6 +45,7 @@ import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
 import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
 import { buildDeliveryCode } from '@/lib/deliveryCode';
+import { COD_DISABLED_ERROR, PREPAID_ONLY_ERROR } from '@/lib/unreachable';
 
 async function kickWhatsAppOutboxSafe(restaurantId?: string | null): Promise<void> {
   try {
@@ -626,12 +627,6 @@ export async function createOrder(input: OrderInput) {
         error: 'Online ordering is temporarily unavailable. Please call the restaurant to place your order.',
       };
     }
-    if (input.payment_method === 'cod' && process.env.NEXT_PUBLIC_ENABLE_COD !== 'true') {
-      return {
-        success: false,
-        error: 'Cash on delivery unavailable. Please choose another payment method.',
-      };
-    }
     // VC-5.4: phone-only limiting lets one attacker flood orders by rotating
     // burner numbers. Cap the source network too, before any DB/pricing work.
     let clientIp = 'untrusted';
@@ -648,6 +643,38 @@ export async function createOrder(input: OrderInput) {
     const limitResult = rateLimit(`create_order_${input.customer_phone}`, 10);
     if (!limitResult.allowed) {
       return { success: false, error: 'Too many order attempts. Please try again in 1 minute.' };
+    }
+
+    // S3: COD is a per-tenant policy, not a deployment env switch. A missing
+    // settings row is a fresh tenant and defaults to enabled. A read failure
+    // fails closed so a disabled tenant can never be bypassed by a DB hiccup.
+    if (input.payment_method === 'cod') {
+      const { data: settings, error: settingsError } = await tenantDb(restaurantId)
+        .select('restaurant_settings_v2', 'cod_enabled')
+        .maybeSingle();
+      if (settingsError) {
+        logger.error('[createOrder] COD policy read failed:', settingsError);
+        return { success: false, error: COD_DISABLED_ERROR };
+      }
+      const codEnabled =
+        settings == null || (settings as { cod_enabled?: boolean | null }).cod_enabled !== false;
+      if (!codEnabled) {
+        return { success: false, error: COD_DISABLED_ERROR };
+      }
+
+      // Prepaid-only is per tenant and per phone. It never follows the phone
+      // to another restaurant.
+      const { data: customer, error: customerError } = await tenantDb(restaurantId)
+        .select('customers', 'prepaid_only')
+        .eq('phone', input.customer_phone)
+        .maybeSingle();
+      if (customerError) {
+        logger.error('[createOrder] prepaid-only read failed:', customerError);
+        return { success: false, error: PREPAID_ONLY_ERROR };
+      }
+      if ((customer as { prepaid_only?: boolean | null } | null)?.prepaid_only) {
+        return { success: false, error: PREPAID_ONLY_ERROR };
+      }
     }
 
     const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback);

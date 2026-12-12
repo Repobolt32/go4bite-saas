@@ -74,7 +74,10 @@ export default function CancelledOrdersClient({ initialOrders, returnMap = {} }:
     setUpdatingId(null);
   };
 
-  const getCancelledByLabel = (cancelledBy: string | null) => {
+  const getCancelledByLabel = (cancelledBy: string | null, cancelReason?: string | null) => {
+    if (cancelledBy === 'customer_unreachable') {
+      return cancelReason === 'customer_refused' ? 'Customer Refused' : 'Customer Unreachable';
+    }
     if (cancelledBy === 'customer') return 'Customer Cancelled';
     if (cancelledBy === 'owner') return 'Restaurant Rejected';
     if (cancelledBy === 'auto') return 'Auto-Cancelled (Timeout)';
@@ -84,6 +87,7 @@ export default function CancelledOrdersClient({ initialOrders, returnMap = {} }:
   const getCancelledByBadgeColor = (cancelledBy: string | null) => {
     if (cancelledBy === 'customer') return 'bg-rose-50 text-rose-600 border-rose-100';
     if (cancelledBy === 'owner') return 'bg-amber-50 text-amber-600 border-amber-100';
+    if (cancelledBy === 'customer_unreachable') return 'bg-orange-50 text-orange-600 border-orange-100';
     return 'bg-slate-50 text-slate-500 border-slate-100';
   };
 
@@ -203,7 +207,7 @@ export default function CancelledOrdersClient({ initialOrders, returnMap = {} }:
                             {formatFriendlyId(order.friendly_id, order.id)}
                           </span>
                           <span className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase tracking-wider border ${getCancelledByBadgeColor(order.cancelled_by)}`}>
-                            {getCancelledByLabel(order.cancelled_by)}
+                            {getCancelledByLabel(order.cancelled_by, order.cancel_reason)}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-bold">

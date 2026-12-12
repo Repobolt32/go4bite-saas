@@ -41,6 +41,22 @@ vi.mock('@/app/actions/orderActions', () => ({
   quoteOrder: vi.fn().mockResolvedValue({ success: true, data: { total_amount: 480, delivery_fee: 30, distance_km: 0, discount_amount: 0 } }),
   cancelOrder: vi.fn(),
 }));
+vi.mock('@/app/actions/checkoutBootstrapActions', () => ({
+  getCheckoutBootstrap: vi.fn().mockResolvedValue({
+    success: true,
+    data: {
+      payment: { onlinePayEnabled: true, keyId: 'rzp_test_dummy' },
+      codEnabled: true,
+      tax: { taxEnabled: false, gstRate: 5 },
+      offers: [],
+    },
+  }),
+  getPhoneOrderEligibility: vi.fn().mockResolvedValue({
+    success: true,
+    data: { codEnabled: true, prepaidOnly: false, codAllowed: true },
+  }),
+}));
+
 vi.mock('@/app/actions/offerActions', () => ({
   getActiveOffers: vi.fn().mockResolvedValue({ success: true, data: [] }),
 }));

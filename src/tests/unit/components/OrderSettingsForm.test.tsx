@@ -5,6 +5,9 @@ import {
   getRestaurantSettings,
   updateCancellationPolicy,
   updateMinOrderAmount,
+  setCodEnabled,
+  setLeaveAtDoorEnabled,
+  getPrepaidOnlyCustomers,
 } from '@/app/actions/ownerActions';
 
 const mockPush = vi.hoisted(() => vi.fn());
@@ -13,6 +16,10 @@ vi.mock('@/app/actions/ownerActions', () => ({
   getRestaurantSettings: vi.fn(),
   updateCancellationPolicy: vi.fn(),
   updateMinOrderAmount: vi.fn(),
+  setCodEnabled: vi.fn(),
+  setLeaveAtDoorEnabled: vi.fn(),
+  getPrepaidOnlyCustomers: vi.fn(),
+  resetPrepaidOnlyCustomer: vi.fn(),
 }));
 
 vi.mock('@/components/ui/ToastProvider', () => ({
@@ -35,6 +42,9 @@ describe('OrderSettingsForm', () => {
       data: { type: 'percentage', value: 25 },
     });
     vi.mocked(updateMinOrderAmount).mockResolvedValue({ success: true });
+    vi.mocked(setCodEnabled).mockResolvedValue({ success: true });
+    vi.mocked(setLeaveAtDoorEnabled).mockResolvedValue({ success: true });
+    vi.mocked(getPrepaidOnlyCustomers).mockResolvedValue({ success: true, data: [] });
   });
 
   it('loads and round-trips the cancellation fee type + value', async () => {

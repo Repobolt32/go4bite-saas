@@ -32,8 +32,17 @@ export const DEFAULT_CANCELLATION_POLICY: Readonly<CancellationPolicy> = Object.
   value: 40,
 });
 
-/** Who caused the cancellation. Only a customer cancel may charge the fee. */
-export type CancellationActor = 'customer' | 'owner' | 'admin' | 'auto';
+/**
+ * Who caused the cancellation. A customer cancel and the S3 customer-unreachable
+ * / customer-refused outcomes are customer-caused and may charge the fee; owner,
+ * admin, and auto exits are full refunds.
+ */
+export type CancellationActor =
+  | 'customer'
+  | 'customer_unreachable'
+  | 'owner'
+  | 'admin'
+  | 'auto';
 
 export function isCancellationFeeType(value: unknown): value is CancellationFeeType {
   return value === 'flat' || value === 'percentage';
@@ -170,7 +179,8 @@ function resolveAppliedFee(
 
   // Only a customer-caused cancel can charge the policy fee. Owner reject,
   // Unable-to-Fulfil, dashboard/admin cancel, and auto-cancel are full refunds.
-  if (actor !== 'customer') return 0;
+  // S3 customer-unreachable/refused is customer-caused (ADR-0009/0012).
+  if (actor !== 'customer' && actor !== 'customer_unreachable') return 0;
 
   if (input.policy) {
     const discountedFood = round2(

@@ -51,7 +51,9 @@ export async function sweepStaleReturns(
       .select('order_returns', 'id')
       .eq('status', 'pending')
       .not('handed_back_at', 'is', null)
-      .lt('created_at', cutoff);
+      // S3: a batch return waits for its survivor; a NULL clock is not yet due.
+      .not('clock_started_at', 'is', null)
+      .lt('clock_started_at', cutoff);
 
     if (readError) {
       logger.error(`[returnSweep] handed-back read failed for tenant ${tenant.id}:`, readError);
