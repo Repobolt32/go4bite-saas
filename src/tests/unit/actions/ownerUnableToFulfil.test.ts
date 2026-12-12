@@ -305,6 +305,27 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
     expect(mocks.executeRefund).not.toHaveBeenCalled();
   });
 
+  it('refuses a combined batch instead of stranding the sibling', async () => {
+    program({ data: { ...baseOrder, order_status: 'ready', rider_id: 'rider-1', batch_id: 'batch-1' }, error: null });
+    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/batch/i);
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('maps a zero-row PGRST116 update to the state-changed message', async () => {
+    program(
+      { data: { ...baseOrder, rider_id: 'rider-1', delivery_fee: 40 }, error: null },
+      { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } },
+    );
+
+    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Order state changed — refresh and try again');
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
   it('refuses a concurrent rider change without paying the rider or refunding', async () => {
     const { updateChain } = program(
       { data: { ...baseOrder, rider_id: 'rider-1', delivery_fee: 40 }, error: null },

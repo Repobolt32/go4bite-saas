@@ -420,7 +420,7 @@ export async function ownerUnableToFulfil(orderId: string, reason: string) {
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select(
-      'id, order_status, rider_id, delivery_fee, rider_earning, payment_method, payment_status, total_amount, refunded_amount, razorpay_payment_id, restaurant_id'
+      'id, order_status, rider_id, batch_id, delivery_fee, rider_earning, payment_method, payment_status, total_amount, refunded_amount, razorpay_payment_id, restaurant_id'
     )
     .eq('id', orderId)
     .eq('restaurant_id', tenantId)
@@ -436,6 +436,13 @@ export async function ownerUnableToFulfil(orderId: string, reason: string) {
           ? UTF_MESSAGES.beforeAccept
           : UTF_MESSAGES.notAvailable,
     };
+  }
+
+  // A combined batch has its own cancellation rules (dissolve the pair and
+  // restore the survivor's solo pay). Failing one stop here without that
+  // cleanup would strand the sibling, so batching owns this exit.
+  if (order.batch_id) {
+    return { success: false, error: UTF_MESSAGES.batched };
   }
 
   // Full captured residual: the order total is the lifetime entitlement. The
@@ -499,7 +506,11 @@ export async function ownerUnableToFulfil(orderId: string, reason: string) {
     .select('id, payment_status')
     .single();
 
-  if (updateError) return { success: false, error: updateError.message };
+  // A zero-row update surfaces as PGRST116 from `.single()`; both that and a
+  // null row mean the validated state changed under us.
+  if (updateError && updateError.code !== 'PGRST116') {
+    return { success: false, error: updateError.message };
+  }
   if (!updated) return { success: false, error: UTF_MESSAGES.stateChanged };
 
   void closePickupCode(orderId, 'cancelled', 'owner');

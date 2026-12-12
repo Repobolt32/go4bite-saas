@@ -78,6 +78,8 @@ export const UTF_MESSAGES = {
     'Unable to Fulfil is only available after Accept. Use Reject at the bell for an unaccepted order.',
   notAvailable:
     'Unable to Fulfil is only available on a preparing or ready order before dispatch.',
+  batched:
+    'Unable to Fulfil is not available on a combined batch. Cancel or split the batch first.',
   reasonRequired: 'Choose a reason before declaring this order unable to fulfil.',
   notFound: 'Order not found',
   stateChanged: 'Order state changed — refresh and try again',
