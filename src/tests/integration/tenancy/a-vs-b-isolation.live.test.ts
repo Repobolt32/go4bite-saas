@@ -173,9 +173,14 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
   let sqlClient: pg.Client;
   const seededOrderIds: string[] = [];
   const seededRiderIds: string[] = [];
+  const seededMembershipIds: string[] = [];
 
-  /** A real rider row: orders.rider_id is a RESTRICT FK, so the id must exist. */
-  async function seedRider(suffix: string): Promise<string> {
+  /**
+   * A real rider row: orders.rider_id is a RESTRICT FK, so the id must exist.
+   * S2 tests pass their tenant so every rider also holds one active membership,
+   * exactly like the dedicated rider suites.
+   */
+  async function seedRider(suffix: string, restaurantId?: string): Promise<string> {
     const unique = `${tag}-${suffix}`;
     const riderPhone = `RIDER-${unique}`;
     const { data, error } = await admin
@@ -193,8 +198,21 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       .select('id')
       .single();
     if (error || !data) throw new Error(`seedRider failed: ${error?.message}`);
-    seededRiderIds.push(data.id as string);
-    return data.id as string;
+    const riderId = data.id as string;
+    seededRiderIds.push(riderId);
+
+    if (restaurantId) {
+      const { data: membership, error: membershipError } = await admin
+        .from('rider_memberships')
+        .insert({ rider_id: riderId, restaurant_id: restaurantId, status: 'active' })
+        .select('id')
+        .single();
+      if (membershipError || !membership) {
+        throw new Error(`seedRider membership failed: ${membershipError?.message}`);
+      }
+      seededMembershipIds.push(membership.id as string);
+    }
+    return riderId;
   }
 
   async function riderTotals(riderId: string) {
@@ -309,9 +327,23 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       await admin.from('order_returns').delete().in('order_id', seededOrderIds);
       await admin.from('orders').delete().in('id', seededOrderIds);
     }
-    // orders.rider_id is ON DELETE RESTRICT: riders go after their orders.
+    // orders.rider_id and rider_settlements.rider_id/restaurant_id are ON
+    // DELETE RESTRICT: delete settlements first, then memberships, then riders.
     if (seededRiderIds.length > 0) {
-      await admin.from('riders').delete().in('id', seededRiderIds);
+      const { error: settlementError } = await admin
+        .from('rider_settlements')
+        .delete()
+        .in('rider_id', seededRiderIds);
+      if (settlementError) {
+        throw new Error(`settlement cleanup failed: ${settlementError.message}`);
+      }
+    }
+    if (seededMembershipIds.length > 0) {
+      await admin.from('rider_memberships').delete().in('id', seededMembershipIds);
+    }
+    if (seededRiderIds.length > 0) {
+      const { error: riderError } = await admin.from('riders').delete().in('id', seededRiderIds);
+      if (riderError) throw new Error(`rider cleanup failed: ${riderError.message}`);
     }
     await admin.from('restaurant_settings_v2').delete().in('restaurant_id', [tenantA, tenantB]);
     await admin.from('offers').delete().in('restaurant_id', [tenantA, tenantB]);
@@ -610,7 +642,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
     it('stage 2: fee applies, delivery fee is refunded, rider unpaid, no return record', async () => {
       asTenantPath(slugA);
       const paymentId = `pay_a_s2_${tag}`;
-      const riderId = await seedRider('s2');
+      const riderId = await seedRider('s2', tenantA);
       const orderId = await seedOrder(tenantA, {
         order_status: 'ready',
         accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
@@ -673,7 +705,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
     it('stage 3: refund = paid - fee - delivery (no GST), held until the return resolves', async () => {
       asTenantPath(slugA);
       const paymentId = `pay_a_s3_${tag}`;
-      const riderId = await seedRider('s3');
+      const riderId = await seedRider('s3', tenantA);
       // Tax-exclusive order: ₹300 food + ₹45 delivery + ₹15 GST = ₹360 paid.
       // The ₹15 GST must be refunded, never subtracted (ADR-0012).
       const orderId = await seedOrder(tenantA, {
@@ -759,7 +791,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
 
     it('COD stage 3: no fee, no refund, but the return obligation is created', async () => {
       asTenantPath(slugA);
-      const riderId = await seedRider('cod');
+      const riderId = await seedRider('cod', tenantA);
       const orderId = await seedOrder(tenantA, {
         order_status: 'out_for_delivery',
         accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
@@ -797,7 +829,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
   describe('S2-08 owner Unable-to-Fulfil at stage 2', () => {
     it('refuses after dispatch and after delivery', async () => {
       asTenantPath(slugA);
-      const riderId = await seedRider('utf-refuse');
+      const riderId = await seedRider('utf-refuse', tenantA);
       const dispatched = await seedOrder(tenantA, {
         order_status: 'out_for_delivery',
         accepted_at: new Date(Date.now() - 20 * 60_000).toISOString(),
@@ -827,8 +859,8 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
     it('A-vs-B: a cross-tenant id is not found; the owner UTFs A and the rider fee enters settlement', async () => {
       asTenantPath(slugA);
       const paymentId = `pay_a_utf2_${tag}`;
-      const riderA = await seedRider('utf2-a');
-      const riderB = await seedRider('utf2-b');
+      const riderA = await seedRider('utf2-a', tenantA);
+      const riderB = await seedRider('utf2-b', tenantB);
       const orderA = await seedOrder(tenantA, {
         order_status: 'preparing',
         accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
@@ -915,8 +947,8 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
   describe('S2-09 tenant-scoped settlement and money matrix', () => {
     it('settles only the path tenant: delivered, stage 3, owner UTF minus penalties; never a return leg', async () => {
       asTenantPath(slugA);
-      const riderA = await seedRider('settle-a');
-      const riderB = await seedRider('settle-b');
+      const riderA = await seedRider('settle-a', tenantA);
+      const riderB = await seedRider('settle-b', tenantB);
       const now = new Date().toISOString();
 
       const deliveredA = await seedOrder(tenantA, {
@@ -1053,7 +1085,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
 
     it('settles a penalty-heavy week as a negative net (rider owes)', async () => {
       asTenantPath(slugA);
-      const rider = await seedRider('settle-neg');
+      const rider = await seedRider('settle-neg', tenantA);
       const now = new Date().toISOString();
       const delivered = await seedOrder(tenantA, {
         order_status: 'delivered',

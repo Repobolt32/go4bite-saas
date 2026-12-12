@@ -1,4 +1,4 @@
-# Current work — updated 2026-12-11
+# Current work — updated 2026-12-12
 
 Read this before exploring or continuing implementation. It is the cached answer to
 "where are we?", so a fresh session does not need to re-derive it from `git log`,
@@ -7,12 +7,15 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `fecbdc67` (S2-01 through S2-06, the #41/#42 fixes, and the
-  agent-pipeline commits) — clean except untracked local notes. All gates green locally and in
-  CI. The live A-vs-B suite and demo still need a clean throwaway Supabase (the configured
-  project is behind the S1 migrations), documented in `docs/agents/s1-verification.md`.
-- **Next step:** #45–#50, #41, and #42 are merged and closed. **#51** is next; then #52–#56 as
-  their dependencies clear.
+- **Branch:** `master` at `ff79698` (S2-01 through S2-11 plus the #41/#42 fixes and the
+  agent-pipeline commits) — clean except untracked local notes. S2-12 (#56) is the open PR.
+  Every local gate is green (395 unit files / 3545 tests, typecheck, lint, 21 static gates,
+  3/3 DB migration tests, build, regenerated types). The live two-tenant suite and the S2 demo
+  transcript still need a clean throwaway Supabase (none is configured in CI), documented in
+  `docs/agents/s2-verification.md`.
+- **Next step:** S2 is complete once #56 merges. S3–S6 have no tickets yet; the remaining
+  operational step is the clean-DB acceptance run for S1 and S2 (`docs/agents/s1-verification.md`,
+  `docs/agents/s2-verification.md`).
 - **Agent pipeline:** `.github/workflows/claude-agent.yml` implements `ready-for-agent` tickets
   (or trusted `@claude` follow-ups) in CI at 400 turns / 120 min, `--effort xhigh`, with no
   token or dollar budget. It only fires from `master`; the guard skips parent/spec issues and
@@ -48,13 +51,20 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #48 S2-04 tenant-aware pickup code and dispatch | #63 | `72d71b6f` |
 | #49 S2-05 tenant-aware delivery and pay-once | #64 | `8395b126` |
 | #50 S2-06 stage-2/3 cancellation money and returns | #65 | `fecbdc67` |
+| #51 S2-07 return handback, 2h auto-close, penalty | #66 | `d46bd553` |
+| #52 S2-08 owner Unable-to-Fulfil at stage 2 | #67 | `a906f5a7` |
+| #53 S2-09 tenant-scoped settlement | #68 | `db6f19b3` |
+| #54 S2-10 tenant-scoped owner-combined batching | #69 | `7c747618` |
+| #55 S2-11 tenant-scoped rider location/push/caches | #70 | `ff79698` |
+| #56 S2-12 verification: gate, live suite, demo/docs | this PR | squash on merge |
 
 ## Ticket frontier
 
-- **Open issues:** #44 (the S2 parent spec) and #51–#56 (the remaining S2 tickets). #45–#50,
-  #41, and #42 are merged and closed.
-- **Next slice:** S2 (`rider-dispatch`). Spec: #44 (`.scratch/rider-dispatch/spec.md` is the local
-  copy). S1 clean-DB demo remains an operational step (see `docs/agents/s1-verification.md`).
+- **Open issues:** #44 (the S2 parent spec) only; #45–#56, #41, and #42 are merged and closed
+  (the #56 closure lands with the S2-12 PR).
+- **Next slice:** S3–S6 have no tickets yet; scope bullets are in the slice docs. The clean-DB
+  acceptance run for S1/S2 remains an operational step (`docs/agents/s1-verification.md`,
+  `docs/agents/s2-verification.md`).
 - **S3–S6:** no tickets exist; scope bullets are in the slice docs.
 
 ### S2 tickets (#45–#56)
@@ -74,13 +84,22 @@ Read this before exploring or continuing implementation. It is the cached answer
 | 55 | Tenant-scoped rider location, push, and caches | 45, 47 |
 | 56 | S2 verification: gate, A-vs-B suite, demo/docs | 45–55 |
 
-- **Review gates (risk-gated, not per ticket):** after #46 (Cluster A), after #49 (Cluster B),
-  after #52 (Cluster C; #50 high-effort), after #55 (Cluster D; #53 high-effort), and #56
-  (final full-slice). Every `code-review` pass runs at **high** effort, with the level passed
-  first: `code-review high <pr>`; never `max` and never a bare PR number.
+- **Review gates (risk-gated, not per ticket), all executed:** Cluster A after #46 (PR #59),
+  Cluster B after #49 (PR #64), Cluster C after #52 with #50 high-effort (PR #65), Cluster D
+  after #55 with #53 high-effort (PR #68/#70), and the final full-slice review on the #56 PR.
+  Every `code-review` pass runs at **high** effort, with the level passed first:
+  `code-review high <pr>`; never `max` and never a bare PR number.
 
 ## Decisions / notes
 
+- **S2-12 verification (2026-12-12, #56):** the tenant gate now covers `batches` (restaurant_id)
+  and the parent-order-scoped `delivery_assignments` / `order_return_otps` (order_id); R13 pins the
+  ten tenant-aware rider RPCs in the allow-list. The S2 live suite (6 two-tenant files) provisions
+  a rider + active membership per tenant; the A-vs-B S2 sections now seed memberships too.
+  `npm run db:types` replayed 141 migrations and the regenerated types are committed (FK +
+  S2-10 column + tenant-aware overloads). `npm run demo:s2 -- --confirm-throwaway` runs the
+  tenancy suite and writes `.scratch/s2-demo-transcript.txt`; the transcript itself is MANUAL —
+  no throwaway Supabase is configured in CI. Full record: `docs/agents/s2-verification.md`.
 - **S2 spec refresh (2026-12-11, #44):** the spec now points at the real parent
   (`.scratch/multi-tenant-saas/spec.md` §9 P3/M5) instead of the missing `spec-v2.md`; records that
   the ADRs/GLOSSARY live on `sync/upstream-2026-12-09`; names the existing stage-3 refund bug (food

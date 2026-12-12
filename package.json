@@ -42,7 +42,8 @@
     "tunnel": "node scripts/start-tunnel.mjs",
     "verify:scheduler": "node scripts/verify-scheduler.mjs",
     "db:types": "node scripts/gen-db-types.mjs",
-    "demo:s1": "node scripts/run-s1-demo.mjs"
+    "demo:s1": "node scripts/run-s1-demo.mjs",
+    "demo:s2": "node scripts/run-s2-demo.mjs"
   },
   "dependencies": {
     "@capacitor/core": "^6.2.2",
