@@ -115,14 +115,14 @@ isOneToOne: false
                   ]
                 },"batches": {
                   Row: {
-                    "completed_at": string | null,"created_at": string | null,"created_by": string | null,"id": string,"order_ids": (string)[],"restaurant_id": string | null,"rider_id": string | null,"rider_phone": string | null,"started_at": string | null,"status": string | null,"solo_eta_snapshot": Json | null,"stop_order": NonNullable<Json>,"tracking_url": string | null,"trip_dead_miles": number | null,"trip_distance_km": number | null
+                    "completed_at": string | null,"created_at": string | null,"created_by": string | null,"id": string,"order_ids": (string)[],"restaurant_id": string | null,"rider_id": string | null,"rider_phone": string | null,"solo_eta_snapshot": Json | null,"started_at": string | null,"status": string | null,"stop_order": NonNullable<Json>,"tracking_url": string | null,"trip_dead_miles": number | null,"trip_distance_km": number | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"started_at"?: string | null,"status"?: string | null,"solo_eta_snapshot"?: Json | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
+                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"solo_eta_snapshot"?: Json | null,"started_at"?: string | null,"status"?: string | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
                   }
                   Update: {
-                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"started_at"?: string | null,"status"?: string | null,"solo_eta_snapshot"?: Json | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
+                    "completed_at"?: string | null,"created_at"?: string | null,"created_by"?: string | null,"id"?: string,"order_ids"?: (string)[],"restaurant_id"?: string | null,"rider_id"?: string | null,"rider_phone"?: string | null,"solo_eta_snapshot"?: Json | null,"started_at"?: string | null,"status"?: string | null,"stop_order"?: NonNullable<Json>,"tracking_url"?: string | null,"trip_dead_miles"?: number | null,"trip_distance_km"?: number | null
                   }
                   Relationships: [
                     {
@@ -910,6 +910,12 @@ isOneToOne: false
                   }
                   Relationships: [
                     {
+      foreignKeyName: "rider_settlements_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    },{
       foreignKeyName: "rider_settlements_rider_id_fkey"
       columns: ["rider_id"]
 isOneToOne: false
@@ -1155,6 +1161,10 @@ isOneToOne: false
 { Args: { "": string }; Returns: string
                            },
 "deliver_order":
+{ Args: { "p_order_id": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
+                           } |
+{ Args: { "p_order_id": string,"p_override_by": string,"p_override_reason": string,"p_rider_earning": number,"p_rider_id": string }; Returns: undefined
+                           } |
 { Args: { "p_order_id": string,"p_override_by"?: string,"p_override_reason"?: string,"p_restaurant_id": string,"p_rider_id": string }; Returns: undefined
                            },
 "disconnect_rider_membership":
@@ -1163,6 +1173,10 @@ isOneToOne: false
             }[]
                            },
 "dispatch_pickup_order":
+{ Args: { "p_dispatched_by"?: string,"p_order_ids": (string)[] }; Returns: {
+              "dispatched": boolean,"order_id": string
+            }[]
+                           } |
 { Args: { "p_dispatched_by"?: string,"p_order_ids": (string)[],"p_restaurant_id": string }; Returns: {
               "dispatched": boolean,"order_id": string
             }[]
@@ -1210,12 +1224,18 @@ isOneToOne: false
 { Args: { "p_cutoff": string }; Returns: number
                            },
 "record_pickup_code_failure":
+{ Args: { "p_lockout_seconds": number,"p_max_attempts": number,"p_order_id": string }; Returns: {
+              "attempts": number,"locked_until": string
+            }[]
+                           } |
 { Args: { "p_lockout_seconds": number,"p_max_attempts": number,"p_order_id": string,"p_restaurant_id": string }; Returns: {
               "attempts": number,"locked_until": string
             }[]
                            },
 "record_rider_location":
 { Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_restaurant_id": string,"p_rider_id": string }; Returns: undefined
+                           } |
+{ Args: { "p_lat": number,"p_lng": number,"p_order_stamps"?: Json,"p_rider_id": string }; Returns: undefined
                            },
 "redeem_rider_join_code":
 { Args: { "p_code_hash": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
@@ -1224,13 +1244,23 @@ isOneToOne: false
                            },
 "settle_rider_week":
 { Args: { "p_notes": string,"p_restaurant_id": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
+                           } |
+{ Args: { "p_notes": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
                            },
 "verify_delivery_code":
+{ Args: { "p_code_hash": string,"p_order_id": string,"p_rider_id": string }; Returns: {
+              "attempts_remaining": number,"locked_until": string,"status": string
+            }[]
+                           } |
 { Args: { "p_code_hash": string,"p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
               "attempts_remaining": number,"locked_until": string,"status": string
             }[]
                            },
 "verify_pickup_code":
+{ Args: { "p_order_id": string,"p_rider_id": string }; Returns: {
+              "dispatched": boolean,"order_id": string
+            }[]
+                           } |
 { Args: { "p_code_hash": string,"p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
               "dispatched": boolean,"order_id": string
             }[]

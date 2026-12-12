@@ -8,6 +8,8 @@ const TENANT_TABLES = [
   'addon_groups',
   'addon_items',
   'attributes',
+  // S2-10 batching: the audit row carries the batch's restaurant.
+  'batches',
   'categories',
   'customers',
   'items',
@@ -30,6 +32,27 @@ const TENANT_TABLES = [
   'rider_settlements',
   'taxes',
   'variations',
+];
+
+// Order-graph children that have no restaurant_id of their own. They are
+// scoped through the parent order, so the gate accepts an `order_id` predicate
+// or an `order_id` insert payload instead of `restaurant_id`.
+const PARENT_SCOPED_TABLES = ['delivery_assignments', 'order_return_otps'];
+
+// S2-12: every rider-surface RPC that takes the tenant must be in the
+// allow-list, so a new tenant-aware RPC cannot be called without being
+// registered through tenantDb (or explicitly passing p_restaurant_id).
+const S2_TENANT_RIDER_RPCS = [
+  'create_rider_join_code',
+  'deliver_order',
+  'disconnect_rider_membership',
+  'dispatch_pickup_order',
+  'record_pickup_code_failure',
+  'record_rider_location',
+  'redeem_rider_join_code',
+  'settle_rider_week',
+  'verify_delivery_code',
+  'verify_pickup_code',
 ];
 
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
@@ -101,8 +124,14 @@ const sourceFiles = walk(join(root, 'src')).filter(
 const tablePattern = /supabaseAdmin\s*\.\s*from\(\s*['"]([a-z_0-9]+)['"]\s*\)/;
 const scopedPattern =
   /\.eq\(\s*['"]restaurant_id['"]|\.in\(\s*['"]restaurant_id['"]|\.match\(\s*\{\s*restaurant_id/;
+const parentScopedPattern =
+  /\.eq\(\s*['"]order_id['"]|\.in\(\s*['"]order_id['"]|\border_id\s*:/;
 
-check('R1: tenant-table reads/writes are filtered by restaurant_id', () => {
+function isTenantTable(name) {
+  return TENANT_TABLES.includes(name) || PARENT_SCOPED_TABLES.includes(name);
+}
+
+check('R1: tenant-table reads/writes are filtered by restaurant_id (or the parent order)', () => {
   const offenders = [];
   for (const file of sourceFiles) {
     const rel = relative(root, file).split('\\').join('/');
@@ -110,9 +139,12 @@ check('R1: tenant-table reads/writes are filtered by restaurant_id', () => {
     const lines = readFileSync(file, 'utf8').split('\n').map(stripComments);
     lines.forEach((line, index) => {
       const match = tablePattern.exec(line);
-      if (!match || !TENANT_TABLES.includes(match[1])) return;
+      if (!match || !isTenantTable(match[1])) return;
       const window = lines.slice(index, index + 10).join('\n');
-      if (!scopedPattern.test(window)) {
+      const scoped = PARENT_SCOPED_TABLES.includes(match[1])
+        ? parentScopedPattern
+        : scopedPattern;
+      if (!scoped.test(window)) {
         offenders.push(`${rel}:${index + 1} (${match[1]})`);
       }
     });
@@ -120,7 +152,7 @@ check('R1: tenant-table reads/writes are filtered by restaurant_id', () => {
   assert.deepEqual(offenders, []);
 });
 
-check('R2: tenant-table inserts inject restaurant_id', () => {
+check('R2: tenant-table inserts inject restaurant_id (or the parent order)', () => {
   const offenders = [];
   for (const file of sourceFiles) {
     const rel = relative(root, file).split('\\').join('/');
@@ -128,15 +160,23 @@ check('R2: tenant-table inserts inject restaurant_id', () => {
     const lines = readFileSync(file, 'utf8').split('\n').map(stripComments);
     lines.forEach((line, index) => {
       const match = tablePattern.exec(line);
-      if (!match || !TENANT_TABLES.includes(match[1])) return;
+      if (!match || !isTenantTable(match[1])) return;
       const window = lines.slice(index, index + 10).join('\n');
       const isWrite = /\.(insert|upsert)\s*\(/.test(window);
-      if (isWrite && !/restaurant_id/.test(window)) {
+      const scoped = PARENT_SCOPED_TABLES.includes(match[1])
+        ? parentScopedPattern
+        : /restaurant_id/;
+      if (isWrite && !scoped.test(window)) {
         offenders.push(`${rel}:${index + 1} (${match[1]})`);
       }
     });
   }
   assert.deepEqual(offenders, []);
+});
+
+check('R13: tenant-aware rider RPCs are in the allow-list', () => {
+  const missing = S2_TENANT_RIDER_RPCS.filter((name) => !TENANT_RPCS.includes(name));
+  assert.deepEqual(missing, []);
 });
 
 check('R3: tenant RPC calls pass p_restaurant_id', () => {
