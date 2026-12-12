@@ -3,6 +3,7 @@ import {
   normalizePhoneNumber,
   buildWhatsAppOrderParameters,
   sendWhatsAppTemplate,
+  sendWhatsAppOtp,
 } from '@/lib/whatsapp';
 
 describe('normalizePhoneNumber', () => {
@@ -286,5 +287,243 @@ describe('sendWhatsAppTemplate', () => {
     });
     expect(res.status).toBe('retryable');
     expect(res.error).toContain('timed out');
+  });
+});
+
+describe('sendWhatsAppOtp', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    vi.stubEnv('WHATSAPP_PHONE_NUMBER_ID', 'test-phone-id');
+    vi.stubEnv('WHATSAPP_ACCESS_TOKEN', 'test-access-token');
+    vi.stubEnv('WHATSAPP_TEMPLATE_NAME', 'order_confirmation');
+    vi.stubEnv('WHATSAPP_OTP_TEMPLATE_NAME', 'otp_verification');
+    vi.stubEnv('WHATSAPP_OTP_TEMPLATE_LANG', '');
+    vi.stubEnv('WHATSAPP_API_BASE_URL', 'https://graph.facebook.com');
+    vi.stubEnv('WHATSAPP_GRAPH_VERSION', 'v23.0');
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('fails closed as terminal when WHATSAPP_OTP_TEMPLATE_NAME is unset, empty, or whitespace even if WHATSAPP_TEMPLATE_NAME is set, making 0 fetch calls', async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy;
+
+    for (const badValue of ['', '   ']) {
+      vi.stubEnv('WHATSAPP_OTP_TEMPLATE_NAME', badValue);
+      const res = await sendWhatsAppOtp('+919123456789', '482910');
+      expect(res.status).toBe('terminal');
+      expect(res.error).toBe(
+        'Missing required WhatsApp OTP template configuration (WHATSAPP_OTP_TEMPLATE_NAME)'
+      );
+    }
+
+    delete process.env.WHATSAPP_OTP_TEMPLATE_NAME;
+    const resUnset = await sendWhatsAppOtp('+919123456789', '482910');
+    expect(resUnset.status).toBe('terminal');
+    expect(resUnset.error).toBe(
+      'Missing required WhatsApp OTP template configuration (WHATSAPP_OTP_TEMPLATE_NAME)'
+    );
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('dispatches exactly one Meta Cloud API request with body and copy-code button components', async () => {
+    vi.stubEnv('WHATSAPP_OTP_TEMPLATE_NAME', '  auth_otp_code  ');
+    vi.stubEnv('WHATSAPP_OTP_TEMPLATE_LANG', 'hi');
+    vi.stubEnv('WHATSAPP_API_BASE_URL', 'https://mock.graph.example');
+    vi.stubEnv('WHATSAPP_GRAPH_VERSION', 'v24.0');
+
+    let capturedUrl = '';
+    let capturedHeaders: HeadersInit | undefined;
+    let capturedBody: Record<string, unknown> | undefined;
+
+    const fetchMock = vi.fn().mockImplementation(async (url, init) => {
+      capturedUrl = String(url);
+      capturedHeaders = init?.headers;
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ messages: [{ id: 'wamid.OTP123' }] }),
+      };
+    });
+    globalThis.fetch = fetchMock;
+
+    const res = await sendWhatsAppOtp('+919123456789', '739204');
+
+    expect(res).toEqual({ status: 'sent', messageId: 'wamid.OTP123' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(capturedUrl).toBe('https://mock.graph.example/v24.0/test-phone-id/messages');
+    expect(capturedHeaders).toEqual({
+      Authorization: 'Bearer test-access-token',
+      'Content-Type': 'application/json',
+    });
+    expect(capturedBody).toEqual({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: '+919123456789',
+      type: 'template',
+      template: {
+        name: 'auth_otp_code',
+        language: { code: 'hi' },
+        components: [
+          {
+            type: 'body',
+            parameters: [{ type: 'text', text: '739204' }],
+          },
+          {
+            type: 'button',
+            sub_type: 'url',
+            index: '0',
+            parameters: [{ type: 'text', text: '739204' }],
+          },
+        ],
+      },
+    });
+  });
+
+  it('defaults template language to "en" when WHATSAPP_OTP_TEMPLATE_LANG is unset', async () => {
+    delete process.env.WHATSAPP_OTP_TEMPLATE_LANG;
+    let capturedBody: Record<string, unknown> | undefined;
+
+    const fetchMock = vi.fn().mockImplementation(async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ messages: [{ id: 'wamid.OTP_EN' }] }),
+      };
+    });
+    globalThis.fetch = fetchMock;
+
+    const res = await sendWhatsAppOtp('+919123456789', '123456');
+    expect(res.status).toBe('sent');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((capturedBody?.template as { language: { code: string } })?.language.code).toBe('en');
+  });
+
+  it('classifies 429, 5xx, timeout, and network errors as retryable with exactly one fetch call', async () => {
+    const fetch429 = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ error: { message: 'Rate limit hit' } }),
+    });
+    globalThis.fetch = fetch429;
+    const res429 = await sendWhatsAppOtp('+919123456789', '111222');
+    expect(res429.status).toBe('retryable');
+    expect(fetch429).toHaveBeenCalledTimes(1);
+
+    const fetch502 = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 502,
+      json: async () => ({ error: { message: 'Bad gateway' } }),
+    });
+    globalThis.fetch = fetch502;
+    const res502 = await sendWhatsAppOtp('+919123456789', '111222');
+    expect(res502.status).toBe('retryable');
+    expect(fetch502).toHaveBeenCalledTimes(1);
+
+    const fetchTimeout = vi
+      .fn()
+      .mockRejectedValue(new DOMException('Timeout', 'TimeoutError'));
+    globalThis.fetch = fetchTimeout;
+    const resTimeout = await sendWhatsAppOtp('+919123456789', '111222');
+    expect(resTimeout.status).toBe('retryable');
+    expect(resTimeout.error).toContain('timed out');
+    expect(fetchTimeout).toHaveBeenCalledTimes(1);
+
+    const fetchNetwork = vi.fn().mockRejectedValue(new Error('ECONNRESET'));
+    globalThis.fetch = fetchNetwork;
+    const resNetwork = await sendWhatsAppOtp('+919123456789', '111222');
+    expect(resNetwork.status).toBe('retryable');
+    expect(fetchNetwork).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies 400, 401, and 403 as terminal with exactly one fetch call', async () => {
+    const fetch400 = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: { message: 'Bad template parameter' } }),
+    });
+    globalThis.fetch = fetch400;
+    const res400 = await sendWhatsAppOtp('+919123456789', '333444');
+    expect(res400.status).toBe('terminal');
+    if (res400.status === 'terminal') {
+      expect(res400.authError).toBeUndefined();
+    }
+    expect(fetch400).toHaveBeenCalledTimes(1);
+
+    const fetch401 = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: { message: 'Unauthorized' } }),
+    });
+    globalThis.fetch = fetch401;
+    const res401 = await sendWhatsAppOtp('+919123456789', '333444');
+    expect(res401.status).toBe('terminal');
+    if (res401.status === 'terminal') {
+      expect(res401.authError).toBe(true);
+    }
+    expect(fetch401).toHaveBeenCalledTimes(1);
+
+    const fetch403 = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: { message: 'Forbidden' } }),
+    });
+    globalThis.fetch = fetch403;
+    const res403 = await sendWhatsAppOtp('+919123456789', '333444');
+    expect(res403.status).toBe('terminal');
+    if (res403.status === 'terminal') {
+      expect(res403.authError).toBe(true);
+    }
+    expect(fetch403).toHaveBeenCalledTimes(1);
+  });
+
+  it('never logs phoneE164 or code via console.log, console.warn, or console.error', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const secretPhone = '+919988776655';
+    const secretCode = '847291';
+
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ messages: [{ id: 'wamid.SAFE' }] }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({ error: { message: 'Server error' } }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({ error: { message: 'Client error' } }),
+      });
+
+    await sendWhatsAppOtp(secretPhone, secretCode);
+    await sendWhatsAppOtp(secretPhone, secretCode);
+    await sendWhatsAppOtp(secretPhone, secretCode);
+
+    const allLogArgs = [
+      ...logSpy.mock.calls.flat(),
+      ...warnSpy.mock.calls.flat(),
+      ...errorSpy.mock.calls.flat(),
+    ]
+      .map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg)))
+      .join(' ');
+
+    expect(allLogArgs).not.toContain(secretPhone);
+    expect(allLogArgs).not.toContain(secretCode);
   });
 });

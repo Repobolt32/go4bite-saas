@@ -13,6 +13,15 @@ Read this before exploring or continuing implementation. It is the cached answer
   lint, 21 static gates, 3/3 DB migration tests, build, regenerated types). The live two-tenant
   suite and the S2 demo transcript still need a clean throwaway Supabase (none is configured in
   CI), documented in `docs/agents/s2-verification.md`.
+- **Uncommitted local batch (2026-12-12):** port of the source repo's WhatsApp order recovery
+  (OTP + phone-verified customer session) as a tenant-scoped feature. New:
+  `supabase/migrations/20261213000000_tenant_recovery_otps.sql`, `src/lib/phone.ts`,
+  `src/lib/recoveryOtp.ts`, `src/app/actions/recoveryActions.ts`, a full
+  `TrackRecoveryForm`, unit tests, and `recovery-isolation.live.test.ts`. Modified:
+  `tenantDb.ts`/`check-tenant-scoping.mjs` (four RPCs allow-listed), `whatsapp.ts`
+  (`sendWhatsAppOtp`), `auth.ts` (`signCustomerSession` ttl param), `track/page.tsx`,
+  `.env.example`. All gates green; the live suite **skips** when `recovery_otps` is absent, so
+  no live-DB mutation. Not committed; no ticket/PR yet.
 - **Next step:** S3–S6 have no tickets yet; the remaining operational step is the clean-DB
   acceptance run for S1 and S2 (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
 - **Known red CI job:** `Build Android APK (Capacitor)` fails on every `master` push because
