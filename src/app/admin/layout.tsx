@@ -640,8 +640,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                                   <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wide flex items-start gap-1">
                                     <span>Reason:</span>
                                     <span className="text-red-500 font-normal">
-                                      {order.cancel_reason 
-                                        ? `"${order.cancel_reason}"` 
+                                      {order.cancel_reason === 'customer_unreachable'
+                                        ? 'Customer unreachable'
+                                        : order.cancel_reason === 'customer_refused'
+                                        ? 'Customer refused'
+                                        : order.cancel_reason
+                                        ? `"${order.cancel_reason}"`
                                         : order.cancelled_by === 'auto'
                                         ? 'Auto-cancelled (timeout)'
                                         : order.cancelled_by === 'owner'

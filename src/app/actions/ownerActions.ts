@@ -44,6 +44,12 @@ import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPa
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
 import { getRequestTenant, resolveOrderTenant } from '@/lib/requestTenant';
 import { tenantDb, type TenantInsert } from '@/lib/tenantDb';
+import {
+  isUnreachableReportKind,
+  normalizeReportKind,
+  type UnreachableReportKind,
+} from '@/lib/unreachable';
+import { resolveCustomerUnreachable } from '@/lib/unreachableService';
 
 /**
  * Path-tenant filter for owner reads: the slug tenant when the request is
@@ -117,7 +123,7 @@ export async function getRestaurantSettings() {
       ? tenantDb(requestTenant.tenant.id)
           .select(
             'restaurant_settings_v2',
-            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, open_time, close_time, prep_time_minutes',
+            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
           )
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -137,6 +143,8 @@ export async function getRestaurantSettings() {
     open_time?: string | null;
     close_time?: string | null;
     prep_time_minutes?: number | null;
+    cod_enabled?: boolean | null;
+    leave_at_door_enabled?: boolean | null;
   } | null;
 
   const data = v2
@@ -150,6 +158,8 @@ export async function getRestaurantSettings() {
         open_time: v2.open_time,
         close_time: v2.close_time,
         prep_time_minutes: v2.prep_time_minutes,
+        cod_enabled: v2.cod_enabled,
+        leave_at_door_enabled: v2.leave_at_door_enabled,
       }
     : singletonRes.data;
 
@@ -2913,6 +2923,399 @@ export async function forceCloseReturn(
 }
 
 const RETURN_PENALTY_SUSPEND_THRESHOLD = envInt('RETURN_PENALTY_SUSPEND_THRESHOLD', 3);
+
+// ─── S3: COD policy, prepaid-only customers, unreachable resolution ─────────
+
+async function writeTenantBooleanSetting(
+  column: 'cod_enabled' | 'leave_at_door_enabled',
+  value: boolean,
+  saveError: string,
+): Promise<{ success: boolean; error?: string }> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  if (typeof value !== 'boolean') return { success: false, error: 'Invalid value' };
+
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      [column]: value,
+      updated_at: new Date().toISOString(),
+    } as unknown as TenantInsert<'restaurant_settings_v2'>,
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error(`${saveError}:`, error);
+    return { success: false, error: saveError };
+  }
+
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/checkout');
+  return { success: true };
+}
+
+export async function setCodEnabled(enabled: boolean) {
+  return writeTenantBooleanSetting('cod_enabled', enabled, 'Failed to save COD setting');
+}
+
+export async function setLeaveAtDoorEnabled(enabled: boolean) {
+  return writeTenantBooleanSetting(
+    'leave_at_door_enabled',
+    enabled,
+    'Failed to save leave-at-door setting',
+  );
+}
+
+export interface PrepaidOnlyCustomer {
+  id: string;
+  phone: string;
+  name: string | null;
+  total_orders: number | null;
+  prepaid_only_at: string | null;
+  prepaid_only_order_id: string | null;
+  prepaid_only_reset_at: string | null;
+  prepaid_only_reset_by: string | null;
+}
+
+export async function getPrepaidOnlyCustomers(): Promise<{
+  success: boolean;
+  data?: PrepaidOnlyCustomer[];
+  error?: string;
+}> {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: 'Unauthorized' };
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { data, error } = await tenantDb(tenantRes.tenant.id)
+    .select(
+      'customers',
+      'id, phone, name, total_orders, prepaid_only_at, prepaid_only_order_id, prepaid_only_reset_at, prepaid_only_reset_by',
+    )
+    .eq('prepaid_only', true)
+    .order('prepaid_only_at', { ascending: false });
+
+  if (error) {
+    logger.error('[getPrepaidOnlyCustomers] read failed:', error);
+    return { success: false, error: 'Failed to load prepaid-only customers' };
+  }
+  return { success: true, data: (data ?? []) as unknown as PrepaidOnlyCustomer[] };
+}
+
+/** Resets one phone's COD restriction. Cross-tenant ids are "not found". */
+export async function resetPrepaidOnlyCustomer(customerId: string) {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  if (!isValidUUID(customerId)) return { success: false, error: 'Customer not found' };
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { data, error } = await tenantDb(tenantRes.tenant.id)
+    .update('customers', {
+      prepaid_only: false,
+      prepaid_only_reset_at: new Date().toISOString(),
+      prepaid_only_reset_by: 'owner',
+    })
+    .eq('id', customerId)
+    .select('id, phone, prepaid_only');
+
+  if (error) {
+    logger.error('[resetPrepaidOnlyCustomer] update failed:', error);
+    return { success: false, error: 'Failed to reset the customer' };
+  }
+  if ((data ?? []).length === 0) return { success: false, error: 'Customer not found' };
+
+  revalidatePath('/admin/orders');
+  return { success: true, data: { id: customerId } };
+}
+
+export interface OpenUnreachableReport {
+  id: string;
+  orderId: string;
+  riderId: string;
+  reportKind: UnreachableReportKind;
+  firstCallAt: string | null;
+  reportedAt: string | null;
+  retryCallAt: string | null;
+  cancelDueAt: string | null;
+  leaveAtDoorAuthorizedAt: string | null;
+  batchId: string | null;
+  batchIndex: number | null;
+  orderStatus: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  paymentMethod: string | null;
+  deliveryFee: number | null;
+  totalAmount: number | null;
+}
+
+/**
+ * Open unreachable/refused reports for the path tenant. The alert is
+ * informational — the default protocol still completes without the owner.
+ */
+export async function getOpenUnreachableReports(): Promise<{
+  success: boolean;
+  data?: OpenUnreachableReport[];
+  error?: string;
+}> {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: 'Unauthorized' };
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+
+  const { data: reportRows, error } = await tenantDb(tenantId)
+    .select(
+      'order_unreachable_reports',
+      'id, order_id, rider_id, report_kind, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at, batch_id, batch_index',
+    )
+    .eq('status', 'open')
+    .not('reported_at', 'is', null)
+    .order('reported_at', { ascending: true });
+
+  if (error) {
+    logger.error('[getOpenUnreachableReports] read failed:', error);
+    return { success: false, error: 'Failed to load unreachable reports' };
+  }
+
+  const reports = (reportRows ?? []) as unknown as Array<Record<string, unknown>>;
+  if (reports.length === 0) return { success: true, data: [] };
+
+  const orderIds = reports.map((r) => String(r.order_id));
+  const { data: orderRows, error: orderError } = await tenantDb(tenantId)
+    .select(
+      'orders',
+      'id, order_status, customer_name, customer_phone, payment_method, delivery_fee, total_amount',
+    )
+    .in('id', orderIds);
+  if (orderError) {
+    logger.error('[getOpenUnreachableReports] order read failed:', orderError);
+    return { success: false, error: 'Failed to load unreachable reports' };
+  }
+  const orders = new Map(
+    ((orderRows ?? []) as unknown as Array<Record<string, unknown>>).map((o) => [String(o.id), o]),
+  );
+
+  return {
+    success: true,
+    data: reports.map((r) => {
+      const order = orders.get(String(r.order_id)) ?? {};
+      return {
+        id: String(r.id),
+        orderId: String(r.order_id),
+        riderId: String(r.rider_id),
+        reportKind: normalizeReportKind(r.report_kind),
+        firstCallAt: (r.first_call_at as string | null) ?? null,
+        reportedAt: (r.reported_at as string | null) ?? null,
+        retryCallAt: (r.retry_call_at as string | null) ?? null,
+        cancelDueAt: (r.cancel_due_at as string | null) ?? null,
+        leaveAtDoorAuthorizedAt: (r.leave_at_door_authorized_at as string | null) ?? null,
+        batchId: (r.batch_id as string | null) ?? null,
+        batchIndex: (r.batch_index as number | null) ?? null,
+        orderStatus: (order.order_status as string | null) ?? null,
+        customerName: (order.customer_name as string | null) ?? null,
+        customerPhone: (order.customer_phone as string | null) ?? null,
+        paymentMethod: (order.payment_method as string | null) ?? null,
+        deliveryFee: (order.delivery_fee as number | null) ?? null,
+        totalAmount: (order.total_amount as number | null) ?? null,
+      };
+    }),
+  };
+}
+
+export async function ownerMarkCustomerReached(orderId: string) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!isValidUUID(orderId)) return { success: false, error: 'Order not found' };
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  // COD has no owner override on the default path (ADR-0009): the deadline
+  // still cancels automatically. Manual resolution is the GPS-failure escape.
+  const { data: order } = await tenantDb(tenantRes.tenant.id)
+    .select('orders', 'payment_method')
+    .eq('id', orderId)
+    .maybeSingle();
+  if (!order) return { success: false, error: 'Order not found' };
+  if ((order as { payment_method?: string | null }).payment_method === 'cod') {
+    return {
+      success: false,
+      error: 'COD unreachable follows the automatic protocol — use manual resolution if GPS failed.',
+    };
+  }
+
+  const { data, error } = await tenantDb(tenantRes.tenant.id).rpc('mark_customer_reached', {
+    p_order_id: orderId,
+    p_rider_id: null,
+    p_actor: 'owner',
+  });
+  if (error) {
+    logger.error('[ownerMarkCustomerReached] RPC failed:', error);
+    return { success: false, error: 'Failed to resolve the report' };
+  }
+  const row = (Array.isArray(data) ? data[0] : data) as { status?: string } | null;
+  if (row?.status === 'not_found') return { success: false, error: 'Order not found' };
+  if (row?.status === 'no_report') return { success: false, error: 'No open report' };
+  if (row?.status !== 'ok') return { success: false, error: 'Failed to resolve the report' };
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin');
+  return { success: true };
+}
+
+/**
+ * Authorizes the rider to leave already-paid food at the door. This is an
+ * authorization on the open report, not an owner-side delivery; the rider must
+ * still be at the pin and produce the proof.
+ */
+export async function ownerAuthorizeLeaveAtDoor(orderId: string) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!isValidUUID(orderId)) return { success: false, error: 'Order not found' };
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+
+  const { data: order } = await tenantDb(tenantId)
+    .select('orders', 'payment_method, order_status')
+    .eq('id', orderId)
+    .maybeSingle();
+  const orderRow = order as { payment_method?: string | null; order_status?: string | null } | null;
+  if (!orderRow) return { success: false, error: 'Order not found' };
+  if (orderRow.order_status !== 'out_for_delivery') {
+    return { success: false, error: 'Order must be out for delivery' };
+  }
+  if (orderRow.payment_method === 'cod') {
+    return { success: false, error: 'Leave at door is prepaid only.' };
+  }
+
+  const { data, error } = await tenantDb(tenantId)
+    .update('order_unreachable_reports', {
+      leave_at_door_authorized_at: new Date().toISOString(),
+      leave_at_door_authorized_by: 'owner',
+    })
+    .eq('order_id', orderId)
+    .eq('status', 'open')
+    .not('reported_at', 'is', null)
+    .select('id');
+
+  if (error) {
+    logger.error('[ownerAuthorizeLeaveAtDoor] update failed:', error);
+    return { success: false, error: 'Failed to authorize leave at door' };
+  }
+  if ((data ?? []).length === 0) return { success: false, error: 'No open report' };
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin');
+  return { success: true };
+}
+
+/**
+ * The only new post-dispatch owner exit: cancel an unreachable stop while its
+ * report is open. It is not a general post-dispatch cancel.
+ */
+export async function ownerCancelUnreachableStop(orderId: string, reason: string) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!isValidUUID(orderId)) return { success: false, error: 'Order not found' };
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+  if (trimmedReason.length < 3) {
+    return { success: false, error: 'A reason of at least 3 characters is required' };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { data: report } = await tenantDb(tenantRes.tenant.id)
+    .select('order_unreachable_reports', 'id, report_kind')
+    .eq('order_id', orderId)
+    .eq('status', 'open')
+    .not('reported_at', 'is', null)
+    .maybeSingle();
+  if (!report) {
+    return { success: false, error: 'No open unreachable report for this order' };
+  }
+
+  const result = await resolveCustomerUnreachable({
+    tenantId: tenantRes.tenant.id,
+    orderId,
+    riderId: null,
+    actor: 'owner',
+    resolution: 'owner_resolved',
+    reportKind: normalizeReportKind((report as { report_kind?: string | null }).report_kind),
+    note: trimmedReason,
+    requireReport: true,
+  });
+  if (!result.success) {
+    return {
+      success: false,
+      error:
+        result.outcome === 'stale'
+          ? 'Order is no longer out for delivery'
+          : result.outcome === 'no_report'
+            ? 'No open unreachable report for this order'
+            : result.error ?? 'Failed to cancel the unreachable stop',
+    };
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin');
+  revalidatePath(`/track/order/${orderId}`);
+  return { success: true, data: result.data };
+}
+
+/**
+ * Audited manual resolution for a case the rider could not report (GPS
+ * blocked), or an owner-recorded customer refusal. It applies the same money
+ * and return rules as the automatic path.
+ */
+export async function ownerResolveUnreachableManually(
+  orderId: string,
+  opts: { kind?: string; reason?: string } = {},
+) {
+  const auth = await verifyAdminSession();
+  if (!auth.success) return { success: false, error: auth.error };
+  if (!isValidUUID(orderId)) return { success: false, error: 'Order not found' };
+  const reason = (opts.reason ?? '').trim();
+  if (reason.length < 3) {
+    return { success: false, error: 'A reason of at least 3 characters is required' };
+  }
+  const kind = isUnreachableReportKind(opts.kind) ? opts.kind : 'unreachable';
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const result = await resolveCustomerUnreachable({
+    tenantId: tenantRes.tenant.id,
+    orderId,
+    riderId: null,
+    actor: 'owner',
+    resolution: 'owner_resolved',
+    reportKind: kind,
+    note: reason,
+    requireReport: false,
+  });
+  if (!result.success) {
+    return {
+      success: false,
+      error:
+        result.outcome === 'stale'
+          ? 'Order is no longer out for delivery'
+          : result.error ?? 'Failed to resolve the case',
+    };
+  }
+
+  revalidatePath('/admin/orders');
+  revalidatePath('/admin');
+  revalidatePath(`/track/order/${orderId}`);
+  return { success: true, data: result.data };
+}
 
 async function getRiderPenaltyCount(riderId: string): Promise<number> {
   try {

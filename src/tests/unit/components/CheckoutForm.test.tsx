@@ -4,8 +4,10 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import CheckoutForm from '@/components/CheckoutForm';
 import { expect, it, describe, vi, beforeEach, afterEach } from 'vitest';
 
-const { mockGetActiveOffers } = vi.hoisted(() => ({
+const { mockGetActiveOffers, mockGetCheckoutBootstrap, mockGetPhoneEligibility } = vi.hoisted(() => ({
   mockGetActiveOffers: vi.fn(),
+  mockGetCheckoutBootstrap: vi.fn(),
+  mockGetPhoneEligibility: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -52,6 +54,11 @@ vi.mock('@/app/actions/orderActions', () => ({
   quoteOrder: vi.fn(),
   cancelOrder: vi.fn(),
 }));
+vi.mock('@/app/actions/checkoutBootstrapActions', () => ({
+  getCheckoutBootstrap: () => mockGetCheckoutBootstrap(),
+  getPhoneOrderEligibility: () => mockGetPhoneEligibility(),
+}));
+
 vi.mock('@/app/actions/offerActions', () => ({
   getActiveOffers: mockGetActiveOffers,
 }));
@@ -96,6 +103,22 @@ describe('CheckoutForm offers badge (BUG-029)', () => {
         { id: 'f1', type: 'free_delivery', config: { threshold: 1000 }, active: true, start_time: null, end_time: null },
       ],
     });
+    mockGetCheckoutBootstrap.mockResolvedValue({
+      success: true,
+      data: {
+        payment: { onlinePayEnabled: true, keyId: 'rzp_test_dummy' },
+        codEnabled: true,
+        tax: { taxEnabled: false, gstRate: 5 },
+        offers: [
+          { id: 'd1', type: 'discount_percent', config: { percent: 10 } },
+          { id: 'f1', type: 'free_delivery', config: { threshold: 1000 } },
+        ],
+      },
+    });
+    mockGetPhoneEligibility.mockResolvedValue({
+      success: true,
+      data: { codEnabled: true, prepaidOnly: false, codAllowed: true },
+    });
   });
   it('counts only applied offers, not every active offer in the window', async () => {
     mockGetActiveOffers.mockResolvedValue({
@@ -131,6 +154,19 @@ describe('price-rise consent (F3)', () => {
     (window as unknown as { Razorpay: unknown }).Razorpay = vi.fn(RazorpayBeforeEach) as unknown as typeof window.Razorpay;
     (quoteOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { total_amount: 500, delivery_fee: 0, distance_km: 0, discount_amount: 0 } });
     (cancelOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true });
+    mockGetCheckoutBootstrap.mockResolvedValue({
+      success: true,
+      data: {
+        payment: { onlinePayEnabled: true, keyId: 'rzp_test_dummy' },
+        codEnabled: true,
+        tax: { taxEnabled: false, gstRate: 5 },
+        offers: [],
+      },
+    });
+    mockGetPhoneEligibility.mockResolvedValue({
+      success: true,
+      data: { codEnabled: true, prepaidOnly: false, codAllowed: true },
+    });
   });
 
   afterEach(() => {

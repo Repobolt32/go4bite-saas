@@ -62,9 +62,15 @@ vi.mock('@/app/actions/checkoutBootstrapActions', () => ({
       success: true,
       data: {
         payment: { onlinePayEnabled: true, keyId: 'rzp_test_123' },
+        codEnabled: true,
         tax: { taxEnabled: false, gstRate: 5 },
         offers: [],
       },
+    }),
+  getPhoneOrderEligibility: () =>
+    Promise.resolve({
+      success: true,
+      data: { codEnabled: true, prepaidOnly: false, codAllowed: true },
     }),
 }));
 

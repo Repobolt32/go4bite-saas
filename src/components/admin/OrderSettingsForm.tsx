@@ -5,6 +5,10 @@ import {
   getRestaurantSettings,
   updateCancellationPolicy,
   updateMinOrderAmount,
+  setCodEnabled,
+  setLeaveAtDoorEnabled,
+  getPrepaidOnlyCustomers,
+  resetPrepaidOnlyCustomer,
 } from '@/app/actions/ownerActions';
 import { normalizeCancellationPolicy, type CancellationFeeType } from '@/lib/cancellation';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -20,6 +24,14 @@ export default function OrderSettingsForm() {
   const [cancellationType, setCancellationType] = useState<CancellationFeeType>('percentage');
   const [cancellationFee, setCancellationFee] = useState('40');
   const [minOrderAmount, setMinOrderAmount] = useState('0');
+  const [codEnabled, setCodEnabledState] = useState(true);
+  const [leaveAtDoorEnabled, setLeaveAtDoorState] = useState(false);
+  const [prepaidCustomers, setPrepaidCustomers] = useState<Array<{
+    id: string;
+    phone: string;
+    name: string | null;
+    prepaid_only_at: string | null;
+  }>>([]);
   // Editing is gated on a successful load: the initial state is the fail-open
   // default, and saving it over a tenant we failed to read would silently
   // replace real settings with defaults.
@@ -37,6 +49,8 @@ export default function OrderSettingsForm() {
             cancellation_fee_type?: string | null;
             cancellation_fee?: number | null;
             min_order_amount?: number | null;
+            cod_enabled?: boolean | null;
+            leave_at_door_enabled?: boolean | null;
           };
           // A missing or malformed pair resolves to the same fail-open policy
           // the cancellation loader uses: percentage 40.
@@ -48,6 +62,12 @@ export default function OrderSettingsForm() {
           setCancellationFee(String(policy.value));
           if (typeof row.min_order_amount === 'number') {
             setMinOrderAmount(String(row.min_order_amount));
+          }
+          if (typeof row.cod_enabled === 'boolean') {
+            setCodEnabledState(row.cod_enabled);
+          }
+          if (typeof row.leave_at_door_enabled === 'boolean') {
+            setLeaveAtDoorState(row.leave_at_door_enabled);
           }
           setLoaded(true);
         } else if (!res.success) {
@@ -89,6 +109,8 @@ export default function OrderSettingsForm() {
       const results = await Promise.all([
         updateCancellationPolicy(cancellationType, parsedFee),
         updateMinOrderAmount(parsedMin),
+        setCodEnabled(codEnabled),
+        setLeaveAtDoorEnabled(leaveAtDoorEnabled),
       ]);
       const failed = results.find((r) => !r.success);
       if (!failed) {
@@ -107,6 +129,38 @@ export default function OrderSettingsForm() {
     cancellationType === 'percentage'
       ? 'Percentage of the discounted food subtotal, excluding GST (0–100). Applied only when the customer cancels after you accept.'
       : 'Flat amount retained from the refund, capped at the order total. Applied only when the customer cancels after you accept.';
+
+  const refreshPrepaidCustomers = async () => {
+    try {
+      const res = await getPrepaidOnlyCustomers();
+      if (res.success && res.data) {
+        setPrepaidCustomers(
+          res.data.map((c) => ({
+            id: c.id,
+            phone: c.phone,
+            name: c.name,
+            prepaid_only_at: c.prepaid_only_at,
+          })),
+        );
+      }
+    } catch {
+      // Advisory list; a failed read never blocks the settings form.
+    }
+  };
+
+  useEffect(() => {
+    void refreshPrepaidCustomers();
+  }, []);
+
+  const handleResetPrepaid = async (customerId: string) => {
+    const res = await resetPrepaidOnlyCustomer(customerId);
+    if (res.success) {
+      push('Customer can use Cash on Delivery again.', 'success');
+      await refreshPrepaidCustomers();
+    } else {
+      setError(res.error || 'Failed to reset the customer');
+    }
+  };
 
   return (
     <form
@@ -186,6 +240,77 @@ export default function OrderSettingsForm() {
         <p className="mt-1 text-xs text-slate-500">
           Orders below this food subtotal are rejected at checkout (delivery fee and tax do not count).
         </p>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 p-4 space-y-3">
+        <label className="flex items-center justify-between gap-4">
+          <span>
+            <span className="block text-xs font-bold uppercase text-slate-500">
+              Cash on Delivery
+            </span>
+            <span className="block text-xs text-slate-500 mt-1">
+              When off, COD is hidden at checkout and rejected server-side. Online payment is
+              unaffected.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            aria-label="Enable Cash on Delivery"
+            checked={codEnabled}
+            onChange={(e) => setCodEnabledState(e.target.checked)}
+            disabled={!loaded || submitting}
+            className="h-6 w-6 accent-primary"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-4">
+          <span>
+            <span className="block text-xs font-bold uppercase text-slate-500">
+              Leave at door
+            </span>
+            <span className="block text-xs text-slate-500 mt-1">
+              Prepaid only. The rider may complete delivery at the pin with a timestamp and GPS
+              proof instead of the customer code.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            aria-label="Enable leave at door"
+            checked={leaveAtDoorEnabled}
+            onChange={(e) => setLeaveAtDoorState(e.target.checked)}
+            disabled={!loaded || submitting}
+            className="h-6 w-6 accent-primary"
+          />
+        </label>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 p-4">
+        <h3 className="text-xs font-bold uppercase text-slate-500">Prepaid-only customers</h3>
+        <p className="mt-1 text-xs text-slate-500">
+          A phone becomes prepaid-only here after a Cash on Delivery order is cancelled because the
+          customer was unreachable or refused it. Reset one to restore COD; other restaurants are
+          unaffected.
+        </p>
+        {prepaidCustomers.length === 0 ? (
+          <p className="mt-3 text-sm text-slate-400">No prepaid-only phones.</p>
+        ) : (
+          <ul className="mt-3 divide-y divide-slate-100">
+            {prepaidCustomers.map((c) => (
+              <li key={c.id} className="flex items-center justify-between gap-3 py-2">
+                <span className="text-sm text-slate-700">
+                  {c.phone}
+                  {c.name ? ` · ${c.name}` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleResetPrepaid(c.id)}
+                  className="text-xs font-bold text-primary hover:underline"
+                >
+                  Reset
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <button

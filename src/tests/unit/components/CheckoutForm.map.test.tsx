@@ -56,9 +56,14 @@ vi.mock('@/app/actions/checkoutBootstrapActions', () => ({
     success: true,
     data: {
       payment: { onlinePayEnabled: false, keyId: null },
+      codEnabled: true,
       tax: { taxEnabled: false, gstRate: 5 },
       offers: [],
     },
+  }),
+  getPhoneOrderEligibility: vi.fn().mockResolvedValue({
+    success: true,
+    data: { codEnabled: true, prepaidOnly: false, codAllowed: true },
   }),
 }));
 

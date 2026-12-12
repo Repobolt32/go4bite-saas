@@ -614,6 +614,209 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
           [tB, hashFor('b5')],
         ),
       ).rejects.toThrow(/duplicate key|unique/i);
+
+      // -------------------------------------------------------------------
+      // S3: customer-unreachable protocol RPCs execute against the schema.
+      // -------------------------------------------------------------------
+      const s3Rider = (
+        await client.query<{ id: string }>(
+          "INSERT INTO public.riders (username, phone, password_hash, name, is_active, is_online) VALUES ('s3rider', '9999900201', 'hash', 'S3 Rider', true, true) RETURNING id",
+        )
+      ).rows[0].id;
+      await client.query(
+        `INSERT INTO public.rider_memberships (rider_id, restaurant_id, status) VALUES ($1, $2, 'active')`,
+        [s3Rider, tA],
+      );
+      const s3Order = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              discount_amount, payment_method, payment_status, order_status, rider_id,
+              rider_earning, lat, lng, restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('S3', '9000003001', 'Addr', $1::jsonb, 550, 50, 0, 'online', 'paid',
+                   'out_for_delivery', $2, 50, 24.79, 85.01, $3, now(), false)
+           RETURNING id`,
+          [JSON.stringify([{ name: 'Item', price: 500, quantity: 1 }]), s3Rider, tA],
+        )
+      ).rows[0].id;
+
+      const call = await client.query<{ status: string; report_id: string }>(
+        'SELECT status, report_id FROM public.record_customer_call($1,$2,$3,24.79,85.01,false)',
+        [tA, s3Order, s3Rider],
+      );
+      expect(call.rows[0]?.status).toBe('ok');
+
+      const reported = await client.query<{
+        status: string;
+        report_kind: string;
+        cancel_due_at: Date | null;
+      }>(
+        "SELECT status, report_kind, cancel_due_at FROM public.open_unreachable_report($1,$2,$3,'unreachable',24.79,85.01)",
+        [tA, s3Order, s3Rider],
+      );
+      expect(reported.rows[0]).toMatchObject({ status: 'ok', report_kind: 'unreachable' });
+      expect(reported.rows[0]?.cancel_due_at).not.toBeNull();
+
+      // A cross-tenant resolve is not found and writes nothing.
+      const crossResolve = await client.query<{ outcome: string }>(
+        `SELECT outcome FROM public.resolve_customer_unreachable(
+           $1,$2,$3,'owner','cancelled','unreachable','x',300,200,now(),false,true)`,
+        [tB, s3Order, s3Rider],
+      );
+      expect(crossResolve.rows[0]?.outcome).toBe('not_found');
+
+      const resolved = await client.query<{
+        outcome: string;
+        refund_amount: string;
+        rider_earning: string;
+      }>(
+        `SELECT outcome, refund_amount, rider_earning FROM public.resolve_customer_unreachable(
+           $1,$2,$3,'system','cancelled','unreachable','customer_unreachable',300,200,now(),false,true)`,
+        [tA, s3Order, s3Rider],
+      );
+      expect(resolved.rows[0]?.outcome).toBe('cancelled');
+      expect(Number(resolved.rows[0]?.refund_amount)).toBe(300);
+      expect(Number(resolved.rows[0]?.rider_earning)).toBe(50);
+
+      const s3Cancelled = await client.query<{
+        order_status: string;
+        cancelled_by: string;
+        cancellation_stage: number;
+        cancellation_fee_amount: string;
+        cancellation_refund_amount: string;
+        rider_earning: string;
+        payment_status: string;
+      }>(
+        `SELECT order_status, cancelled_by, cancellation_stage, cancellation_fee_amount,
+                cancellation_refund_amount, rider_earning, payment_status
+           FROM public.orders WHERE id = $1`,
+        [s3Order],
+      );
+      expect(s3Cancelled.rows[0]).toMatchObject({
+        order_status: 'cancelled',
+        cancelled_by: 'customer_unreachable',
+        cancellation_stage: 3,
+        payment_status: 'requires_refund',
+      });
+      expect(Number(s3Cancelled.rows[0]?.cancellation_fee_amount)).toBe(200);
+      expect(Number(s3Cancelled.rows[0]?.cancellation_refund_amount)).toBe(300);
+
+      const s3Return = await client.query<{ status: string; clock_started_at: Date | null }>(
+        'SELECT status, clock_started_at FROM public.order_returns WHERE order_id = $1',
+        [s3Order],
+      );
+      expect(s3Return.rows[0]?.status).toBe('pending');
+      expect(s3Return.rows[0]?.clock_started_at).not.toBeNull();
+
+      const s3Report = await client.query<{ status: string; resolved_by: string }>(
+        'SELECT status, resolved_by FROM public.order_unreachable_reports WHERE order_id = $1',
+        [s3Order],
+      );
+      expect(s3Report.rows[0]).toMatchObject({ status: 'cancelled', resolved_by: 'system' });
+
+      // COD unreachable sets the tenant prepaid flag and refunds nothing.
+      await client.query(
+        `UPDATE public.restaurant_settings_v2 SET cod_enabled = true WHERE restaurant_id = $1`,
+        [tA],
+      );
+      const codOrder = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id, rider_earning, lat, lng,
+              restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('S3 COD', '9000003002', 'Addr', '[]'::jsonb, 550, 50, 'cod', 'pending',
+                   'out_for_delivery', $1, 50, 24.79, 85.01, $2, now(), false)
+           RETURNING id`,
+          [s3Rider, tA],
+        )
+      ).rows[0].id;
+      await client.query(
+        'SELECT public.record_customer_call($1,$2,$3,24.79,85.01,false)',
+        [tA, codOrder, s3Rider],
+      );
+      await client.query(
+        "SELECT public.open_unreachable_report($1,$2,$3,'unreachable',24.79,85.01)",
+        [tA, codOrder, s3Rider],
+      );
+      const codResolved = await client.query<{ outcome: string }>(
+        `SELECT outcome FROM public.resolve_customer_unreachable(
+           $1,$2,$3,'system','cancelled','unreachable','customer_unreachable',300,200,now(),true,true)`,
+        [tA, codOrder, s3Rider],
+      );
+      expect(codResolved.rows[0]?.outcome).toBe('cancelled');
+      const codRow = await client.query<{
+        cancellation_refund_amount: string;
+        cancellation_fee_amount: string;
+        payment_status: string;
+      }>(
+        'SELECT cancellation_refund_amount, cancellation_fee_amount, payment_status FROM public.orders WHERE id = $1',
+        [codOrder],
+      );
+      expect(Number(codRow.rows[0]?.cancellation_refund_amount)).toBe(0);
+      expect(Number(codRow.rows[0]?.cancellation_fee_amount)).toBe(0);
+      expect(codRow.rows[0]?.payment_status).not.toBe('requires_refund');
+      const flagged = await client.query<{ prepaid_only: boolean }>(
+        'SELECT prepaid_only FROM public.customers WHERE restaurant_id = $1 AND phone = $2',
+        [tA, '9000003002'],
+      );
+      expect(flagged.rows[0]?.prepaid_only).toBe(true);
+
+      // Leave-at-door closes a prepaid order with proof; COD is refused.
+      await client.query(
+        `INSERT INTO public.restaurant_settings_v2 (restaurant_id, cod_enabled, leave_at_door_enabled)
+         VALUES ($1, true, true)
+         ON CONFLICT (restaurant_id) DO UPDATE
+           SET cod_enabled = true, leave_at_door_enabled = true`,
+        [tA],
+      );
+      const leaveOrder = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id, rider_earning, lat, lng,
+              restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('S3 Leave', '9000003003', 'Addr', '[]'::jsonb, 550, 50, 'online', 'paid',
+                   'out_for_delivery', $1, 50, 24.79, 85.01, $2, now(), false)
+           RETURNING id`,
+          [s3Rider, tA],
+        )
+      ).rows[0].id;
+      await client.query(
+        'SELECT public.deliver_order_leave_at_door($1,$2,$3,24.79,85.01)',
+        [tA, leaveOrder, s3Rider],
+      );
+      const leaveRow = await client.query<{
+        order_status: string;
+        leave_at_door_lat: string;
+        rider_earning: string;
+      }>(
+        'SELECT order_status, leave_at_door_lat, rider_earning FROM public.orders WHERE id = $1',
+        [leaveOrder],
+      );
+      expect(leaveRow.rows[0]?.order_status).toBe('delivered');
+      expect(Number(leaveRow.rows[0]?.leave_at_door_lat)).toBeCloseTo(24.79);
+      expect(Number(leaveRow.rows[0]?.rider_earning)).toBe(50);
+
+      const codLeaveOrder = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id, rider_earning, lat, lng,
+              restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('S3 COD leave', '9000003004', 'Addr', '[]'::jsonb, 550, 50, 'cod', 'pending',
+                   'out_for_delivery', $1, 50, 24.79, 85.01, $2, now(), false)
+           RETURNING id`,
+          [s3Rider, tA],
+        )
+      ).rows[0].id;
+      await expect(
+        client.query('SELECT public.deliver_order_leave_at_door($1,$2,$3,24.79,85.01)', [
+          tA,
+          codLeaveOrder,
+          s3Rider,
+        ]),
+      ).rejects.toThrow(/prepaid only/i);
     } finally {
       await client.end().catch(() => {});
       await pg.stop().catch(() => {});

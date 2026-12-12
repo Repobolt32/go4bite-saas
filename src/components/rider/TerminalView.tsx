@@ -9,6 +9,7 @@ import OrderBroadcast from './OrderBroadcast';
 import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
 import PickupCodeEntry from './PickupCodeDisplay';
+import UnreachableControls, { type ActiveUnreachableReport } from './UnreachableControls';
 import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
@@ -40,6 +41,9 @@ interface ActiveOrder {
   batch_index: number | null;
   rider_accepted_at?: string | null;
   delivery_code_required?: boolean | null;
+  payment_method?: string | null;
+  leave_at_door_enabled?: boolean | null;
+  unreachable_report?: ActiveUnreachableReport | null;
 }
 
 
@@ -154,8 +158,17 @@ export default function TerminalView({
   const displayStops = (stops: ActiveOrder[]): ActiveOrder[] =>
     hasRiderPos ? [...stops].sort(byDistanceToRider) : stops;
 
-  const firstBatchStopUndelivered = isBatchTrip
-    ? tripStops.find(s => s.batch_index === 1)?.order_status !== 'delivered'
+  const firstBatchStop = isBatchTrip
+    ? tripStops.find((s) => s.batch_index === 1)
+    : undefined;
+  const firstBatchStopUndelivered =
+    isBatchTrip && firstBatchStop?.order_status !== 'delivered'
+      ? !(firstBatchStop?.unreachable_report?.status === 'open' &&
+          firstBatchStop?.unreachable_report?.reported_at)
+      : false;
+
+  const survivorDelivered = isBatchTrip
+    ? tripStops.find((s) => s.batch_index === 2)?.order_status === 'delivered'
     : false;
 
   const batchDisplayStops = isBatchTrip ? displayStops(tripStops) : [];
@@ -229,36 +242,45 @@ export default function TerminalView({
       )}
 
       {order.order_status === 'out_for_delivery' && (
-        isBatch ? (
-          <button
-            onClick={() => setConfirmingOrderId(order.id)}
-            disabled={actionLoading || (isBatch && order.batch_index === 2 && !!firstBatchStopUndelivered)}
-            title={isBatch && order.batch_index === 2 && firstBatchStopUndelivered ? 'Finish stop 1 first' : undefined}
-            className="w-full py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-          >
-            <CheckCircle size={16} /> Delivered
-          </button>
-        ) : (
-          <div className="flex gap-3">
-            <a
-              href={order.lat != null && order.lng != null
-                ? buildGoogleMapsDirUrl({ lat: order.lat, lng: order.lng })
-                : '#'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex-1 py-4 bg-[#252525] border border-[#363636] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2"
-            >
-              <Navigation size={16} /> Navigate
-            </a>
+        <>
+          <UnreachableControls
+            order={order}
+            riderId={riderId}
+            sessionToken={sessionToken}
+            survivorDelivered={survivorDelivered}
+            onRefresh={onPickupVerified ?? (() => undefined)}
+          />
+          {isBatch ? (
             <button
               onClick={() => setConfirmingOrderId(order.id)}
-              disabled={actionLoading}
-              className="flex-1 py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+              disabled={actionLoading || (isBatch && order.batch_index === 2 && !!firstBatchStopUndelivered)}
+              title={isBatch && order.batch_index === 2 && firstBatchStopUndelivered ? 'Finish stop 1 first' : undefined}
+              className="w-full py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
             >
               <CheckCircle size={16} /> Delivered
             </button>
-          </div>
-        )
+          ) : (
+            <div className="flex gap-3">
+              <a
+                href={order.lat != null && order.lng != null
+                  ? buildGoogleMapsDirUrl({ lat: order.lat, lng: order.lng })
+                  : '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-4 bg-[#252525] border border-[#363636] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2"
+              >
+                <Navigation size={16} /> Navigate
+              </a>
+              <button
+                onClick={() => setConfirmingOrderId(order.id)}
+                disabled={actionLoading}
+                className="flex-1 py-4 bg-[#3AB757] hover:bg-[#2b9241] text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+              >
+                <CheckCircle size={16} /> Delivered
+              </button>
+            </div>
+          )}
+        </>
       )}
     </>
   );

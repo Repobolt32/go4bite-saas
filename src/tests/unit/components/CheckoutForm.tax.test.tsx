@@ -83,6 +83,10 @@ vi.mock('@/app/actions/restaurantProfileActions', () => ({
 
 vi.mock('@/app/actions/checkoutBootstrapActions', () => ({
   getCheckoutBootstrap: () => mocks.mockGetCheckoutBootstrap(),
+  getPhoneOrderEligibility: vi.fn().mockResolvedValue({
+    success: true,
+    data: { codEnabled: true, prepaidOnly: false, codAllowed: true },
+  }),
 }));
 
 const TAX_FEE_CONFIG = { perKmRate: 12 };
@@ -240,26 +244,50 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
     });
   });
 
-  it('VC-5: COD button visibility follows NEXT_PUBLIC_ENABLE_COD flag', async () => {
+  it('S3: hides COD when the tenant bootstrap disables it', async () => {
     mocks.mockGetPublicCheckoutConfig.mockResolvedValue({
       success: true,
       data: { taxEnabled: false, gstRate: 5 },
     });
+    mocks.mockGetCheckoutBootstrap.mockResolvedValue({
+      success: true,
+      data: {
+        payment: { onlinePayEnabled: true, keyId: 'rzp_test_cod_off' },
+        codEnabled: false,
+        tax: { taxEnabled: false, gstRate: 5 },
+        offers: [],
+      },
+    });
 
-    // Case A: Flag unset/empty -> COD button absent
     vi.resetModules();
-    vi.stubEnv('NEXT_PUBLIC_ENABLE_COD', '');
     const { default: CheckoutFormUnset } = await import('@/components/CheckoutForm');
-    const { unmount: unmountUnset } = render(<CheckoutFormUnset feeConfig={TAX_FEE_CONFIG} />);
-    expect(screen.queryByText('Cash on Delivery')).toBeNull();
-    unmountUnset();
+    render(<CheckoutFormUnset feeConfig={TAX_FEE_CONFIG} />);
 
-    // Case B: Flag 'true' -> COD button present
+    await waitFor(() => {
+      expect(mocks.mockGetCheckoutBootstrap).toHaveBeenCalled();
+      expect(screen.queryByText('Cash on Delivery')).toBeNull();
+    });
+  });
+
+  it('S3: shows COD when the tenant bootstrap enables it', async () => {
+    mocks.mockGetPublicCheckoutConfig.mockResolvedValue({
+      success: true,
+      data: { taxEnabled: false, gstRate: 5 },
+    });
+    mocks.mockGetCheckoutBootstrap.mockResolvedValue({
+      success: true,
+      data: {
+        payment: { onlinePayEnabled: true, keyId: 'rzp_test_cod_on' },
+        codEnabled: true,
+        tax: { taxEnabled: false, gstRate: 5 },
+        offers: [],
+      },
+    });
+
     vi.resetModules();
-    vi.stubEnv('NEXT_PUBLIC_ENABLE_COD', 'true');
     const { default: CheckoutFormSet } = await import('@/components/CheckoutForm');
     render(<CheckoutFormSet feeConfig={TAX_FEE_CONFIG} />);
-    expect(screen.getByText('Cash on Delivery')).toBeInTheDocument();
+    await screen.findByText('Cash on Delivery');
   });
 
   it('T4.3: CheckoutForm mount triggers exactly 1 bootstrap action and derives rendered bill from payload', async () => {

@@ -107,12 +107,14 @@ function installPermissiveDb() {
       };
     }
     return {
-      select: () => ({
-        eq: () => ({
-          maybeSingle: () => Promise.resolve({ data: null, error: null }),
-          single: () => Promise.resolve({ data: null, error: null }),
-        }),
-      }),
+      select: () => {
+        const chain: Record<string, unknown> = {};
+        chain.eq = () => chain;
+        chain.in = () => Promise.resolve({ data: [], error: null });
+        chain.maybeSingle = () => Promise.resolve({ data: null, error: null });
+        chain.single = () => Promise.resolve({ data: null, error: null });
+        return chain;
+      },
     };
   });
 }

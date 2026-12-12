@@ -17,6 +17,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/unreachable-sla",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/reconcile-webhook-events",
       "schedule": "0 3 * * *"
     },

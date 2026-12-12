@@ -14,6 +14,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { printReceipt, canPrint, PRINT_SKIPPED } from '@/lib/printing/client';
 import OrderCard from './OrderCard';
 import ReturnPenaltyControl from './ReturnPenaltyControl';
+import UnreachableReportsPanel from './UnreachableReportsPanel';
 import OnlineToggle from './OnlineToggle';
 import RiderPayoutsPanel from './RiderPayoutsPanel';
 import PlanUsageBanner from './PlanUsageBanner';
@@ -537,6 +538,9 @@ export default function OwnerDashboardClient({
 
       {/* Plan usage meter — advisory; renders nothing if usage is unavailable */}
       <PlanUsageBanner />
+
+      {/* S3: informational customer-unreachable alerts (never approval-blocking) */}
+      <UnreachableReportsPanel />
 
       {/* Confirmed Orders (Bell Ringing) */}
       {confirmedOrders.length > 0 && (
