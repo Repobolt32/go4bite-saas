@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import {
+  runLegacyAuthGate,
+  runTokenMintGate,
+  runPaymentSecretGate,
+  runMembershipReadGate,
+  runReservedSlugGate,
+} from './lib/s4-gates.mjs';
 
 const root = process.cwd();
 
@@ -32,9 +39,16 @@ const TENANT_TABLES = [
   'rider_offer_rejections',
   // S2 settlement: rows are keyed (restaurant_id, rider_id, week_start).
   'rider_settlements',
+  // S4-02: memberships are tenant-owned; the switcher/revocation cross-tenant
+  // read is the auth module's named allowlist exception (see S4 gate below).
+  'restaurant_members',
   'taxes',
   'variations',
 ];
+
+// The auth module's switcher and password-change revocation read an account's
+// memberships across tenants. Every other access must go through tenantDb.
+const AUTH_MEMBERSHIP_ALLOWLIST = new Set(['src/app/actions/authActions.ts']);
 
 // Order-graph children that have no restaurant_id of their own. They are
 // scoped through the parent order, so the gate accepts an `order_id` predicate
@@ -146,6 +160,7 @@ check('R1: tenant-table reads/writes are filtered by restaurant_id (or the paren
     lines.forEach((line, index) => {
       const match = tablePattern.exec(line);
       if (!match || !isTenantTable(match[1])) return;
+      if (match[1] === 'restaurant_members' && AUTH_MEMBERSHIP_ALLOWLIST.has(rel)) return;
       const window = lines.slice(index, index + 10).join('\n');
       const isWrite = /\.(insert|upsert)\s*\(/.test(window);
       const scoped = PARENT_SCOPED_TABLES.includes(match[1])
@@ -170,6 +185,7 @@ check('R2: tenant-table inserts inject restaurant_id (or the parent order)', () 
     lines.forEach((line, index) => {
       const match = tablePattern.exec(line);
       if (!match || !isTenantTable(match[1])) return;
+      if (match[1] === 'restaurant_members' && AUTH_MEMBERSHIP_ALLOWLIST.has(rel)) return;
       const window = lines.slice(index, index + 10).join('\n');
       const isWrite = /\.(insert|upsert)\s*\(/.test(window);
       const scoped = PARENT_SCOPED_TABLES.includes(match[1])
@@ -299,6 +315,31 @@ check('R9: the tenant header name is defined exactly once', () => {
         /x-go4bite-tenant/.test(readFileSync(join(root, rel), 'utf8'))
     );
   assert.deepEqual(offenders, []);
+});
+
+check('S4-10: legacy auth tables and ADMIN_PASSWORD are never read by SaaS code', () => {
+  const offenders = runLegacyAuthGate(root);
+  assert.deepEqual(offenders, [], `legacy auth access in: ${offenders.join(', ')}`);
+});
+
+check('S4-10: admin/platform tokens are minted only by the auth module with every claim', () => {
+  const offenders = runTokenMintGate(root);
+  assert.deepEqual(offenders, [], `token minting violations: ${offenders.join(', ')}`);
+});
+
+check('S4-10: payment secret columns are accessed only by the payment-credentials module', () => {
+  const offenders = runPaymentSecretGate(root);
+  assert.deepEqual(offenders, [], `payment secret access in: ${offenders.join(', ')}`);
+});
+
+check('S4-10: cross-tenant membership reads are confined to the auth allowlist', () => {
+  const offenders = runMembershipReadGate(root);
+  assert.deepEqual(offenders, [], `membership access in: ${offenders.join(', ')}`);
+});
+
+check('S4-10: /platform is in the single reserved-slug definition', () => {
+  const offenders = runReservedSlugGate(root);
+  assert.deepEqual(offenders, [], `reserved-slug violations: ${offenders.join(', ')}`);
 });
 
 if (failures.length > 0) {
