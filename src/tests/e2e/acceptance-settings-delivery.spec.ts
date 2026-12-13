@@ -73,7 +73,7 @@ test('delivery settings: invalid cadence is rejected, valid save persists, DB re
   test.setTimeout(180_000);
 
   await context.addCookies([
-    { name: 'admin_session', value: await mintAdminToken(), domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+    { name: '__Host-admin_session', value: await mintAdminToken(), url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
   ]);
 
   await page.goto('/admin/settings?tab=delivery');

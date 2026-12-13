@@ -1,10 +1,48 @@
 ﻿import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import bcrypt from 'bcryptjs';
 import dotenv from 'dotenv';
 import path from 'path';
 import { normalizeTenantSlug } from '../../lib/tenantSlug';
 
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 dotenv.config({ path: path.resolve(__dirname, '../../../.env.e2e') });
+
+/**
+ * S4-11: the E2E fixture seeds account-based identities. Login specs fill the
+ * email and password fields at the tenant's slug-prefixed admin page, and the
+ * token helper mints from the account/membership epochs (never the retired
+ * global admin epoch).
+ */
+export const E2E_OWNER_EMAIL = (process.env.E2E_OWNER_EMAIL || 'e2e-owner@example.test')
+  .trim()
+  .toLowerCase();
+export const E2E_OWNER_PASSWORD =
+  process.env.E2E_OWNER_PASSWORD ||
+  process.env.ADMIN_PASSWORD ||
+  'E2E-Owner-Password-2026!';
+export const E2E_PLATFORM_EMAIL = (process.env.E2E_PLATFORM_EMAIL || 'e2e-platform@example.test')
+  .trim()
+  .toLowerCase();
+export const E2E_PLATFORM_PASSWORD =
+  process.env.E2E_PLATFORM_PASSWORD || 'E2E-Platform-Password-2026!';
+
+/** The deployment tenant's slug, derived the same way `ensureE2ETenant` does. */
+export function e2eTenantSlug(): string {
+  const slug =
+    normalizeTenantSlug(process.env.E2E_TENANT_SLUG) ??
+    normalizeTenantSlug(process.env.NEXT_PUBLIC_RESTO_ID);
+  if (!slug) {
+    throw new Error(
+      '[e2e-seed] cannot derive a tenant slug: set E2E_TENANT_SLUG or a slug-shaped NEXT_PUBLIC_RESTO_ID',
+    );
+  }
+  return slug;
+}
+
+/** Slug-prefixed admin path for browser navigation (S4 retires apex admin). */
+export function e2eAdminPath(target: string): string {
+  return `/${e2eTenantSlug()}${target.startsWith('/') ? target : `/${target}`}`;
+}
 
 export const SEED_CATEGORIES = [
   { id: 'e2e00000-0000-4000-8000-000000000001', name: 'E2E Starters', display_order: 1, is_active: true },
@@ -242,5 +280,94 @@ export async function ensureE2EMenu(supabase: SupabaseClient): Promise<boolean> 
   }
 
   return true;
+}
+
+export interface E2EAccountFixture {
+  tenant: E2ETenant;
+  accountId: string;
+}
+
+async function ensureAccount(
+  supabase: SupabaseClient,
+  email: string,
+  password: string,
+): Promise<string> {
+  const { data: existing, error: lookupError } = await supabase
+    .from('accounts')
+    .select('id')
+    .eq('email', email)
+    .maybeSingle();
+  if (lookupError) {
+    throw new Error(`[e2e-seed] account lookup failed for ${email}: ${lookupError.message}`);
+  }
+  if (existing?.id) {
+    // Keep the fixture password deterministic across runs; a stale hash from an
+    // older fixture must not break the login spec.
+    const { error: updateError } = await supabase
+      .from('accounts')
+      .update({ status: 'active', password_hash: bcrypt.hashSync(password, 10) })
+      .eq('id', existing.id);
+    if (updateError) {
+      throw new Error(`[e2e-seed] account refresh failed for ${email}: ${updateError.message}`);
+    }
+    return existing.id as string;
+  }
+
+  const { data: inserted, error: insertError } = await supabase
+    .from('accounts')
+    .insert({ email, password_hash: bcrypt.hashSync(password, 10), status: 'active' })
+    .select('id')
+    .single();
+  if (insertError || !inserted) {
+    throw new Error(
+      `[e2e-seed] account seed failed for ${email}: ${insertError?.message ?? 'no row returned'}`,
+    );
+  }
+  return inserted.id as string;
+}
+
+/**
+ * Seeds the deployment tenant's owner account and an active owner membership.
+ * Idempotent: a re-run reuses the account and re-activates the membership.
+ */
+export async function ensureE2EOwner(supabase: SupabaseClient): Promise<E2EAccountFixture> {
+  const tenant = await ensureE2ETenant(supabase);
+  const accountId = await ensureAccount(supabase, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD);
+
+  const { error: memberError } = await supabase.from('restaurant_members').upsert(
+    {
+      restaurant_id: tenant.id,
+      account_id: accountId,
+      role: 'owner',
+      status: 'active',
+    },
+    { onConflict: 'restaurant_id,account_id' },
+  );
+  if (memberError) {
+    throw new Error(`[e2e-seed] owner membership seed failed: ${memberError.message}`);
+  }
+
+  return { tenant, accountId };
+}
+
+/**
+ * Seeds a platform operator account. The platform surface is independent of
+ * tenant admin identity: the account needs a `platform_admins` row.
+ */
+export async function ensureE2EPlatformAdmin(
+  supabase: SupabaseClient,
+): Promise<{ accountId: string }> {
+  const accountId = await ensureAccount(
+    supabase,
+    E2E_PLATFORM_EMAIL,
+    E2E_PLATFORM_PASSWORD,
+  );
+  const { error } = await supabase
+    .from('platform_admins')
+    .upsert({ account_id: accountId }, { onConflict: 'account_id' });
+  if (error) {
+    throw new Error(`[e2e-seed] platform admin seed failed: ${error.message}`);
+  }
+  return { accountId };
 }
 

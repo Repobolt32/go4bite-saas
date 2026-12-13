@@ -199,7 +199,7 @@ test.describe.serial('e2e order integrity', () => {
     const adminPage = await context.newPage();
     const adminToken = await mintAdminToken();
     await context.addCookies([
-      { name: 'admin_session', value: adminToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
     ]);
     await adminPage.goto('/admin/orders');
     const ownerCard = adminPage.locator('.glass-card', { hasText: `${TEST_PREFIX}_C` });

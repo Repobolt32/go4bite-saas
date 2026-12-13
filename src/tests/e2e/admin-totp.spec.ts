@@ -1,13 +1,12 @@
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import * as OTPAuth from 'otpauth';
+import { E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD } from './e2eMenuSeed';
 
 /**
  * VC-3.3 (E2E): End-to-end admin TOTP two-factor enrollment, two-step login,
  * recovery code login, recovery code single-use enforcement, and disable flow.
  */
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-password';
-
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseKey);
@@ -101,8 +100,9 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // Step 1: Initial Login with password (single-step when 2FA is disabled)
     // ------------------------------------------------------------------------
     await page.goto(loginUrl);
-    await page.waitForSelector('input[name="password"]', { timeout: 15000 });
-    await page.fill('input[name="password"]', ADMIN_PASSWORD);
+    await page.waitForSelector('input[name="email"]', { timeout: 15000 });
+    await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
+    await page.fill('input[name="password"]', E2E_OWNER_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
     await page.waitForURL(/\/admin\/orders/, { timeout: 20000 });
     await expect(page.getByRole('heading', { name: 'Owner Dashboard' })).toBeVisible({ timeout: 15000 });
@@ -120,7 +120,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
 
     // Confirm password prompt
     await page.waitForSelector('form input[type="password"]', { timeout: 15000 });
-    await page.fill('form input[type="password"]', ADMIN_PASSWORD);
+    await page.fill('form input[type="password"]', E2E_OWNER_PASSWORD);
     await page.click('button:has-text("Continue")');
 
     // Extract base32 secret displayed on screen
@@ -173,8 +173,9 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // ------------------------------------------------------------------------
     await page.context().clearCookies();
     await page.goto(loginUrl);
-    await page.waitForSelector('input[name="password"]', { timeout: 15000 });
-    await page.fill('input[name="password"]', ADMIN_PASSWORD);
+    await page.waitForSelector('input[name="email"]', { timeout: 15000 });
+    await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
+    await page.fill('input[name="password"]', E2E_OWNER_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
 
     // Verify 2FA challenge screen is displayed
@@ -192,8 +193,9 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // ------------------------------------------------------------------------
     await page.context().clearCookies();
     await page.goto(loginUrl);
-    await page.waitForSelector('input[name="password"]', { timeout: 15000 });
-    await page.fill('input[name="password"]', ADMIN_PASSWORD);
+    await page.waitForSelector('input[name="email"]', { timeout: 15000 });
+    await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
+    await page.fill('input[name="password"]', E2E_OWNER_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
 
     await expect(page.locator('input[name="totp"]')).toBeVisible({ timeout: 15000 });
@@ -210,8 +212,9 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // ------------------------------------------------------------------------
     await page.context().clearCookies();
     await page.goto(loginUrl);
-    await page.waitForSelector('input[name="password"]', { timeout: 15000 });
-    await page.fill('input[name="password"]', ADMIN_PASSWORD);
+    await page.waitForSelector('input[name="email"]', { timeout: 15000 });
+    await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
+    await page.fill('input[name="password"]', E2E_OWNER_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
 
     await expect(page.locator('input[name="totp"]')).toBeVisible({ timeout: 15000 });
@@ -231,8 +234,9 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // Log in using second recovery code (recoveryCodes[1])
     await page.context().clearCookies();
     await page.goto(loginUrl);
-    await page.waitForSelector('input[name="password"]', { timeout: 15000 });
-    await page.fill('input[name="password"]', ADMIN_PASSWORD);
+    await page.waitForSelector('input[name="email"]', { timeout: 15000 });
+    await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
+    await page.fill('input[name="password"]', E2E_OWNER_PASSWORD);
     await page.click('button:has-text("Unlock Dashboard")');
 
     await expect(page.locator('input[name="totp"]')).toBeVisible({ timeout: 15000 });
@@ -252,7 +256,7 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // Fill disable form with password and unused recovery code (recoveryCodes[2])
     const disableForm = page.locator('form:has-text("Disable Two-Factor")');
     await expect(disableForm).toBeVisible({ timeout: 15000 });
-    await disableForm.locator('input[type="password"]').fill(ADMIN_PASSWORD);
+    await disableForm.locator('input[type="password"]').fill(E2E_OWNER_PASSWORD);
     await disableForm.locator('input[placeholder*="123456"]').fill(recoveryCodes[2]);
     await disableForm.locator('button[type="submit"]:has-text("Disable 2FA")').click();
 
@@ -267,13 +271,14 @@ test.describe('Admin TOTP & Recovery Codes flow', () => {
     // after the rapid sequence of 5 previous logins.
     await page.context().clearCookies();
     await page.goto(loginUrl);
-    await page.waitForSelector('input[name="password"]', { timeout: 15000 });
+    await page.waitForSelector('input[name="email"]', { timeout: 15000 });
 
     await expect.poll(
       async () => {
         const passwordInput = page.locator('input[name="password"]');
         if (await passwordInput.isVisible()) {
-          await passwordInput.fill(ADMIN_PASSWORD);
+          await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
+          await passwordInput.fill(E2E_OWNER_PASSWORD);
           await page.click('button:has-text("Unlock Dashboard")');
         }
         return page.url().includes('/admin/orders');

@@ -131,7 +131,7 @@ async function cartCount(page: Page): Promise<number> {
 async function loginAdmin(context: BrowserContext) {
   const token = await mintAdminToken();
   await context.addCookies([
-    { name: 'admin_session', value: token, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+    { name: '__Host-admin_session', value: token, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
   ]);
 }
 

@@ -1,6 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
+import {
+  E2E_OWNER_EMAIL,
+  E2E_OWNER_PASSWORD,
+  e2eAdminPath,
+} from './e2eMenuSeed';
 
 // Live-browser smoke for owner + rider flows. Real UI logins, no orders
 // created or mutated. The rider test uses a throwaway rider (created in
@@ -12,8 +17,6 @@ import bcrypt from 'bcryptjs';
 // applied to the target DB. This spec stays a no-mutation smoke (surfaces
 // load, solo state renders); merge-to-settlement coverage lives in
 // batch-posthoc-merge.spec.ts.
-
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'test-admin-password';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -49,26 +52,27 @@ test.afterAll(async () => {
   }
 });
 
+async function loginAsOwner(page: import('@playwright/test').Page): Promise<void> {
+  await page.goto(e2eAdminPath('/admin/login'));
+  await page.waitForSelector('input[name="email"]', { timeout: 15000 });
+  await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
+  await page.fill('input[name="password"]', E2E_OWNER_PASSWORD);
+  await page.click('button:has-text("Unlock Dashboard")');
+  await page.waitForURL(`**${e2eAdminPath('/admin/orders')}`, { timeout: 20000 });
+}
+
 test.describe('Owner flow (live browser)', () => {
-  test('admin can log in and owner dashboard loads', async ({ page }) => {
+  test('admin can log in with email + password and owner dashboard loads', async ({ page }) => {
     test.setTimeout(60000);
-    await page.goto('/admin/login');
-    await page.waitForSelector('input[placeholder="••••••••"]', { timeout: 15000 });
-    await page.fill('input[placeholder="••••••••"]', ADMIN_PASSWORD);
-    await page.click('button:has-text("Unlock Dashboard")');
-    await page.waitForURL('/admin/orders', { timeout: 20000 });
+    await loginAsOwner(page);
     await page.waitForSelector('text=Owner Dashboard', { timeout: 15000 });
     await expect(page.locator('text=Owner Dashboard')).toBeVisible();
   });
 
   test('cancelled-orders surface loads', async ({ page }) => {
     test.setTimeout(60000);
-    await page.goto('/admin/login');
-    await page.waitForSelector('input[placeholder="••••••••"]', { timeout: 15000 });
-    await page.fill('input[placeholder="••••••••"]', ADMIN_PASSWORD);
-    await page.click('button:has-text("Unlock Dashboard")');
-    await page.waitForURL('/admin/orders', { timeout: 20000 });
-    const response = await page.goto('/admin/cancelled-orders');
+    await loginAsOwner(page);
+    const response = await page.goto(e2eAdminPath('/admin/cancelled-orders'));
     expect(response?.status()).toBe(200);
   });
 });

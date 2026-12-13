@@ -212,12 +212,12 @@ async function ownerPage(page: Page, q: string): Promise<void> {
   const adminToken = await mintAdminToken();
   await page.context().addCookies([
     {
-      name: 'admin_session',
+      name: '__Host-admin_session',
       value: adminToken,
-      domain: 'localhost',
-      path: '/',
+      url: 'http://localhost:3000',
       httpOnly: true,
-      sameSite: 'Lax',
+      secure: true,
+      sameSite: 'Strict',
     },
   ]);
   const response = await page.goto(`/admin/orders?q=${q}`);

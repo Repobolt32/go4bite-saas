@@ -1,24 +1,25 @@
 import { test, expect } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, setAdminSession } from './authTokens';
+import {
+  E2E_OWNER_EMAIL,
+  E2E_OWNER_PASSWORD,
+  e2eAdminPath,
+} from './e2eMenuSeed';
 
 /**
  * Phase 6b security (manual_testing.md Part 2: C-SEC-01..05).
  * - Anonymous client cannot read privileged tables or call privileged RPCs.
- * - Bumping the admin token epoch revokes a previously minted admin session.
+ * - Bumping the account/membership epoch revokes a previously minted admin
+ *   session (S4-02: the legacy global admin epoch no longer gates the SaaS
+ *   admin surface).
  * - Admin login brute force trips the 5/min rate limit.
- *
- * RUN THIS SPEC SOLO / LAST: bump_admin_session_version is GLOBAL — once it
- * runs, every admin token minted by any other spec (in the same window) is
- * dead until re-minted.
  */
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseServiceKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseServiceKey);
 const anon: SupabaseClient = createClient(supabaseUrl, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '');
-
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
 test.describe.serial('e2e security / anon lockdown', () => {
   test('C-SEC-01 anon client denied on privileged tables', async () => {
@@ -57,35 +58,56 @@ test.describe.serial('e2e security / anon lockdown', () => {
     expect(settle.error).toBeTruthy();
   });
 
-  test('C-SEC-04 bumping admin token epoch revokes the minted session', async ({ page }) => {
-    test.skip(!ADMIN_PASSWORD, 'requires ADMIN_PASSWORD');
+  test('C-SEC-04 bumping the membership epoch revokes the minted session', async ({ page }) => {
+    test.skip(!E2E_OWNER_PASSWORD, 'requires the seeded E2E owner');
     test.setTimeout(90000);
 
+    // S4-02: the token carries the membership epoch (`tv`). A logout or an
+    // account-wide revocation bumps it, and the next request re-reads it.
+    const { data: account } = await supabase
+      .from('accounts')
+      .select('id')
+      .eq('email', E2E_OWNER_EMAIL)
+      .maybeSingle();
+    expect(account?.id).toBeTruthy();
+    const { data: member, error: memberError } = await supabase
+      .from('restaurant_members')
+      .select('restaurant_id, token_version')
+      .eq('account_id', account!.id)
+      .eq('status', 'active')
+      .maybeSingle();
+    expect(memberError).toBeNull();
+    expect(member?.restaurant_id).toBeTruthy();
+
     const token = await mintAdminToken();
-    await page.context().addCookies([
-      { name: 'admin_session', value: token, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
-    ]);
-    await page.goto('/admin/orders');
+    await setAdminSession(page.context(), token);
+    await page.goto(e2eAdminPath('/admin/orders'));
     await page.waitForSelector('text=Owner Dashboard', { timeout: 30000 });
 
-    const { error } = await supabase.rpc('bump_admin_session_version');
+    const { error } = await supabase
+      .from('restaurant_members')
+      .update({ token_version: (member!.token_version as number) + 1 })
+      .eq('restaurant_id', member!.restaurant_id)
+      .eq('account_id', account!.id);
     expect(error, error?.message).toBeNull();
 
     await page.reload();
-    await page.waitForURL(/\/admin\/(login|orders)/, { timeout: 30000 }).catch(() => {});
+    await expect(page).toHaveURL(new RegExp(`${e2eAdminPath('/admin/login')}$`), {
+      timeout: 30000,
+    });
     await expect(page.locator('text=Owner Dashboard')).toHaveCount(0);
-    await expect(page).toHaveURL(/\/admin\/login/);
   });
 
   test('C-SEC-05 admin login brute force trips the rate limit', async ({ page }) => {
-    test.skip(!ADMIN_PASSWORD, 'requires ADMIN_PASSWORD');
+    test.skip(!E2E_OWNER_PASSWORD, 'requires the seeded E2E owner');
     test.setTimeout(120000);
 
-    await page.goto('/admin/login');
-    await page.waitForSelector('input[placeholder="••••••••"]', { timeout: 15000 });
+    await page.goto(e2eAdminPath('/admin/login'));
+    await page.waitForSelector('input[name="email"]', { timeout: 15000 });
+    await page.fill('input[name="email"]', E2E_OWNER_EMAIL);
 
     for (let i = 0; i < 6; i++) {
-      await page.fill('input[placeholder="••••••••"]', 'definitely-wrong-password');
+      await page.fill('input[name="password"]', 'definitely-wrong-password');
       await page.click('button:has-text("Unlock Dashboard")');
       const limited = page.getByText(/Too many login attempts/i);
       if (await limited.isVisible().catch(() => false)) break;

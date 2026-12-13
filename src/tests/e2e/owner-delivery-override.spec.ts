@@ -49,7 +49,7 @@ async function seedOrder(customerSuffix: string): Promise<{ orderId: string; cus
 async function loginAsAdmin(context: import('@playwright/test').BrowserContext): Promise<void> {
   const token = await mintAdminToken();
   await context.addCookies([
-    { name: 'admin_session', value: token, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+    { name: '__Host-admin_session', value: token, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
   ]);
 }
 

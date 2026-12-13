@@ -25,6 +25,7 @@ export default defineConfig({
         'src/tests/e2e/cod-cancel-window.spec.ts',
         'src/tests/e2e/checkout-blocked-order.spec.ts',
         'src/tests/e2e/owner-rider-smoke.spec.ts',
+        'src/tests/e2e/platform-provisioning.smoke.spec.ts',
         'src/tests/e2e/razorpay-csp.spec.ts',
       ],
       use: { ...devices['Desktop Chrome'] },
