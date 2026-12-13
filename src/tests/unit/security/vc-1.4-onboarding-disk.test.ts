@@ -1,4 +1,10 @@
 // @vitest-environment node
+/**
+ * VC-1.4 (retired by S4-06): the legacy onboarding action wrote
+ * `onboarding/<slug>.json` to disk. The path is retired, so the strongest
+ * invariant is now that it writes nothing at all — not even sanitized
+ * metadata — and therefore cannot leak credentials to the filesystem.
+ */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const fsMocks = vi.hoisted(() => ({
@@ -7,25 +13,12 @@ const fsMocks = vi.hoisted(() => ({
 }));
 vi.mock('node:fs/promises', () => fsMocks);
 
-const clientMocks = vi.hoisted(() => ({
-  upsert: vi.fn().mockReturnThis(),
-  insert: vi.fn().mockReturnThis(),
-  select: vi.fn().mockReturnThis(),
-  eq: vi.fn().mockReturnThis(),
-  single: vi.fn().mockResolvedValue({ data: { id: 'cat-1' }, error: null }),
-  limit: vi.fn().mockReturnValue({ data: [] }),
-  maybeSingle: vi.fn().mockResolvedValue({ data: { id: 'global' }, error: null }),
-}));
-
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(() => ({ from: vi.fn(() => clientMocks) })),
-}));
-
+vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
 import { provisionRestaurant } from '@/app/actions/onboardingActions';
 
-describe('VC-1.4: Onboarding JSON on disk must not contain credentials', () => {
+describe('VC-1.4: retired onboarding writes no JSON (and no credentials) to disk', () => {
   const originalEnv = { ...process.env };
 
   beforeEach(() => {
@@ -41,7 +34,7 @@ describe('VC-1.4: Onboarding JSON on disk must not contain credentials', () => {
     process.env = { ...originalEnv };
   });
 
-  it('ensures onboarding/<slug>.json does NOT contain adminPassword, supabaseSecretKey, or credentials', async () => {
+  it('does not create onboarding/<slug>.json for a caller-supplied secret', async () => {
     const input = {
       slug: 'test-resto',
       name: 'Test Restaurant',
@@ -63,24 +56,10 @@ describe('VC-1.4: Onboarding JSON on disk must not contain credentials', () => {
     };
 
     const res = await provisionRestaurant(input, 'secure-setup-token-123');
-    expect(res.success).toBe(true);
 
-    expect(fsMocks.writeFile).toHaveBeenCalled();
-    const [writtenPath, writtenContent] = fsMocks.writeFile.mock.calls[0];
-    expect(writtenPath).toContain('test-resto.json');
-
-    const parsedJson = JSON.parse(writtenContent as string);
-
-    // Business Invariant: No credentials on server disk
-    expect(parsedJson.adminPassword).toBeUndefined();
-    expect(parsedJson.supabaseSecretKey).toBeUndefined();
-    expect(parsedJson.supabasePublishableKey).toBeUndefined();
-    expect(parsedJson.supabaseUrl).toBeUndefined();
-
-    // Non-secret metadata must remain preserved
-    expect(parsedJson.slug).toBe('test-resto');
-    expect(parsedJson.name).toBe('Test Restaurant');
-    expect(parsedJson.city).toBe('Bangalore');
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/retired/i);
+    expect(fsMocks.writeFile).not.toHaveBeenCalled();
+    expect(fsMocks.mkdir).not.toHaveBeenCalled();
   });
 });
-

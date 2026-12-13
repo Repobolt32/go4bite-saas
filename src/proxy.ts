@@ -1,12 +1,24 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { jwtVerify } from 'jose';
-import { JWT_ISSUER, ROLE_AUDIENCE, getJwtSecret, getRoleSecret } from '@/lib/jwtSecrets';
+import {
+  JWT_ISSUER,
+  PLATFORM_SESSION_COOKIE,
+  ROLE_AUDIENCE,
+  getJwtSecret,
+  getRoleSecret,
+} from '@/lib/jwtSecrets';
 import { FORGED_TENANT_HEADERS, TENANT_HEADER, normalizeTenantSlug } from '@/lib/tenantSlug';
 
 function assertSecretConfigured(): void {
   if (!process.env.JWT_ADMIN_SECRET && !process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET is not configured');
+  }
+}
+
+function assertPlatformSecretConfigured(): void {
+  if (!process.env.JWT_PLATFORM_SECRET && !process.env.JWT_SECRET) {
+    throw new Error('JWT_PLATFORM_SECRET is not configured');
   }
 }
 
@@ -32,6 +44,30 @@ async function isAdminToken(token: string): Promise<boolean> {
       const { payload } = await jwtVerify(token, getJwtSecret(), { algorithms: ['HS256'] });
       if (payload.iss || payload.aud) return false;
       return payload.role === 'admin';
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * S4-06: the platform surface is verified with its own key and audience. A
+ * tenant admin token copied into the platform cookie can never satisfy this.
+ */
+async function isPlatformToken(token: string): Promise<boolean> {
+  try {
+    const { payload } = await jwtVerify(token, getRoleSecret('platform'), {
+      algorithms: ['HS256'],
+      issuer: JWT_ISSUER,
+      audience: ROLE_AUDIENCE.platform,
+    });
+    return payload.role === 'platform';
+  } catch {
+    if (process.env.NODE_ENV === 'production') return false;
+    try {
+      const { payload } = await jwtVerify(token, getJwtSecret(), { algorithms: ['HS256'] });
+      if (payload.iss || payload.aud) return false;
+      return payload.role === 'platform';
     } catch {
       return false;
     }
@@ -64,7 +100,24 @@ export async function proxy(request: NextRequest) {
 
   const passThrough = () => NextResponse.next({ request: { headers: requestHeaders } });
 
-  // 1. Only protect the (rewritten) /admin surface
+  // 1. Protect the reserved /platform surface. Because `platform` is a
+  // reserved slug it never resolves as a tenant, so this path is served by the
+  // apex platform pages. Only the platform cookie + platform key are honoured.
+  if (pathname === '/platform' || pathname.startsWith('/platform/')) {
+    if (pathname !== '/platform/login') {
+      const session = request.cookies.get(PLATFORM_SESSION_COOKIE)?.value;
+      if (!session) {
+        return NextResponse.redirect(new URL('/platform/login', request.url));
+      }
+      assertPlatformSecretConfigured();
+      if (!(await isPlatformToken(session))) {
+        return NextResponse.redirect(new URL('/platform/login', request.url));
+      }
+    }
+    return passThrough();
+  }
+
+  // 2. Only protect the (rewritten) /admin surface
   if (effectivePath.startsWith('/admin')) {
     // Fast-path for E2E: skip auth entirely to remove flakiness in Playwright
     // runs. BUG-009: requires a DEDICATED allow env (E2E_ALLOWED) so one

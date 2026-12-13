@@ -1,11 +1,22 @@
 import { hkdfSync } from 'node:crypto';
 
-export type SessionRole = 'admin' | 'rider' | 'customer' | 'tracking';
+export type SessionRole = 'admin' | 'platform' | 'rider' | 'customer' | 'tracking';
 
 export const JWT_ISSUER = 'go4bite';
 
+/**
+ * Session cookies are host-only (`__Host-`) and role-specific. The proxy and
+ * the auth module must agree on the exact names, so they live here.
+ */
+export const ADMIN_SESSION_COOKIE = '__Host-admin_session';
+export const PLATFORM_SESSION_COOKIE = '__Host-platform_session';
+
 export const ROLE_AUDIENCE: Record<SessionRole, string> = {
   admin: 'go4bite:admin',
+  // S4-06: platform operator sessions are a separate audience and key, so a
+  // tenant admin token can never be replayed on the platform surface (or vice
+  // versa).
+  platform: 'go4bite:platform',
   rider: 'go4bite:rider',
   customer: 'go4bite:customer',
   tracking: 'go4bite:tracking',
@@ -13,6 +24,7 @@ export const ROLE_AUDIENCE: Record<SessionRole, string> = {
 
 const ROLE_SECRET_ENV: Record<SessionRole, string> = {
   admin: 'JWT_ADMIN_SECRET',
+  platform: 'JWT_PLATFORM_SECRET',
   rider: 'JWT_RIDER_SECRET',
   customer: 'JWT_CUSTOMER_SECRET',
   tracking: 'JWT_TRACKING_SECRET',
