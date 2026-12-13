@@ -16,6 +16,7 @@ vi.mock('next/navigation', () => ({
     prefetch: vi.fn(),
     replace: vi.fn(),
   }),
+  usePathname: () => '/spice-garden/admin/login',
 }));
 
 vi.mock('@/app/actions/authActions', () => ({
@@ -58,35 +59,31 @@ describe('Login & Change Password Autocomplete and Accessible Labels (VC-3.4)', 
   });
 
   describe('AdminLoginPage', () => {
-    it('renders password field, hidden username input, and preserved UI elements', async () => {
+    it('renders email and password fields with password-manager autocomplete hints', async () => {
       mockGetPublicLicenseState.mockResolvedValue({ locked: false, renewalPriceINR: null });
       render(<AdminLoginPage />);
 
       await waitFor(() => {
-        expect(screen.getByLabelText(/security password/i)).toBeInTheDocument();
+        expect(screen.getByLabelText(/^password$/i)).toBeInTheDocument();
       });
 
-      const passwordInput = screen.getByLabelText(/security password/i);
+      const emailInput = screen.getByLabelText(/^email$/i);
+      expect(emailInput).toHaveAttribute('name', 'email');
+      expect(emailInput).toHaveAttribute('type', 'email');
+      expect(emailInput).toHaveAttribute('autoComplete', 'username');
+      expect(emailInput).toHaveAttribute('id', 'admin-email');
+
+      const emailLabel = screen.getByText(/^email$/i);
+      expect(emailLabel).toHaveAttribute('for', 'admin-email');
+
+      const passwordInput = screen.getByLabelText(/^password$/i);
       expect(passwordInput).toHaveAttribute('name', 'password');
       expect(passwordInput).toHaveAttribute('autoComplete', 'current-password');
       expect(passwordInput).toHaveAttribute('id', 'admin-password');
       expect(passwordInput).toHaveAttribute('placeholder', '••••••••');
 
-      const label = screen.getByText(/security password/i);
+      const label = screen.getByText(/^password$/i);
       expect(label).toHaveAttribute('for', 'admin-password');
-
-      // Visually hidden username input for password managers
-      const usernameInput = document.querySelector('input[name="username"]');
-      expect(usernameInput).toBeInTheDocument();
-      expect(usernameInput).toHaveAttribute('name', 'username');
-      expect(usernameInput).toHaveAttribute('autoComplete', 'username');
-      expect(usernameInput).toHaveValue('owner');
-      expect(usernameInput).toHaveAttribute('readonly');
-      expect(usernameInput).toHaveAttribute('tabIndex', '-1');
-      expect(usernameInput).toHaveAttribute('aria-hidden', 'true');
-      expect(usernameInput).toHaveClass('sr-only');
-      expect(usernameInput).not.toHaveStyle({ display: 'none' });
-      expect(window.getComputedStyle(usernameInput!).display).not.toBe('none');
 
       // Preserved button text
       expect(screen.getByRole('button', { name: /unlock dashboard/i })).toBeInTheDocument();
@@ -102,10 +99,11 @@ describe('Login & Change Password Autocomplete and Accessible Labels (VC-3.4)', 
       render(<AdminLoginPage />);
 
       await waitFor(() => {
-        expect(screen.getByLabelText(/security password/i)).toBeInTheDocument();
+        expect(screen.getByLabelText(/^password$/i)).toBeInTheDocument();
       });
 
-      fireEvent.change(screen.getByLabelText(/security password/i), {
+      fireEvent.change(screen.getByLabelText(/^email$/i), { target: { value: 'owner@example.test' } });
+      fireEvent.change(screen.getByLabelText(/^password$/i), {
         target: { value: 'admin-password-123' },
       });
       fireEvent.click(screen.getByRole('button', { name: /unlock dashboard/i }));
@@ -138,10 +136,11 @@ describe('Login & Change Password Autocomplete and Accessible Labels (VC-3.4)', 
       render(<AdminLoginPage />);
 
       await waitFor(() => {
-        expect(screen.getByLabelText(/security password/i)).toBeInTheDocument();
+        expect(screen.getByLabelText(/^password$/i)).toBeInTheDocument();
       });
 
-      fireEvent.change(screen.getByLabelText(/security password/i), {
+      fireEvent.change(screen.getByLabelText(/^email$/i), { target: { value: 'owner@example.test' } });
+      fireEvent.change(screen.getByLabelText(/^password$/i), {
         target: { value: 'admin-password-123' },
       });
       fireEvent.click(screen.getByRole('button', { name: /unlock dashboard/i }));

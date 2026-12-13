@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { login } from '@/app/actions/authActions';
 import { verifyAdminSecondFactor } from '@/app/actions/totpActions';
 import { getPublicLicenseState } from '@/app/actions/licenseActions';
@@ -10,7 +10,20 @@ import { motion } from 'framer-motion';
 import { Lock, Loader2, ArrowRight, Pizza, Eye, EyeOff, ShieldCheck, KeyRound, ArrowLeft } from 'lucide-react';
 import { restaurant } from '../../../../config/restaurant';
 
+/**
+ * Keep the tenant segment in auth redirects. The browser path is
+ * `/<slug>/admin/login`, so the post-login destination must be
+ * `/<slug>/admin/orders` — a root-relative `/admin/orders` would drop the
+ * tenant under the rewrite model.
+ */
+function tenantAdminPath(pathname: string | null, target: string): string {
+  const first = (pathname ?? '').split('/').filter(Boolean)[0];
+  if (first && first !== 'admin') return `/${first}${target}`;
+  return target;
+}
+
 export default function AdminLoginPage() {
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -23,6 +36,8 @@ export default function AdminLoginPage() {
   const [twoFactorCode, setTwoFactorCode] = useState('');
 
   const router = useRouter();
+  const pathname = usePathname();
+  const ordersPath = tenantAdminPath(pathname, '/admin/orders');
 
   useEffect(() => {
     getPublicLicenseState().then(s => setLocked(s.locked)).catch(() => setLocked(false));
@@ -34,7 +49,7 @@ export default function AdminLoginPage() {
     setError('');
 
     try {
-      const result = await login(password);
+      const result = await login(email, password);
       if (result.success) {
         if (result.data?.requiresTotp && result.data.challengeToken) {
           setChallengeToken(result.data.challengeToken);
@@ -43,7 +58,7 @@ export default function AdminLoginPage() {
           setLoading(false);
           return;
         }
-        router.push('/admin/orders');
+        router.push(ordersPath);
       } else {
         setError(result.error || 'Login failed');
         setLoading(false);
@@ -65,7 +80,7 @@ export default function AdminLoginPage() {
     try {
       const result = await verifyAdminSecondFactor(challengeToken, twoFactorCode);
       if (result.success) {
-        router.push('/admin/orders');
+        router.push(ordersPath);
       } else {
         setError(result.error || 'Verification failed');
         setLoading(false);
@@ -111,7 +126,7 @@ export default function AdminLoginPage() {
             Resto<span className="text-primary italic">Admin</span>
           </h1>
           <p className="text-gray-500 font-medium tracking-wide">
-            {challengeToken ? 'Verify your identity to proceed.' : 'Enter the secret key to access the terminal.'}
+            {challengeToken ? 'Verify your identity to proceed.' : 'Sign in with your account for this restaurant.'}
           </p>
         </div>
 
@@ -297,19 +312,27 @@ export default function AdminLoginPage() {
           /* Step 1: Password entry */
           <div className="bg-white/[0.03] backdrop-blur-2xl border border-white/10 p-8 rounded-[2.5rem] shadow-2xl">
             <form onSubmit={handleSubmit} className="space-y-6">
-              <input
-                type="text"
-                name="username"
-                autoComplete="username"
-                defaultValue="owner"
-                readOnly
-                tabIndex={-1}
-                aria-hidden="true"
-                className="sr-only"
-              />
+              <div className="space-y-2">
+                <label htmlFor="admin-email" className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-1">
+                  Email
+                </label>
+                <input
+                  id="admin-email"
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  autoFocus
+                  aria-label="Email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="owner@restaurant.com"
+                  className="w-full px-4 py-4 bg-white/[0.02] border border-white/5 rounded-2xl text-white placeholder:text-gray-700 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50 transition-all"
+                  required
+                />
+              </div>
               <div className="space-y-2">
                 <label htmlFor="admin-password" className="block text-[10px] font-black uppercase tracking-[0.2em] text-gray-500 ml-1">
-                  Security Password
+                  Password
                 </label>
                 <div className="relative group">
                   <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-primary transition-colors" size={20} />
@@ -317,8 +340,7 @@ export default function AdminLoginPage() {
                     id="admin-password"
                     name="password"
                     autoComplete="current-password"
-                    autoFocus
-                    aria-label="Security Password"
+                    aria-label="Password"
                     type={inputType}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

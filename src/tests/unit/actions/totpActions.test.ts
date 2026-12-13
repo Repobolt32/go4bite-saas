@@ -57,14 +57,43 @@ vi.mock('@/lib/tenant', async (importOriginal) => {
   };
 });
 
+const ACCOUNT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
 const authMocks = vi.hoisted(() => ({
   signAdminSession: vi.fn().mockResolvedValue('admin_token_jwt_2026'),
-  verifyAdminSession: vi.fn().mockResolvedValue({ success: true, session: { role: 'admin' } }),
+  verifyAdminSession: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
   signAdminSession: authMocks.signAdminSession,
   verifyAdminSession: authMocks.verifyAdminSession,
+}));
+
+const membershipState = vi.hoisted(() => ({
+  tokenVersion: 2,
+  updates: [] as Array<Record<string, unknown>>,
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: () => ({
+    select: () => ({
+      eq: () => ({
+        maybeSingle: async () => ({
+          data: { role: 'owner', status: 'active', token_version: membershipState.tokenVersion },
+          error: null,
+        }),
+      }),
+    }),
+    update: (_table: string, patch: Record<string, unknown>) => ({
+      eq: async () => {
+        membershipState.updates.push(patch);
+        if (typeof patch.token_version === 'number') {
+          membershipState.tokenVersion = patch.token_version;
+        }
+        return { error: null };
+      },
+    }),
+  }),
 }));
 
 vi.mock('@/lib/license', () => ({
@@ -99,7 +128,7 @@ type MockFilter = {
 let tableData: {
   owner_totp: Record<string, Record<string, unknown>>;
   owner_recovery_codes: Array<{ id: string; restaurant_id: string; code_hash: string; used_at: string | null }>;
-  owner_credentials?: Record<string, unknown> | null;
+  account: Record<string, unknown> | null;
 };
 
 const rpcMocks = vi.hoisted(() => ({
@@ -210,8 +239,11 @@ function createQueryBuilder(tableName: string) {
       return { data: tableData.owner_recovery_codes, error: null };
     }
 
-    if (tableName === 'owner_credentials') {
-      return { data: tableData.owner_credentials ?? null, error: null };
+    if (tableName === 'accounts') {
+      if (updatePayload && tableData.account) {
+        Object.assign(tableData.account, updatePayload);
+      }
+      return { data: tableData.account, error: null };
     }
 
     return { data: null, error: null };
@@ -283,11 +315,28 @@ describe('totpActions (VC-3.3)', () => {
     tableData = {
       owner_totp: {},
       owner_recovery_codes: [],
-      owner_credentials: null,
+      account: {
+        id: ACCOUNT_ID,
+        email: 'owner@example.test',
+        password_hash: '$2a$10$mockedbcryptpasswordhash12345',
+        token_version: 4,
+        status: 'active',
+      },
     };
 
+    membershipState.tokenVersion = 2;
+    membershipState.updates = [];
+
     authMocks.signAdminSession.mockResolvedValue('admin_token_jwt_2026');
-    authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    authMocks.verifyAdminSession.mockResolvedValue({
+      success: true,
+      session: {
+        role: 'admin',
+        accountId: ACCOUNT_ID,
+        tenantId: TENANT_A.id,
+        memberRole: 'owner',
+      },
+    });
 
     throttleMocks.consumeAuthAttempt.mockResolvedValue({
       allowed: true,
@@ -318,7 +367,7 @@ describe('totpActions (VC-3.3)', () => {
     it('when 2FA is OFF (no owner_totp or unconfirmed), returns single-step success and sets admin cookie', async () => {
       tableData.owner_totp = {};
 
-      const res = await login(TEST_PASSWORD);
+      const res = await login('owner@example.test', TEST_PASSWORD);
 
       expect(res.success).toBe(true);
       expect(res.data).toBeUndefined();
@@ -338,7 +387,7 @@ describe('totpActions (VC-3.3)', () => {
         last_used_step: 100,
       };
 
-      const res = await login(TEST_PASSWORD);
+      const res = await login('owner@example.test', TEST_PASSWORD);
 
       expect(res.success).toBe(true);
       expect(res.data?.requiresTotp).toBe(true);
@@ -363,7 +412,7 @@ describe('totpActions (VC-3.3)', () => {
         last_used_step: -1,
       };
 
-      const challengeToken = await signTotpChallenge(TENANT_A.id);
+      const challengeToken = await signTotpChallenge(TENANT_A.id, ACCOUNT_ID);
       const totp = new OTPAuth.TOTP({
         issuer: 'Go4Bite',
         label: 'owner',
@@ -405,7 +454,7 @@ describe('totpActions (VC-3.3)', () => {
       // RPC returns false (replay rejected in DB)
       rpcMocks.consume_totp_step.mockResolvedValue({ data: false, error: null });
 
-      const challengeToken = await signTotpChallenge(TENANT_A.id);
+      const challengeToken = await signTotpChallenge(TENANT_A.id, ACCOUNT_ID);
       const totp = new OTPAuth.TOTP({
         issuer: 'Go4Bite',
         label: 'owner',
@@ -438,7 +487,7 @@ describe('totpActions (VC-3.3)', () => {
         { id: 'code-1', restaurant_id: TENANT_A.id, code_hash: codeHash, used_at: null },
       ];
 
-      const challengeToken1 = await signTotpChallenge(TENANT_A.id);
+      const challengeToken1 = await signTotpChallenge(TENANT_A.id, ACCOUNT_ID);
       const firstRes = await verifyAdminSecondFactor(challengeToken1, recoveryCode);
 
       expect(firstRes.success).toBe(true);
@@ -446,7 +495,7 @@ describe('totpActions (VC-3.3)', () => {
       expect(tableData.owner_recovery_codes[0].used_at).not.toBeNull();
 
       // Second attempt with same recovery code fails
-      const challengeToken2 = await signTotpChallenge(TENANT_A.id);
+      const challengeToken2 = await signTotpChallenge(TENANT_A.id, ACCOUNT_ID);
       const secondRes = await verifyAdminSecondFactor(challengeToken2, recoveryCode);
 
       expect(secondRes.success).toBe(false);
@@ -482,19 +531,19 @@ describe('totpActions (VC-3.3)', () => {
       ];
 
       // Tenant A's challenge token cannot be verified in Tenant B's context
-      const challengeA = await signTotpChallenge(TENANT_A.id);
+      const challengeA = await signTotpChallenge(TENANT_A.id, ACCOUNT_ID);
       tenantMocks.activeTenant = TENANT_B;
       const crossChallenge = await verifyAdminSecondFactor(challengeA, recoveryCode);
       expect(crossChallenge.success).toBe(false);
 
       // Tenant A's recovery code cannot unlock Tenant B even with B's challenge
-      const challengeB = await signTotpChallenge(TENANT_B.id);
+      const challengeB = await signTotpChallenge(TENANT_B.id, ACCOUNT_ID);
       const crossRecovery = await verifyAdminSecondFactor(challengeB, recoveryCode);
       expect(crossRecovery.success).toBe(false);
     });
 
     it('enforces throttling on second factor attempts (IP and global)', async () => {
-      const challengeToken = await signTotpChallenge(TENANT_A.id);
+      const challengeToken = await signTotpChallenge(TENANT_A.id, ACCOUNT_ID);
 
       throttleMocks.consumeAuthAttempt.mockImplementation(async (key: string) => {
         if (key.includes(':admin:totp:ip:')) {
@@ -614,7 +663,7 @@ describe('totpActions (VC-3.3)', () => {
       expect(res.data?.recoveryCodes).toHaveLength(8);
       expect(tableData.owner_totp[TENANT_A.id]?.confirmed_at).not.toBeNull();
       expect(tableData.owner_recovery_codes).toHaveLength(8);
-      expect(rpcMocks.bump_admin_session_version).toHaveBeenCalledOnce();
+      expect(membershipState.updates).toEqual([{ token_version: 3 }]);
       expect(authMocks.signAdminSession).toHaveBeenCalledOnce();
       expect(mockCookiesStore.set).toHaveBeenCalledWith(
         '__Host-admin_session',
@@ -682,7 +731,7 @@ describe('totpActions (VC-3.3)', () => {
       expect(tableData.owner_totp[TENANT_B.id]).toBeDefined();
       expect(tableData.owner_recovery_codes).toHaveLength(1);
       expect(tableData.owner_recovery_codes[0].restaurant_id).toBe(TENANT_B.id);
-      expect(rpcMocks.bump_admin_session_version).toHaveBeenCalledOnce();
+      expect(membershipState.updates).toEqual([{ token_version: 3 }]);
       expect(authMocks.signAdminSession).toHaveBeenCalledOnce();
       expect(mockCookiesStore.set).toHaveBeenCalled();
     });

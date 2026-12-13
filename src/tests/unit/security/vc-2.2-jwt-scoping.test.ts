@@ -21,14 +21,46 @@ vi.mock('next/headers', () => ({
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
-    from: () => ({
-      select: () => ({
-        eq: () => ({
-          single: async () => ({ data: mocks.rider, error: null }),
+    from: (table: string) => {
+      if (table === 'accounts') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { status: 'active', token_version: 0 },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({ data: mocks.rider, error: null }),
+          }),
+        }),
+      };
+    },
+  },
+}));
+
+vi.mock('@/lib/tenant', () => ({
+  requireTenant: async () => ({ id: 'tenant-1', slug: 'spice-garden', name: 'Spice Garden' }),
+  TenantResolutionError: class TenantResolutionError extends Error {},
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: () => ({
+    select: () => ({
+      eq: () => ({
+        maybeSingle: async () => ({
+          data: { role: 'owner', status: 'active', token_version: 0 },
+          error: null,
         }),
       }),
     }),
-  },
+  }),
 }));
 
 import {
@@ -82,7 +114,7 @@ describe('VC-2.2 role-scoped JWT secrets and claims', () => {
   it('accepts a correctly scoped admin token', async () => {
     mocks.cookieStore['__Host-admin_session'] = await mint(
       ADMIN_SECRET,
-      { role: 'admin' },
+      { role: 'admin', sub: 'acct-1', restaurant_id: 'tenant-1', tv: 0, atv: 0 },
       'go4bite:admin'
     );
     await expect(verifyAdminSession()).resolves.toMatchObject({ success: true });

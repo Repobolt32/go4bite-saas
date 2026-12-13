@@ -36,7 +36,7 @@ describe('proxy admin session verification', () => {
    * login was redirected back to /admin/login forever.
    */
   it('accepts the cookie minted by signAdminSession', async () => {
-    const token = await signAdminSession(0);
+    const token = await signAdminSession({ accountId: 'acct-1', tenantId: 'tenant-1', membershipTokenVersion: 0, accountTokenVersion: 0 });
     const nextSpy = vi.spyOn(NextResponse, 'next');
     const redirectSpy = vi.spyOn(NextResponse, 'redirect');
 
@@ -65,7 +65,7 @@ describe('proxy admin session verification', () => {
 
   it('honours the JWT_ADMIN_SECRET override on both sides', async () => {
     process.env.JWT_ADMIN_SECRET = 'dedicated-admin-secret-for-test';
-    const token = await signAdminSession(0);
+    const token = await signAdminSession({ accountId: 'acct-1', tenantId: 'tenant-1', membershipTokenVersion: 0, accountTokenVersion: 0 });
     const nextSpy = vi.spyOn(NextResponse, 'next');
     const redirectSpy = vi.spyOn(NextResponse, 'redirect');
 

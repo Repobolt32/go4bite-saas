@@ -395,12 +395,19 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     }
   };
 
-  const isLoginPage = pathname === '/admin/login';
+  // Under the rewrite model the browser path is /<slug>/admin/login.
+  const isLoginPage = pathname === '/admin/login' || pathname.endsWith('/admin/login');
   if (isLoginPage) return <>{children}</>;
+
+  // Keep the tenant segment in auth redirects.
+  const tenantPrefix = (() => {
+    const first = pathname.split('/').filter(Boolean)[0];
+    return first && first !== 'admin' ? `/${first}` : '';
+  })();
 
   const handleLogout = async () => {
     await logout();
-    router.push('/admin/login');
+    router.push(`${tenantPrefix}/admin/login`);
   };
 
   const menuItems = [

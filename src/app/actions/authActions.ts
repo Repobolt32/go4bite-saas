@@ -1,9 +1,10 @@
 'use server';
 
-import { createHash, timingSafeEqual } from 'crypto';
+import { createHash } from 'crypto';
 import { cookies, headers } from 'next/headers';
 import bcrypt from 'bcryptjs';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { signAdminSession, verifyAdminSession } from '@/lib/auth';
 import { signTotpChallenge } from '@/lib/totpChallenge';
 import { rateLimit } from '@/lib/rateLimit';
@@ -14,87 +15,160 @@ import {
   consumeAuthAttempt,
   clearAuthAttempts,
   tenantScopedThrottleKey,
+  ADMIN_LOGIN_ACCOUNT_POLICY,
   ADMIN_LOGIN_IP_POLICY,
   ADMIN_LOGIN_GLOBAL_POLICY,
 } from '@/lib/authThrottle';
-import { resolveAuthTenant } from '@/lib/authTenant';
+import { requireTenant, TenantResolutionError } from '@/lib/tenant';
 import { validatePasswordPolicy } from '@/lib/passwordPolicy';
 import { checkBreachedPassword } from '@/lib/breachedPassword';
 
-/**
- * Auth secrets are read per request, never at module scope.
- *
- * A module-scope read with an `||` fallback lets a deployment that is missing
- * ADMIN_PASSWORD accept a password hardcoded in this repository. A module-scope
- * `throw` is not an option either: CI runs `next build` without ADMIN_PASSWORD
- * (.github/workflows/build-apk.yml), which is why the fallbacks were added in
- * the first place. Reading here fails at request time and stays silent at build
- * time, satisfying both.
- */
-function getAuthConfig(): { jwtSecret: Uint8Array; adminPassword: string | null } | null {
-  const jwtSecret = process.env.JWT_SECRET;
-  if (!jwtSecret) return null;
-  return {
-    jwtSecret: new TextEncoder().encode(jwtSecret),
-    adminPassword: process.env.ADMIN_PASSWORD ?? null,
-  };
-}
-
-function timingSafePasswordCompare(a: string, b: string): boolean {
-  const hashA = createHash('sha256').update(a).digest();
-  const hashB = createHash('sha256').update(b).digest();
-  if (hashA.length !== hashB.length) return false;
-  return timingSafeEqual(hashA, hashB);
-}
+const INVALID_CREDENTIALS = 'Invalid email or password';
+const ADMIN_COOKIE = '__Host-admin_session';
 
 /**
- * Persisted owner hash (post-changePassword) takes precedence over the env
- * ADMIN_PASSWORD so a rotated password actually retires the old one.
- * Returns null when no verifier exists (config error upstream).
+ * A valid bcrypt hash used only to keep the response time for an unknown email
+ * indistinguishable from a wrong password. It is not a credential for any
+ * account.
  */
-export async function verifyOwnerPassword(
-  password: string,
-  envPassword?: string | null
-): Promise<boolean | null> {
-  const resolvedEnv = envPassword !== undefined ? envPassword : (process.env.ADMIN_PASSWORD ?? null);
-  const hash = await getOwnerPasswordHash();
-  if (hash) return bcrypt.compare(password, hash);
-  if (resolvedEnv) return timingSafePasswordCompare(password, resolvedEnv);
-  return null;
+const DUMMY_PASSWORD_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
 }
 
-async function getOwnerPasswordHash(): Promise<string | null> {
-  try {
-    const { data, error } = await supabaseAdmin
-      .from('owner_credentials')
-      .select('password_hash')
-      .eq('id', 'owner')
-      .maybeSingle();
-    // Table missing until `npx supabase db push` -> fall back to env password.
-    if (error) return null;
-    return data?.password_hash ?? null;
-  } catch {
-    return null;
+function adminConfigPresent(): boolean {
+  // signAdminSession throws when neither the dedicated admin key nor the base
+  // JWT secret is configured; fail with a config error instead of a 500.
+  return Boolean(process.env.JWT_ADMIN_SECRET || process.env.JWT_SECRET);
+}
+
+function hashedEmailKey(email: string): string {
+  return createHash('sha256').update(normalizeEmail(email)).digest('hex');
+}
+
+async function setAdminSessionCookie(token: string): Promise<void> {
+  const cookieStore = await cookies();
+  cookieStore.set(ADMIN_COOKIE, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'strict',
+    maxAge: 60 * 60 * 24, // 24 hours
+    path: '/',
+  });
+}
+
+async function clearAdminSessionCookie(): Promise<void> {
+  const cookieStore = await cookies();
+  cookieStore.delete(ADMIN_COOKIE);
+  // Best-effort cleanup of the retired cookie; it is never read for auth.
+  cookieStore.delete('admin_session');
+}
+
+interface AccountRow {
+  id: string;
+  email: string;
+  password_hash: string;
+  token_version: number;
+  status: string;
+}
+
+interface MembershipRow {
+  role: string;
+  status: string;
+  token_version: number;
+}
+
+async function loadAccountByEmail(email: string): Promise<{
+  account: AccountRow | null;
+  error: boolean;
+}> {
+  const { data, error } = await supabaseAdmin
+    .from('accounts')
+    .select('id, email, password_hash, token_version, status')
+    .eq('email', normalizeEmail(email))
+    .maybeSingle();
+  if (error) return { account: null, error: true };
+  return { account: (data as AccountRow | null) ?? null, error: false };
+}
+
+async function loadAccountById(accountId: string): Promise<{
+  account: AccountRow | null;
+  error: boolean;
+}> {
+  const { data, error } = await supabaseAdmin
+    .from('accounts')
+    .select('id, email, password_hash, token_version, status')
+    .eq('id', accountId)
+    .maybeSingle();
+  if (error) return { account: null, error: true };
+  return { account: (data as AccountRow | null) ?? null, error: false };
+}
+
+async function loadMembership(
+  tenantId: string,
+  accountId: string
+): Promise<{ member: MembershipRow | null; error: boolean }> {
+  const { data, error } = await tenantDb(tenantId)
+    .select('restaurant_members', 'role, status, token_version')
+    .eq('account_id', accountId)
+    .maybeSingle();
+  if (error) return { member: null, error: true };
+  return { member: (data as MembershipRow | null) ?? null, error: false };
+}
+
+/**
+ * Verify an account password against the live account row. Used by TOTP
+ * enrollment/disable, which re-authenticate the signed-in account rather than a
+ * deployment-wide env password.
+ */
+export async function verifyAccountPassword(
+  accountId: string,
+  password: string
+): Promise<boolean> {
+  if (!accountId || typeof password !== 'string' || password.length === 0) {
+    return false;
   }
+  const { account, error } = await loadAccountById(accountId);
+  if (error || !account || account.status !== 'active') return false;
+  return bcrypt.compare(password, account.password_hash);
 }
 
-export async function login(password: string) {
+/**
+ * Tenant email/password login. The account is global; the membership for the
+ * restaurant in the URL decides whether the login is allowed. Every failure
+ * mode (unknown email, wrong password, disabled account, missing/disabled
+ * membership, suspended restaurant) returns the same generic error and sets no
+ * cookie.
+ */
+export async function login(email: string, password: string) {
   try {
-    const config = getAuthConfig();
-    if (!config) {
-      logger.error('[login] Refusing login: JWT_SECRET is not configured');
+    if (!adminConfigPresent()) {
+      logger.error('[login] Refusing login: JWT secret is not configured');
       return { success: false, error: 'Server configuration error' };
     }
 
-    if (typeof password !== 'string' || password.length === 0) {
-      return { success: false, error: 'Invalid password' };
+    if (
+      typeof email !== 'string' ||
+      normalizeEmail(email).length === 0 ||
+      typeof password !== 'string' ||
+      password.length === 0
+    ) {
+      return { success: false, error: INVALID_CREDENTIALS };
     }
 
-    const tenantRes = await resolveAuthTenant();
-    if (!tenantRes.ok) {
-      return { success: false, error: tenantRes.error };
+    // Resolve the path tenant strictly; a missing/unknown/suspended restaurant
+    // never falls back to a deployment tenant.
+    let tenant;
+    try {
+      tenant = await requireTenant();
+    } catch (err) {
+      if (err instanceof TenantResolutionError) {
+        return { success: false, error: INVALID_CREDENTIALS };
+      }
+      throw err;
     }
-    const tenantId = tenantRes.tenant?.id ?? null;
+    const tenantId = tenant.id;
 
     const clientHeaders = await headers();
     const ip = getClientIp(clientHeaders);
@@ -103,8 +177,15 @@ export async function login(password: string) {
       return { success: false, error: 'Too many login attempts. Please try again in 1 minute.' };
     }
 
+    // Throttle per IP, per tenant-global, and per account (hashed email). All
+    // keys are tenant-namespaced.
     const ipKey = tenantScopedThrottleKey(tenantId, `admin:login:ip:${ip}`);
     const globalKey = tenantScopedThrottleKey(tenantId, 'admin:login:global');
+    const accountKey = tenantScopedThrottleKey(
+      tenantId,
+      `admin:login:account:${hashedEmailKey(email)}`
+    );
+
     const ipThrottle = await consumeAuthAttempt(ipKey, ADMIN_LOGIN_IP_POLICY);
     if (!ipThrottle.allowed) {
       return { success: false, error: 'Too many login attempts. Please try again later.' };
@@ -113,17 +194,34 @@ export async function login(password: string) {
     if (!globalThrottle.allowed) {
       return { success: false, error: 'Too many login attempts. Please try again later.' };
     }
+    const accountThrottle = await consumeAuthAttempt(accountKey, ADMIN_LOGIN_ACCOUNT_POLICY);
+    if (!accountThrottle.allowed) {
+      return { success: false, error: 'Too many login attempts. Please try again later.' };
+    }
 
-    const passwordOk = await verifyOwnerPassword(password, config.adminPassword);
-    if (passwordOk === null) {
-      logger.error('[login] Refusing login: no password verifier configured');
+    const { account, error: accountError } = await loadAccountByEmail(email);
+    if (accountError) {
+      logger.error('[login] Failed to read account');
       return { success: false, error: 'Server configuration error' };
     }
-    if (!passwordOk) {
-      return { success: false, error: 'Invalid password' };
+
+    // Always compare — unknown emails use a dummy hash so timing does not
+    // reveal whether the account exists.
+    const passwordOk = await bcrypt.compare(password, account?.password_hash ?? DUMMY_PASSWORD_HASH);
+    if (!account || !passwordOk || account.status !== 'active') {
+      return { success: false, error: INVALID_CREDENTIALS };
     }
 
-    await clearAuthAttempts(ipKey);
+    const { member, error: memberError } = await loadMembership(tenantId, account.id);
+    if (memberError) {
+      logger.error('[login] Failed to read membership');
+      return { success: false, error: 'Server configuration error' };
+    }
+    if (!member || member.status !== 'active') {
+      return { success: false, error: INVALID_CREDENTIALS };
+    }
+
+    await clearAuthAttempts([ipKey, accountKey]);
 
     const license = await checkLicense();
     // Grace means expired-but-recoverable: the owner must still be able to
@@ -133,32 +231,26 @@ export async function login(password: string) {
       return { success: false, error: license.message ?? 'Plan expired or deactivated. Contact support to renew.' };
     }
 
-    // Check if 2FA is active for this tenant
-    if (tenantId) {
-      const { data: totpData } = await supabaseAdmin
-        .from('owner_totp')
-        .select('confirmed_at')
-        .eq('restaurant_id', tenantId)
-        .maybeSingle();
+    // Tenant-keyed TOTP: a confirmed row at this restaurant requires a
+    // second-factor challenge bound to this account and this tenant.
+    const { data: totpData } = await supabaseAdmin
+      .from('owner_totp')
+      .select('confirmed_at')
+      .eq('restaurant_id', tenantId)
+      .maybeSingle();
 
-      if (totpData?.confirmed_at) {
-        const challengeToken = await signTotpChallenge(tenantId);
-        return { success: true, data: { requiresTotp: true, challengeToken } };
-      }
+    if (totpData?.confirmed_at) {
+      const challengeToken = await signTotpChallenge(tenantId, account.id);
+      return { success: true, data: { requiresTotp: true, challengeToken } };
     }
 
-    // Create JWT session bound to the current revocation epoch.
-    const token = await signAdminSession();
-
-    // Set HTTP-only cookie with __Host- prefix, Secure, HttpOnly, SameSite: strict, Path: /
-    const cookieStore = await cookies();
-    cookieStore.set('__Host-admin_session', token, {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'strict',
-      maxAge: 60 * 60 * 24, // 24 hours
-      path: '/',
+    const token = await signAdminSession({
+      accountId: account.id,
+      tenantId,
+      membershipTokenVersion: member.token_version ?? 0,
+      accountTokenVersion: account.token_version ?? 0,
     });
+    await setAdminSessionCookie(token);
 
     return { success: true };
   } catch (err) {
@@ -167,23 +259,40 @@ export async function login(password: string) {
   }
 }
 
+/**
+ * Logout revokes only this restaurant's membership epoch, then clears the
+ * cookie. An admin session minted for another restaurant remains valid.
+ */
 export async function logout() {
-  // Invalidate every outstanding admin cookie, not just this browser's copy.
   const auth = await verifyAdminSession();
-  if (auth.success) {
-    const { error } = await supabaseAdmin.rpc('bump_admin_session_version');
-    if (error) logger.error('[logout] Failed to bump admin session epoch:', error);
+  if (auth.success && auth.session) {
+    const { tenantId, accountId } = auth.session;
+    const { member, error: readError } = await loadMembership(tenantId, accountId);
+    if (readError) {
+      logger.error('[logout] Failed to read membership epoch');
+    } else if (member) {
+      const { error } = await tenantDb(tenantId)
+        .update('restaurant_members', { token_version: (member.token_version ?? 0) + 1 })
+        .eq('account_id', accountId);
+      if (error) logger.error('[logout] Failed to bump membership epoch:', error);
+    }
   }
-  const cookieStore = await cookies();
-  cookieStore.delete('__Host-admin_session');
-  cookieStore.delete('admin_session');
+  await clearAdminSessionCookie();
   return { success: true };
 }
 
+/**
+ * Change the signed-in account's password. Bumping the account epoch revokes
+ * every admin session at every restaurant; the membership epochs are bumped
+ * too so each restaurant's epoch also advances.
+ */
 export async function changePassword(currentPassword: string, newPassword: string) {
   try {
     const auth = await verifyAdminSession();
-    if (!auth.success) return { success: false, error: auth.error ?? 'Unauthorized' };
+    if (!auth.success || !auth.session) {
+      return { success: false, error: auth.error ?? 'Unauthorized' };
+    }
+    const { accountId } = auth.session;
 
     const clientHeaders = await headers();
     const ip = getClientIp(clientHeaders);
@@ -196,18 +305,22 @@ export async function changePassword(currentPassword: string, newPassword: strin
       return { success: false, error: 'Current password is required' };
     }
 
-    const config = getAuthConfig();
-    const currentOk = await verifyOwnerPassword(currentPassword, config?.adminPassword ?? null);
-    if (currentOk === null) {
+    const { account, error: accountError } = await loadAccountById(accountId);
+    if (accountError || !account) {
       return { success: false, error: 'Server configuration error' };
     }
+    if (account.status !== 'active') {
+      return { success: false, error: 'Unauthorized' };
+    }
+
+    const currentOk = await bcrypt.compare(currentPassword, account.password_hash);
     if (!currentOk) {
       return { success: false, error: 'Current password is incorrect' };
     }
 
     const policyResult = validatePasswordPolicy(newPassword, {
       currentPassword,
-      identifiers: ['owner', 'admin'],
+      identifiers: ['owner', 'admin', account.email.split('@')[0]],
     });
     if (!policyResult.valid) {
       return { success: false, error: policyResult.error };
@@ -225,28 +338,48 @@ export async function changePassword(currentPassword: string, newPassword: strin
     }
 
     const hashed = await bcrypt.hash(newPassword, 10);
-    // Revoke outstanding sessions before rotating the credential. If this
-    // fails, refuse the change rather than leave old cookies valid.
-    const { error: revokeError } = await supabaseAdmin.rpc('bump_admin_session_version');
+
+    // Revoke BEFORE rotating the hash: bumping the account epoch already
+    // invalidates every admin token at every restaurant.
+    const nextAccountEpoch = (account.token_version ?? 0) + 1;
+    const { error: revokeError } = await supabaseAdmin
+      .from('accounts')
+      .update({ token_version: nextAccountEpoch })
+      .eq('id', accountId);
     if (revokeError) {
-      logger.error('[changePassword] Failed to bump admin session epoch:', revokeError);
-      return {
-        success: false,
-        error: 'Could not revoke existing sessions. Please retry after `npx supabase db push`.',
-      };
-    }
-    const { error } = await supabaseAdmin
-      .from('owner_credentials')
-      .upsert({ id: 'owner', password_hash: hashed, updated_at: new Date().toISOString() });
-    if (error) {
-      logger.error('[changePassword] Failed to persist hash:', error);
-      return {
-        success: false,
-        error: 'Failed to save password — if this clone has not run `npx supabase db push`, run it first.',
-      };
+      logger.error('[changePassword] Failed to bump account epoch:', revokeError);
+      return { success: false, error: 'Could not revoke existing sessions. Please retry.' };
     }
 
-    logger.log('[changePassword] owner password rotated');
+    // Cross-tenant membership read for the account is the auth module's
+    // documented allowlist exception (the revocation matrix needs every
+    // membership of the account).
+    const { data: memberships } = await supabaseAdmin
+      .from('restaurant_members')
+      .select('restaurant_id, token_version')
+      .eq('account_id', accountId);
+
+    for (const row of memberships ?? []) {
+      const { error } = await tenantDb(row.restaurant_id)
+        .update('restaurant_members', { token_version: (row.token_version ?? 0) + 1 })
+        .eq('account_id', accountId);
+      if (error) {
+        // The account epoch has already revoked every token; log and continue.
+        logger.error('[changePassword] Failed to bump membership epoch:', error);
+      }
+    }
+
+    const { error } = await supabaseAdmin
+      .from('accounts')
+      .update({ password_hash: hashed })
+      .eq('id', accountId);
+    if (error) {
+      logger.error('[changePassword] Failed to persist hash:', error);
+      return { success: false, error: 'Failed to save password. Please retry.' };
+    }
+
+    await clearAdminSessionCookie();
+    logger.log('[changePassword] account password rotated');
     return { success: true };
   } catch (err) {
     logger.error('[changePassword] Unexpected error:', err);

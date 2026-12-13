@@ -23,6 +23,7 @@ export type TenantTable =
   | 'order_unreachable_reports'
   | 'orders'
   | 'payments'
+  | 'restaurant_members'
   | 'restaurant_profile'
   | 'restaurant_settings_v2'
   | 'rider_join_codes'
@@ -47,6 +48,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'order_unreachable_reports',
   'orders',
   'payments',
+  'restaurant_members',
   'restaurant_profile',
   'restaurant_settings_v2',
   'rider_join_codes',

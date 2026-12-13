@@ -1,108 +1,203 @@
 // @vitest-environment node
 /**
- * P15: admin JWTs must die when the owner logs out or changes the password.
- * A valid cookie replayed after either event must be rejected by
- * verifyAdminSession, without waiting out the 24h TTL.
+ * S4-02: admin sessions are bound to one account and one restaurant and are
+ * re-validated against live statuses and epochs on every request.
+ *
+ * The real JWT signer/verifier runs here; only the database and the request
+ * context are in-memory doubles.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const db = vi.hoisted(() => ({
-  version: 0,
-  upsert: vi.fn(),
-  rpc: vi.fn(),
+const state = vi.hoisted(() => ({
+  tenant: null as { id: string; slug: string; name: string } | null,
+  accountStatus: 'active' as string,
+  accountEpoch: 0,
+  memberStatus: 'active' as string,
+  memberRole: 'owner' as string,
+  memberEpoch: 0,
+  accountReadError: false,
+  memberReadError: false,
   cookieStore: {} as Record<string, string>,
 }));
 
 vi.mock('next/headers', () => ({
   cookies: async () => ({
-    get: (name: string) => (db.cookieStore[name] ? { value: db.cookieStore[name] } : undefined),
+    get: (name: string) => (state.cookieStore[name] ? { value: state.cookieStore[name] } : undefined),
     set: (name: string, value: string) => {
-      db.cookieStore[name] = value;
+      state.cookieStore[name] = value;
     },
     delete: (name: string) => {
-      delete db.cookieStore[name];
+      delete state.cookieStore[name];
     },
   }),
-  headers: async () => ({
-    get: (name: string) => (name === 'x-forwarded-for' ? '203.0.113.15' : null),
-  }),
 }));
+
+vi.mock('@/lib/tenant', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/tenant')>('@/lib/tenant');
+  return {
+    ...actual,
+    requireTenant: async () => {
+      if (!state.tenant) throw new actual.TenantResolutionError('Unknown restaurant');
+      return state.tenant;
+    },
+  };
+});
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: (table: string) => {
-      if (table === 'admin_session_state') {
-        return {
-          select: () => ({
-            eq: () => ({
-              single: async () => ({ data: { token_version: db.version }, error: null }),
-            }),
+      if (table !== 'accounts') throw new Error(`unexpected table ${table}`);
+      return {
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () =>
+              state.accountReadError
+                ? { data: null, error: { code: 'XX000' } }
+                : {
+                    data: { status: state.accountStatus, token_version: state.accountEpoch },
+                    error: null,
+                  },
           }),
-        };
-      }
-      if (table === 'owner_credentials') {
-        return {
-          select: () => ({
-            eq: () => ({
-              maybeSingle: async () => ({ data: null, error: null }),
-            }),
-          }),
-          upsert: db.upsert,
-        };
-      }
-      throw new Error(`unexpected table ${table}`);
+        }),
+      };
     },
-    rpc: db.rpc,
   },
 }));
 
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: () => ({
+    select: () => ({
+      eq: () => ({
+        maybeSingle: async () =>
+          state.memberReadError
+            ? { data: null, error: { code: 'XX000' } }
+            : {
+                data: {
+                  role: state.memberRole,
+                  status: state.memberStatus,
+                  token_version: state.memberEpoch,
+                },
+                error: null,
+              },
+      }),
+    }),
+  }),
+}));
+
 import { signAdminSession, verifyAdminSession } from '@/lib/auth';
-import { changePassword, logout } from '@/app/actions/authActions';
+
+const ACCOUNT_ID = '11111111-1111-1111-1111-111111111111';
+const TENANT_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const TENANT_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+async function mint(overrides: Partial<Parameters<typeof signAdminSession>[0]> = {}) {
+  return signAdminSession({
+    accountId: ACCOUNT_ID,
+    tenantId: TENANT_A,
+    membershipTokenVersion: 2,
+    accountTokenVersion: 5,
+    ...overrides,
+  });
+}
 
 beforeEach(() => {
-  db.version = 0;
-  db.cookieStore = {};
-  db.upsert.mockReset().mockResolvedValue({ error: null });
-  db.rpc.mockReset().mockImplementation(async (name: string) => {
-    if (name !== 'bump_admin_session_version') return { error: null };
-    db.version += 1;
-    return { data: db.version, error: null };
-  });
+  process.env.JWT_SECRET = 'test-jwt-secret-at-least-32-characters-long';
+  state.tenant = { id: TENANT_A, slug: 'spice-garden', name: 'Spice Garden' };
+  state.accountStatus = 'active';
+  state.accountEpoch = 5;
+  state.memberStatus = 'active';
+  state.memberRole = 'owner';
+  state.memberEpoch = 2;
+  state.accountReadError = false;
+  state.memberReadError = false;
+  state.cookieStore = {};
 });
 
-describe('P15 admin token epoch', () => {
-  it('rejects a replayed admin cookie after logout', async () => {
-    const token = await signAdminSession(0);
-    db.cookieStore['__Host-admin_session'] = token;
-    await expect(verifyAdminSession()).resolves.toMatchObject({ success: true });
+describe('verifyAdminSession', () => {
+  it('accepts a session whose tenant, statuses, and epochs all match', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint();
+    await expect(verifyAdminSession()).resolves.toEqual({
+      success: true,
+      session: {
+        role: 'admin',
+        accountId: ACCOUNT_ID,
+        tenantId: TENANT_A,
+        memberRole: 'owner',
+      },
+    });
+  });
 
-    await logout();
-    expect(db.version).toBe(1);
-    expect(db.cookieStore['__Host-admin_session']).toBeUndefined();
-
-    db.cookieStore['__Host-admin_session'] = token;
+  it('rejects a session minted for another restaurant', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint({ tenantId: TENANT_A });
+    state.tenant = { id: TENANT_B, slug: 'pizza-place', name: 'Pizza Place' };
     await expect(verifyAdminSession()).resolves.toEqual({
       success: false,
       error: 'Unauthorized',
     });
   });
 
-  it('rejects a replayed admin cookie after a password change', async () => {
-    const token = await signAdminSession(0);
-    db.cookieStore['__Host-admin_session'] = token;
-
-    const result = await changePassword(process.env.ADMIN_PASSWORD || 'test-admin-password', 'brand-new-pass-123');
-    expect(result.success).toBe(true);
-    expect(db.version).toBe(1);
-    expect(db.upsert).toHaveBeenCalledOnce();
-
-    db.cookieStore['__Host-admin_session'] = token;
+  it('rejects a disabled account', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint();
+    state.accountStatus = 'disabled';
     await expect(verifyAdminSession()).resolves.toMatchObject({ success: false });
   });
 
-  it('accepts a token minted at the current epoch', async () => {
-    db.version = 4;
-    db.cookieStore['__Host-admin_session'] = await signAdminSession(4);
-    await expect(verifyAdminSession()).resolves.toMatchObject({ success: true });
+  it('rejects a disabled membership', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint();
+    state.memberStatus = 'disabled';
+    await expect(verifyAdminSession()).resolves.toMatchObject({ success: false });
+  });
+
+  it('rejects after the account epoch is bumped (password change)', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint();
+    state.accountEpoch = 6;
+    await expect(verifyAdminSession()).resolves.toMatchObject({ success: false });
+  });
+
+  it('rejects after the membership epoch is bumped (logout)', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint();
+    state.memberEpoch = 3;
+    await expect(verifyAdminSession()).resolves.toMatchObject({ success: false });
+  });
+
+  it('rejects a suspended/unknown path tenant', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint();
+    state.tenant = null;
+    await expect(verifyAdminSession()).resolves.toMatchObject({ success: false });
+  });
+
+  it('rejects a legacy token without account/tenant/epoch claims', async () => {
+    const { SignJWT } = await import('jose');
+    const { getRoleSecret, JWT_ISSUER, ROLE_AUDIENCE } = await import('@/lib/jwtSecrets');
+    const legacy = await new SignJWT({ role: 'admin', token_version: 0 })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuer(JWT_ISSUER)
+      .setAudience(ROLE_AUDIENCE.admin)
+      .setIssuedAt()
+      .setExpirationTime('24h')
+      .sign(getRoleSecret('admin'));
+    state.cookieStore['__Host-admin_session'] = legacy;
+    await expect(verifyAdminSession()).resolves.toEqual({
+      success: false,
+      error: 'Unauthorized',
+    });
+  });
+
+  it('marks a transient database failure as unavailable, not a bad credential', async () => {
+    state.cookieStore['__Host-admin_session'] = await mint();
+    state.accountReadError = true;
+    await expect(verifyAdminSession()).resolves.toMatchObject({
+      success: false,
+      error: 'Service Unavailable',
+      unavailable: true,
+    });
+  });
+
+  it('never accepts the retired admin_session cookie', async () => {
+    state.cookieStore['admin_session'] = await mint();
+    await expect(verifyAdminSession()).resolves.toEqual({
+      success: false,
+      error: 'Unauthorized',
+    });
   });
 });
