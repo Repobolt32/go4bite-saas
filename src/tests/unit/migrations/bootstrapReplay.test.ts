@@ -817,6 +817,346 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
           s3Rider,
         ]),
       ).rejects.toThrow(/prepaid only/i);
+
+      // -------------------------------------------------------------------
+      // S4-01 / M6: accounts, memberships, platform admins, and atomic
+      // credential-free tenant provisioning.
+      // -------------------------------------------------------------------
+      const s4Provision = (
+        slug: string,
+        name: string,
+        email: string,
+        hash: string | null,
+        settings: Record<string, unknown> = {},
+        menu: unknown[] = [],
+      ) =>
+        client.query<{
+          result: {
+            restaurant_id: string;
+            account_id: string;
+            account_created: boolean;
+          };
+        }>(
+          'SELECT public.provision_tenant($1,$2,$3,$4,$5::jsonb,$6::jsonb) AS result',
+          [slug, name, email, hash, JSON.stringify(settings), JSON.stringify(menu)],
+        );
+
+      // Shape: the three M6 tables carry the specified columns.
+      const s4Columns = await client.query<{ table_name: string; column_name: string }>(
+        `SELECT table_name, column_name FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name IN ('accounts', 'restaurant_members', 'platform_admins')`,
+      );
+      const s4ColumnSet = new Set(s4Columns.rows.map((r) => `${r.table_name}.${r.column_name}`));
+      for (const required of [
+        'accounts.id',
+        'accounts.email',
+        'accounts.password_hash',
+        'accounts.token_version',
+        'accounts.status',
+        'restaurant_members.restaurant_id',
+        'restaurant_members.account_id',
+        'restaurant_members.role',
+        'restaurant_members.status',
+        'restaurant_members.token_version',
+        'platform_admins.account_id',
+        'platform_admins.token_version',
+      ]) {
+        expect(s4ColumnSet.has(required), `missing ${required}`).toBe(true);
+      }
+
+      // restaurant_members is primary-keyed by (restaurant_id, account_id).
+      const s4MemberPk = await client.query<{ columns: string }>(
+        `SELECT array_to_string(array_agg(a.attname ORDER BY k.ord), ',') AS columns
+           FROM pg_constraint c
+           JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
+           JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+          WHERE c.conrelid = 'public.restaurant_members'::regclass
+            AND c.contype = 'p'`,
+      );
+      expect(s4MemberPk.rows[0]?.columns).toBe('restaurant_id,account_id');
+
+      // The provisioning signature accepts only slug/name/email/hash/settings/menu.
+      const s4ProvisionArgs = await client.query<{ args: string }>(
+        `SELECT pg_get_function_arguments(
+           'public.provision_tenant(text,text,text,text,jsonb,jsonb)'::regprocedure
+         ) AS args`,
+      );
+      expect(s4ProvisionArgs.rows[0]?.args).not.toMatch(/url|service_key|publishable|secret/i);
+      expect(s4ProvisionArgs.rows[0]?.args.match(/,/g)).toHaveLength(5);
+
+      // The legacy four-argument overload is still callable.
+      const s4Legacy = await client.query<{ id: string }>(
+        "SELECT public.provision_tenant('s4-legacy', 'S4 Legacy', 24.7, 85.0) AS id",
+      );
+      expect(s4Legacy.rows[0]?.id).toBeTruthy();
+      const s4LegacyRow = await client.query<{ slug: string; name: string }>(
+        'SELECT slug, name FROM public.restaurants WHERE id = $1',
+        [s4Legacy.rows[0]?.id],
+      );
+      expect(s4LegacyRow.rows[0]).toEqual({ slug: 's4-legacy', name: 'S4 Legacy' });
+
+      // Atomic creation: restaurant + settings + profile + payment placeholder
+      // + owner account + owner membership + starter menu in one call.
+      const s4Settings = {
+        delivery_enabled: false,
+        max_delivery_radius: 12,
+        prep_time_minutes: 35,
+        auto_reject_minutes: 9,
+        min_order_amount: 250,
+        open_time: '09:00',
+        close_time: '23:30',
+        rating_display_threshold: 4,
+      };
+      const s4Menu = [
+        {
+          name: 'S4 Starters',
+          display_order: 2,
+          items: [
+            { name: 'S4 Corn', price: 120, is_veg: true, description: 'Crisp' },
+            { name: 'S4 Chicken', price: 280, is_veg: false },
+          ],
+        },
+        { name: 'S4 Drinks', items: [{ name: 'S4 Lime', price: 60, tags: ['cold'] }] },
+      ];
+      const s4a = (
+        await s4Provision(
+          's4-tenant-a',
+          'S4 Tenant A',
+          '  Owner@Example.Test ',
+          'hash-a',
+          s4Settings,
+          s4Menu,
+        )
+      ).rows[0]?.result;
+      expect(s4a?.account_created).toBe(true);
+      expect(s4a?.restaurant_id).toBeTruthy();
+      expect(s4a?.account_id).toBeTruthy();
+
+      const s4aRestaurant = await client.query<{ name: string; slug: string }>(
+        'SELECT name, slug FROM public.restaurants WHERE id = $1',
+        [s4a?.restaurant_id],
+      );
+      expect(s4aRestaurant.rows[0]).toEqual({ name: 'S4 Tenant A', slug: 's4-tenant-a' });
+
+      const s4aSettingsRow = await client.query<Record<string, unknown>>(
+        `SELECT delivery_enabled, max_delivery_radius, prep_time_minutes,
+                auto_reject_minutes, min_order_amount, open_time, close_time,
+                rating_display_threshold
+           FROM public.restaurant_settings_v2 WHERE restaurant_id = $1`,
+        [s4a?.restaurant_id],
+      );
+      expect(Number(s4aSettingsRow.rows[0]?.max_delivery_radius)).toBe(12);
+      expect(s4aSettingsRow.rows[0]?.delivery_enabled).toBe(false);
+      expect(Number(s4aSettingsRow.rows[0]?.prep_time_minutes)).toBe(35);
+      expect(Number(s4aSettingsRow.rows[0]?.auto_reject_minutes)).toBe(9);
+      expect(Number(s4aSettingsRow.rows[0]?.min_order_amount)).toBe(250);
+      expect(Number(s4aSettingsRow.rows[0]?.rating_display_threshold)).toBe(4);
+
+      const s4aProfile = await client.query<{ name: string }>(
+        'SELECT name FROM public.restaurant_profile WHERE restaurant_id = $1',
+        [s4a?.restaurant_id],
+      );
+      expect(s4aProfile.rows[0]?.name).toBe('S4 Tenant A');
+      const s4aPayment = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.restaurant_payment_settings WHERE restaurant_id = $1',
+        [s4a?.restaurant_id],
+      );
+      expect(s4aPayment.rows[0]?.count).toBe('1');
+
+      const s4aAccount = await client.query<{
+        email: string;
+        password_hash: string;
+        status: string;
+        token_version: number;
+      }>(
+        'SELECT email, password_hash, status, token_version FROM public.accounts WHERE id = $1',
+        [s4a?.account_id],
+      );
+      expect(s4aAccount.rows[0]).toMatchObject({
+        email: 'owner@example.test',
+        password_hash: 'hash-a',
+        status: 'active',
+        token_version: 0,
+      });
+
+      const s4aMembers = await client.query<{
+        role: string;
+        status: string;
+        token_version: number;
+      }>(
+        'SELECT role, status, token_version FROM public.restaurant_members WHERE restaurant_id = $1 AND account_id = $2',
+        [s4a?.restaurant_id, s4a?.account_id],
+      );
+      expect(s4aMembers.rows).toEqual([{ role: 'owner', status: 'active', token_version: 0 }]);
+
+      const s4aCategories = await client.query<{ name: string; display_order: number }>(
+        'SELECT name, display_order FROM public.categories WHERE restaurant_id = $1 ORDER BY display_order',
+        [s4a?.restaurant_id],
+      );
+      expect(s4aCategories.rows).toEqual([
+        { name: 'S4 Drinks', display_order: 1 },
+        { name: 'S4 Starters', display_order: 2 },
+      ]);
+      const s4aItems = await client.query<{
+        name: string;
+        price: string;
+        is_veg: boolean;
+      }>(
+        'SELECT name, price, is_veg FROM public.menu_items WHERE restaurant_id = $1 ORDER BY name',
+        [s4a?.restaurant_id],
+      );
+      expect(s4aItems.rows.map((r) => r.name)).toEqual(['S4 Chicken', 'S4 Corn', 'S4 Lime']);
+      expect(s4aItems.rows.find((r) => r.name === 'S4 Chicken')?.is_veg).toBe(false);
+      expect(Number(s4aItems.rows.find((r) => r.name === 'S4 Lime')?.price)).toBe(60);
+
+      // Account reuse: the same normalized email at a second restaurant keeps
+      // the original hash and reports account_created = false.
+      const s4b = (
+        await s4Provision('s4-tenant-b', 'S4 Tenant B', 'OWNER@example.test', 'hash-b')
+      ).rows[0]?.result;
+      expect(s4b?.account_created).toBe(false);
+      expect(s4b?.account_id).toBe(s4a?.account_id);
+      expect(s4b?.restaurant_id).not.toBe(s4a?.restaurant_id);
+
+      const s4ReusedAccount = await client.query<{ password_hash: string }>(
+        'SELECT password_hash FROM public.accounts WHERE id = $1',
+        [s4a?.account_id],
+      );
+      expect(s4ReusedAccount.rows[0]?.password_hash).toBe('hash-a');
+
+      const s4Memberships = await client.query<{ restaurant_id: string; role: string }>(
+        'SELECT restaurant_id, role FROM public.restaurant_members WHERE account_id = $1 ORDER BY restaurant_id',
+        [s4a?.account_id],
+      );
+      expect(s4Memberships.rows).toHaveLength(2);
+      expect(s4Memberships.rows.every((r) => r.role === 'owner')).toBe(true);
+
+      // The second tenant got its own settings row with defaults.
+      const s4bSettings = await client.query<{ delivery_enabled: boolean; prep_time_minutes: number }>(
+        'SELECT delivery_enabled, prep_time_minutes FROM public.restaurant_settings_v2 WHERE restaurant_id = $1',
+        [s4b?.restaurant_id],
+      );
+      expect(s4bSettings.rows[0]).toMatchObject({ delivery_enabled: true, prep_time_minutes: 20 });
+
+      // Duplicate slug fails and creates no account for the attempted owner.
+      await expect(
+        s4Provision('s4-tenant-a', 'S4 Duplicate', 'other-s4@example.test', 'hash-c'),
+      ).rejects.toThrow(/already exists/i);
+      const dupSlugCount = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM public.restaurants WHERE slug = 's4-tenant-a'",
+      );
+      expect(dupSlugCount.rows[0]?.count).toBe('1');
+      const dupAccount = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM public.accounts WHERE lower(btrim(email)) = 'other-s4@example.test'",
+      );
+      expect(dupAccount.rows[0]?.count).toBe('0');
+
+      // Atomicity: a bad menu item aborts the whole transaction, leaving no
+      // restaurant, account, settings, profile, payment, category, or menu row.
+      await expect(
+        s4Provision('s4-rollback', 'S4 Rollback', 'rollback-s4@example.test', 'hash-r', {}, [
+          { name: 'Rollback', items: [{ name: 'No Price' }] },
+        ]),
+      ).rejects.toThrow(/requires a price/i);
+      const rollbackRestaurant = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM public.restaurants WHERE slug = 's4-rollback'",
+      );
+      expect(rollbackRestaurant.rows[0]?.count).toBe('0');
+      const rollbackAccount = await client.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM public.accounts WHERE lower(btrim(email)) = 'rollback-s4@example.test'",
+      );
+      expect(rollbackAccount.rows[0]?.count).toBe('0');
+
+      // Status and role checks reject anything outside the contract.
+      await expect(
+        client.query("INSERT INTO public.accounts (email, password_hash, status) VALUES ('bad-status@example.test', 'h', 'pending')"),
+      ).rejects.toThrow(/accounts_status_check/i);
+      await expect(
+        client.query(
+          `INSERT INTO public.restaurant_members (restaurant_id, account_id, role)
+           VALUES ($1, $2, 'admin')`,
+          [s4a?.restaurant_id, s4a?.account_id],
+        ),
+      ).rejects.toThrow(/restaurant_members_role_check/i);
+
+      // The normalized email unique index bites a duplicate account directly.
+      await expect(
+        client.query(
+          "INSERT INTO public.accounts (email, password_hash) VALUES ('  OWNER@example.test  ', 'h')",
+        ),
+      ).rejects.toThrow(/duplicate key|unique/i);
+
+      // The membership composite primary key refuses a duplicate row.
+      await expect(
+        client.query(
+          `INSERT INTO public.restaurant_members (restaurant_id, account_id, role)
+           VALUES ($1, $2, 'staff')`,
+          [s4a?.restaurant_id, s4a?.account_id],
+        ),
+      ).rejects.toThrow(/duplicate key|unique/i);
+
+      // Cascading foreign keys: deleting a restaurant removes its membership
+      // and menu rows but keeps the shared account; deleting an account removes
+      // its memberships and platform-admin row.
+      await client.query('DELETE FROM public.restaurants WHERE id = $1', [s4b?.restaurant_id]);
+      const membersAfterRestaurantDelete = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.restaurant_members WHERE restaurant_id = $1',
+        [s4b?.restaurant_id],
+      );
+      expect(membersAfterRestaurantDelete.rows[0]?.count).toBe('0');
+      const accountAfterRestaurantDelete = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.accounts WHERE id = $1',
+        [s4a?.account_id],
+      );
+      expect(accountAfterRestaurantDelete.rows[0]?.count).toBe('1');
+
+      const cascadeAccount = (
+        await client.query<{ id: string }>(
+          "INSERT INTO public.accounts (email, password_hash) VALUES ('cascade-s4@example.test', 'h') RETURNING id",
+        )
+      ).rows[0].id;
+      await client.query('INSERT INTO public.platform_admins (account_id) VALUES ($1)', [
+        cascadeAccount,
+      ]);
+      await client.query(
+        `INSERT INTO public.restaurant_members (restaurant_id, account_id, role)
+         VALUES ($1, $2, 'staff')`,
+        [s4a?.restaurant_id, cascadeAccount],
+      );
+      await client.query('DELETE FROM public.accounts WHERE id = $1', [cascadeAccount]);
+      const platformAfterAccountDelete = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.platform_admins WHERE account_id = $1',
+        [cascadeAccount],
+      );
+      expect(platformAfterAccountDelete.rows[0]?.count).toBe('0');
+      const membersAfterAccountDelete = await client.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.restaurant_members WHERE account_id = $1',
+        [cascadeAccount],
+      );
+      expect(membersAfterAccountDelete.rows[0]?.count).toBe('0');
+
+      // Deny-all: anon and authenticated cannot read any M6 table; only
+      // service_role holds a grant.
+      for (const role of ['anon', 'authenticated']) {
+        await client.query(`SET ROLE ${role}`);
+        try {
+          for (const table of ['accounts', 'restaurant_members', 'platform_admins']) {
+            await expect(
+              client.query(`SELECT * FROM public.${table} LIMIT 1`),
+            ).rejects.toThrow(/permission denied/i);
+          }
+        } finally {
+          await client.query('RESET ROLE');
+        }
+      }
+      const s4TablePrivileges = await client.query<{ table_name: string; grantee: string }>(
+        `SELECT table_name, grantee FROM information_schema.role_table_grants
+          WHERE table_schema = 'public'
+            AND table_name IN ('accounts', 'restaurant_members', 'platform_admins')
+            AND grantee IN ('anon', 'authenticated')`,
+      );
+      expect(s4TablePrivileges.rows).toEqual([]);
     } finally {
       await client.end().catch(() => {});
       await pg.stop().catch(() => {});
