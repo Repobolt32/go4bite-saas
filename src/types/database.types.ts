@@ -5,7 +5,21 @@ export type Database = {
   
   "public": {
           Tables: {
-            "addon_groups": {
+            "accounts": {
+                  Row: {
+                    "created_at": string,"email": string,"id": string,"password_hash": string,"status": string,"token_version": number,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"email": string,"id"?: string,"password_hash": string,"status"?: string,"token_version"?: number,"updated_at"?: string
+                  }
+                  Update: {
+                    "created_at"?: string,"email"?: string,"id"?: string,"password_hash"?: string,"status"?: string,"token_version"?: number,"updated_at"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
+                },"addon_groups": {
                   Row: {
                     "created_at": string,"id": string,"max_selections": number | null,"min_selections": number,"name": string,"petpooja_id": string | null,"restaurant_id": string | null,"updated_at": string
                   }
@@ -699,6 +713,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"platform_admins": {
+                  Row: {
+                    "account_id": string,"created_at": string,"token_version": number,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "account_id": string,"created_at"?: string,"token_version"?: number,"updated_at"?: string
+                  }
+                  Update: {
+                    "account_id"?: string,"created_at"?: string,"token_version"?: number,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "platform_admins_account_id_fkey"
+      columns: ["account_id"]
+isOneToOne: true
+      referencedRelation: "accounts"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"push_subscriptions": {
                   Row: {
                     "auth": string | null,"created_at": string,"error_count": number,"id": string,"last_error_at": string | null,"p256dh": string | null,"platform": string,"rider_id": string,"token": string,"updated_at": string
@@ -739,6 +773,32 @@ isOneToOne: false
                   Relationships: [
                     {
       foreignKeyName: "recovery_otps_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"restaurant_members": {
+                  Row: {
+                    "account_id": string,"created_at": string,"restaurant_id": string,"role": string,"status": string,"token_version": number,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "account_id": string,"created_at"?: string,"restaurant_id": string,"role": string,"status"?: string,"token_version"?: number,"updated_at"?: string
+                  }
+                  Update: {
+                    "account_id"?: string,"created_at"?: string,"restaurant_id"?: string,"role"?: string,"status"?: string,"token_version"?: number,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "restaurant_members_account_id_fkey"
+      columns: ["account_id"]
+isOneToOne: false
+      referencedRelation: "accounts"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "restaurant_members_restaurant_id_fkey"
       columns: ["restaurant_id"]
 isOneToOne: false
       referencedRelation: "restaurants"
@@ -1310,6 +1370,8 @@ isOneToOne: false
                            },
 "provision_tenant":
 { Args: { "p_latitude"?: number,"p_longitude"?: number,"p_name": string,"p_slug": string }; Returns: string
+                           } |
+{ Args: { "p_menu": Json,"p_name": string,"p_owner_email": string,"p_owner_password_hash": string,"p_settings": Json,"p_slug": string }; Returns: Json
                            },
 "purge_old_rider_locations":
 { Args: Record<PropertyKey, never>; Returns: number
