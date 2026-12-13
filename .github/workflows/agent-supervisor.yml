@@ -1,0 +1,44 @@
+# Watches failed Claude Agent runs and repairs the bounded, known failure
+# classes. It never edits code, migrations, workflows, or approval-gated files.
+# Unknown failures are escalated to `ready-for-human` with the run log.
+#
+# The migration-ledger class exists because three migration version prefixes
+# are shared by two files each. The agent workflow already works around that in
+# a disposable workdir; this is the fallback if the workaround regresses.
+
+name: Agent Supervisor
+
+on:
+  workflow_run:
+    workflows: ["Claude Agent"]
+    types: [completed]
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: agent-supervisor
+  cancel-in-progress: false
+
+jobs:
+  supervise:
+    if: |
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'timed_out'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Classify and repair
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: bash scripts/ci/supervise-agent-run.sh

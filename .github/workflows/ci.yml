@@ -39,6 +39,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Check migration version prefixes
+        run: node scripts/check-migration-versions.mjs
       - run: npm ci --ignore-scripts
       - name: Restore embedded-postgres native symlinks
         run: npm rebuild @embedded-postgres/linux-x64
