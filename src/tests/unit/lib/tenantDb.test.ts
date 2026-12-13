@@ -193,7 +193,7 @@ describe('tenantDb', () => {
         {
           p_id: 'otp',
           p_phone_local: '9876543210',
-          p_phone_e164: '+919876543210',
+          p_phone_e164: '+12025550123',
           p_code_hash: 'hash',
           p_request_ip: '203.0.113.10',
           p_ttl_seconds: 300,
