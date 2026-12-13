@@ -11,14 +11,17 @@ import {
   isRazorpayConfigured,
   PaymentTenantError,
 } from '@/lib/razorpayCredentials';
+import { sealPaymentSecret } from '@/lib/paymentSecrets';
 
 const ENV_KEYS = [
   'NEXT_PUBLIC_RESTO_ID',
   'RAZORPAY_KEY_ID',
   'RAZORPAY_KEY_SECRET',
   'RAZORPAY_WEBHOOK_SECRET',
+  'APP_ENCRYPTION_KEY',
 ] as const;
 const saved: Record<string, string | undefined> = {};
+const TEST_APP_KEY = Buffer.alloc(32, 7).toString('base64');
 
 function selectRestaurantsRow(id: string | null): void {
   db.from.mockReturnValue({
@@ -38,6 +41,18 @@ function selectTenantWithCreds(
     webhook_secret?: string | null;
   } | null
 ): void {
+  const sealedRow = credsRow && tenantId
+    ? {
+        razorpay_key_id: credsRow.razorpay_key_id ?? null,
+        razorpay_key_secret: credsRow.razorpay_key_secret == null
+          ? null
+          : sealPaymentSecret(tenantId, 'key-secret', credsRow.razorpay_key_secret),
+        webhook_secret:
+          credsRow.webhook_secret == null || credsRow.webhook_secret === ''
+            ? credsRow.webhook_secret ?? null
+            : sealPaymentSecret(tenantId, 'webhook-secret', credsRow.webhook_secret),
+      }
+    : null;
   db.from.mockImplementation((table: string) => ({
     select: () => ({
       eq: () => ({
@@ -45,7 +60,7 @@ function selectTenantWithCreds(
           if (table === 'restaurants') {
             return { data: tenantId ? { id: tenantId } : null, error: null };
           }
-          return { data: credsRow, error: null };
+          return { data: sealedRow, error: null };
         },
       }),
     }),
@@ -59,6 +74,7 @@ beforeEach(() => {
     saved[k] = process.env[k];
     delete process.env[k];
   }
+  process.env.APP_ENCRYPTION_KEY = TEST_APP_KEY;
 });
 
 afterEach(() => {
@@ -98,8 +114,16 @@ describe('resolveRazorpayCredentials', () => {
               : {
                   data: {
                     razorpay_key_id: 'rzp_test_tenant_b',
-                    razorpay_key_secret: 'tenant_b_secret',
-                    webhook_secret: 'wh_tenant_b',
+                    razorpay_key_secret: sealPaymentSecret(
+                      'tenant-B',
+                      'key-secret',
+                      'tenant_b_secret'
+                    ),
+                    webhook_secret: sealPaymentSecret(
+                      'tenant-B',
+                      'webhook-secret',
+                      'wh_tenant_b'
+                    ),
                   },
                   error: null,
                 },
@@ -148,12 +172,12 @@ describe('resolveRazorpayCredentials', () => {
                 settingsReads === 1
                   ? {
                       razorpay_key_id: 'rzp_test_a',
-                      razorpay_key_secret: 'secret_a',
+                      razorpay_key_secret: sealPaymentSecret('tenant-A', 'key-secret', 'secret_a'),
                       webhook_secret: '',
                     }
                   : {
                       razorpay_key_id: 'rzp_test_b',
-                      razorpay_key_secret: 'secret_b',
+                      razorpay_key_secret: sealPaymentSecret('tenant-B', 'key-secret', 'secret_b'),
                       webhook_secret: '',
                     },
               error: null,
@@ -287,6 +311,134 @@ describe('resolveRazorpayCredentials — dashboard (DB) credentials', () => {
     expect(
       db.from.mock.calls.filter((c) => c[0] === 'restaurant_payment_settings')
     ).toHaveLength(2);
+  });
+});
+
+describe('resolveRazorpayCredentials — sealed secrets fail closed', () => {
+  function selectRawCredsRow(row: Record<string, unknown> | null): void {
+    db.from.mockImplementation((table: string) => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () =>
+            table === 'restaurants'
+              ? { data: { id: 'tenant-A' }, error: null }
+              : { data: row, error: null },
+        }),
+      }),
+    }));
+  }
+
+  it('rejects a tenant whose stored key secret was tampered with', async () => {
+    const sealed = sealPaymentSecret('tenant-A', 'key-secret', 'real-secret');
+    selectRawCredsRow({
+      razorpay_key_id: 'rzp_test_tampered',
+      razorpay_key_secret: `${sealed.slice(0, -2)}AA`,
+      webhook_secret: null,
+    });
+
+    const err = await resolveRazorpayCredentials('tenant-A').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PaymentTenantError);
+    expect((err as PaymentTenantError).message).toMatch(/not configured/i);
+    expect((err as PaymentTenantError).message).toMatch(/unreadable/i);
+    expect((err as PaymentTenantError).code).toBe('unreadable');
+  });
+
+  it('rejects a tenant whose stored webhook secret was tampered with', async () => {
+    const sealedWebhook = sealPaymentSecret('tenant-A', 'webhook-secret', 'wh-real');
+    selectRawCredsRow({
+      razorpay_key_id: 'rzp_test_tampered_hook',
+      razorpay_key_secret: sealPaymentSecret('tenant-A', 'key-secret', 'real-secret'),
+      webhook_secret: `${sealedWebhook.slice(0, -2)}AA`,
+    });
+
+    await expect(resolveRazorpayCredentials('tenant-A')).rejects.toThrow(/not configured/i);
+  });
+
+  it('does not fall back to deployment env keys when the saved row is unreadable', async () => {
+    process.env.NEXT_PUBLIC_RESTO_ID = 'resto-a';
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_deployment_env';
+    process.env.RAZORPAY_KEY_SECRET = 'deployment_env_secret';
+    selectRawCredsRow({
+      razorpay_key_id: 'rzp_test_tenant_a',
+      razorpay_key_secret: 'plaintext-left-over',
+      webhook_secret: null,
+    });
+
+    await expect(resolveRazorpayCredentials('tenant-A')).rejects.toThrow(/not configured/i);
+  });
+
+  it('rejects tenant A ciphertext copied into tenant B\'s row', async () => {
+    selectRawCredsRow({
+      razorpay_key_id: 'rzp_test_somebody_else',
+      razorpay_key_secret: sealPaymentSecret('tenant-A', 'key-secret', 'a-secret'),
+      webhook_secret: null,
+    });
+
+    await expect(resolveRazorpayCredentials('tenant-B')).rejects.toThrow(/not configured/i);
+  });
+
+  it('fails closed when APP_ENCRYPTION_KEY is missing', async () => {
+    selectTenantWithCreds('tenant-A', {
+      razorpay_key_id: 'rzp_test_needs_master_key',
+      razorpay_key_secret: 'sealed-earlier',
+    });
+    delete process.env.APP_ENCRYPTION_KEY;
+
+    await expect(resolveRazorpayCredentials('tenant-A')).rejects.toThrow(/not configured/i);
+  });
+
+  it('serves each tenant its own sealed keys, unaffected by the other tenant', async () => {
+    process.env.NEXT_PUBLIC_RESTO_ID = 'spice-garden';
+    const rows = new Map<string, Record<string, unknown>>([
+      [
+        'spice-garden',
+        {
+          razorpay_key_id: 'rzp_test_spice',
+          razorpay_key_secret: sealPaymentSecret('spice-garden', 'key-secret', 'spice_secret'),
+          webhook_secret: sealPaymentSecret('spice-garden', 'webhook-secret', 'wh_spice'),
+        },
+      ],
+      [
+        'pizza-place',
+        {
+          razorpay_key_id: 'rzp_test_pizza',
+          razorpay_key_secret: sealPaymentSecret('pizza-place', 'key-secret', 'pizza_secret'),
+          webhook_secret: sealPaymentSecret('pizza-place', 'webhook-secret', 'wh_pizza'),
+        },
+      ],
+    ]);
+    db.from.mockImplementation((table: string) => ({
+      select: () => ({
+        eq: (_column: string, tenant: string) => ({
+          maybeSingle: async () =>
+            table === 'restaurants'
+              ? { data: { id: 'spice-garden' }, error: null }
+              : { data: rows.get(tenant) ?? null, error: null },
+        }),
+      }),
+    }));
+
+    expect(await resolveRazorpayCredentials('spice-garden')).toEqual({
+      keyId: 'rzp_test_spice',
+      keySecret: 'spice_secret',
+      webhookSecret: 'wh_spice',
+    });
+    expect(await resolveRazorpayCredentials('pizza-place')).toEqual({
+      keyId: 'rzp_test_pizza',
+      keySecret: 'pizza_secret',
+      webhookSecret: 'wh_pizza',
+    });
+
+    // Tampering with pizza-place must not leak or break spice-garden.
+    const pizza = rows.get('pizza-place') as Record<string, unknown>;
+    rows.set('pizza-place', {
+      ...pizza,
+      razorpay_key_secret: `${String(pizza.razorpay_key_secret).slice(0, -2)}AA`,
+    });
+    resetRazorpayTenantCache();
+
+    expect((await resolveRazorpayCredentials('spice-garden')).keyId).toBe('rzp_test_spice');
+    await expect(resolveRazorpayCredentials('pizza-place')).rejects.toThrow(/not configured/i);
   });
 });
 

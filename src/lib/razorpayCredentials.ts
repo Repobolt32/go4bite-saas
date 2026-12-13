@@ -1,11 +1,20 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { unsealPaymentSecret } from '@/lib/paymentSecrets';
+
+export type PaymentTenantErrorCode = 'not_configured' | 'unreadable';
 
 export class PaymentTenantError extends Error {
-  constructor(message: string) {
+  readonly code: PaymentTenantErrorCode;
+
+  constructor(message: string, code: PaymentTenantErrorCode = 'not_configured') {
     super(message);
     this.name = 'PaymentTenantError';
+    this.code = code;
   }
 }
+
+export const UNREADABLE_PAYMENT_CREDENTIALS_MESSAGE =
+  'Online payment is not configured for this restaurant: the saved Razorpay credentials are unreadable. Re-save the keys in Admin → Settings → Payments, and check APP_ENCRYPTION_KEY.';
 
 export interface RazorpayCredentials {
   keyId: string;
@@ -55,28 +64,57 @@ export async function getDeploymentTenantId(): Promise<string | null> {
   return tenantCache.tenantId;
 }
 
+type DbCredentialLoad =
+  | { status: 'none' }
+  | { status: 'unreadable' }
+  | { status: 'ok'; creds: RazorpayCredentials };
+
 /**
  * Owner-saved credentials for one tenant from Admin → Settings → Payments.
- * Returns null when no usable row exists or the table is unreachable
- * (e.g. migration not applied yet). The environment webhook secret is NOT
- * substituted here: it belongs to the deployment tenant only (see
- * resolveRazorpayCredentials).
+ *
+ * S4-07: `razorpay_key_secret` and `webhook_secret` hold AES-256-GCM
+ * envelopes, never plaintext. `none` means no configured row (or the table is
+ * unreachable, e.g. migration not applied yet); `unreadable` means a row names
+ * a key id but a secret cannot be unsealed (tampered, wrong tenant, or
+ * APP_ENCRYPTION_KEY missing). Callers must fail closed on `unreadable` and
+ * never substitute another tenant's or the deployment's environment keys.
+ *
+ * The environment webhook secret is NOT substituted here: it belongs to the
+ * deployment tenant only (see resolveRazorpayCredentials).
  */
-async function loadDbCredentials(tenantId: string): Promise<RazorpayCredentials | null> {
+async function loadDbCredentials(tenantId: string): Promise<DbCredentialLoad> {
   try {
     const { data, error } = await supabaseAdmin
       .from('restaurant_payment_settings')
       .select('razorpay_key_id, razorpay_key_secret, webhook_secret')
       .eq('restaurant_id', tenantId)
       .maybeSingle();
-    if (error || !data?.razorpay_key_id || !data.razorpay_key_secret) return null;
+    if (error || !data?.razorpay_key_id) return { status: 'none' };
+
+    const keySecret = unsealPaymentSecret(tenantId, 'key-secret', data.razorpay_key_secret);
+    if (!keySecret) return { status: 'unreadable' };
+
+    let webhookSecret = '';
+    if (data.webhook_secret) {
+      const unsealedWebhook = unsealPaymentSecret(
+        tenantId,
+        'webhook-secret',
+        data.webhook_secret,
+      );
+      if (unsealedWebhook === null) return { status: 'unreadable' };
+      webhookSecret = unsealedWebhook;
+    }
+
     return {
-      keyId: data.razorpay_key_id,
-      keySecret: data.razorpay_key_secret,
-      webhookSecret: data.webhook_secret || '',
+      status: 'ok',
+      creds: {
+        keyId: data.razorpay_key_id,
+        keySecret,
+        webhookSecret,
+      },
     };
   } catch {
-    return null;
+    return { status: 'none' };
   }
 }
 
@@ -106,7 +144,12 @@ export async function resolveRazorpayCredentials(
     return cached.creds;
   }
 
-  const dbCreds = await loadDbCredentials(tenantId);
+  const loaded = await loadDbCredentials(tenantId);
+  if (loaded.status === 'unreadable') {
+    throw new PaymentTenantError(UNREADABLE_PAYMENT_CREDENTIALS_MESSAGE, 'unreadable');
+  }
+
+  const dbCreds = loaded.status === 'ok' ? loaded.creds : null;
   if (dbCreds) {
     // The deployment's env webhook secret remains a fallback for the
     // deployment tenant, but never leaks to another tenant.
@@ -158,9 +201,9 @@ export async function isRazorpayConfigured(): Promise<boolean> {
   try {
     const tenantId = await getDeploymentTenantId();
     if (!tenantId) return false;
-    const dbCreds = await loadDbCredentials(tenantId);
-    if (!dbCreds) return false;
-    credsCache.set(tenantId, { creds: dbCreds, expiresAt: Date.now() + CREDS_CACHE_TTL_MS });
+    const loaded = await loadDbCredentials(tenantId);
+    if (loaded.status !== 'ok') return false;
+    credsCache.set(tenantId, { creds: loaded.creds, expiresAt: Date.now() + CREDS_CACHE_TTL_MS });
     return true;
   } catch {
     return false;

@@ -13,6 +13,11 @@ import {
   resetRazorpayTenantCache,
 } from '@/lib/razorpayCredentials';
 import { resolveAuthTenant } from '@/lib/authTenant';
+import {
+  PaymentEncryptionError,
+  sealPaymentSecret,
+  unsealPaymentSecret,
+} from '@/lib/paymentSecrets';
 
 /**
  * Payment settings belong to the tenant whose admin surface is open, resolved
@@ -95,6 +100,12 @@ export async function getPaymentSettings() {
     const envKeyId = isDeploymentTenant ? process.env.RAZORPAY_KEY_ID ?? null : null;
     const activeKeyId = dbKeyId ?? envKeyId;
 
+    // S4-07: webhook secrets are sealed at rest. A torn/tampered envelope (or
+    // a missing APP_ENCRYPTION_KEY) counts as "not configured" here too.
+    const dbWebhookSecret = data?.webhook_secret
+      ? unsealPaymentSecret(tenantId, 'webhook-secret', data.webhook_secret)
+      : null;
+
     return {
       success: true,
       data: {
@@ -104,7 +115,7 @@ export async function getPaymentSettings() {
           | 'environment'
           | 'none',
         hasWebhookSecret: Boolean(
-          data?.webhook_secret || (isDeploymentTenant && process.env.RAZORPAY_WEBHOOK_SECRET)
+          dbWebhookSecret || (isDeploymentTenant && process.env.RAZORPAY_WEBHOOK_SECRET)
         ),
         updatedAt: data?.updated_at ?? null,
       },
@@ -150,12 +161,33 @@ export async function savePaymentSettings(input: {
     if (!tenant.ok) return { success: false, error: tenant.error };
     const tenantId = tenant.tenantId;
 
+    // S4-07: seal both secrets before they touch the row. The key id is public
+    // (it is sent to the checkout modal), the secrets never leave sealed form.
+    let sealedKeySecret: string;
+    let sealedWebhookSecret: string | null;
+    try {
+      sealedKeySecret = sealPaymentSecret(tenantId, 'key-secret', keySecret);
+      sealedWebhookSecret = webhookSecret
+        ? sealPaymentSecret(tenantId, 'webhook-secret', webhookSecret)
+        : null;
+    } catch (err) {
+      if (err instanceof PaymentEncryptionError) {
+        logger.error('Payment encryption key is not configured; refusing to save plaintext secrets');
+        return {
+          success: false,
+          error:
+            'Server payment encryption is not configured (APP_ENCRYPTION_KEY). Keys were not saved.',
+        };
+      }
+      throw err;
+    }
+
     const { error } = await supabaseAdmin.from('restaurant_payment_settings').upsert(
       {
         restaurant_id: tenantId,
         razorpay_key_id: keyId,
-        razorpay_key_secret: keySecret,
-        webhook_secret: webhookSecret || null,
+        razorpay_key_secret: sealedKeySecret,
+        webhook_secret: sealedWebhookSecret,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'restaurant_id' }
@@ -240,7 +272,12 @@ export async function getPublicPaymentConfig(): Promise<{
     if (!tenant.ok) return fallback;
     const creds = await resolveRazorpayCredentials(tenant.tenantId);
     return { onlinePayEnabled: true, keyId: creds.keyId };
-  } catch {
+  } catch (err) {
+    // A tenant whose saved secrets cannot be unsealed must report "not
+    // configured" rather than quietly fall back to deployment-wide env keys.
+    if (err instanceof Error && (err as { code?: unknown }).code === 'unreadable') {
+      return { onlinePayEnabled: false, keyId: null };
+    }
     return fallback;
   }
 }
