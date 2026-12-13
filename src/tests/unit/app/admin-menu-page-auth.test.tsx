@@ -8,6 +8,7 @@ const adminMocks = vi.hoisted(() => ({ from: vi.fn() }));
 const ratingMocks = vi.hoisted(() => ({ getDishRatingBreakdown: vi.fn() }));
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
+vi.mock('@/lib/tenant', () => ({ getTenantSlugFromHeaders: async () => 'spice-garden' }));
 vi.mock('@/lib/supabase', () => ({ supabase: { from: anonMocks.from } }));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: adminMocks.from } }));
 vi.mock('@/app/actions/ratingActions', () => ({
@@ -47,9 +48,9 @@ describe('/admin/menu page auth', () => {
   it('redirects an unauthenticated visitor to login before any DB read', async () => {
     authMocks.verifyAdminSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
 
-    await expect(AdminMenuPage()).rejects.toThrow('NEXT_REDIRECT:/admin/login');
+    await expect(AdminMenuPage()).rejects.toThrow('NEXT_REDIRECT:/spice-garden/admin/login');
 
-    expect(navMocks.redirect).toHaveBeenCalledWith('/admin/login');
+    expect(navMocks.redirect).toHaveBeenCalledWith('/spice-garden/admin/login');
     expect(anonMocks.from).not.toHaveBeenCalled();
     expect(adminMocks.from).not.toHaveBeenCalled();
   });
@@ -57,9 +58,9 @@ describe('/admin/menu page auth', () => {
   it('redirects a non-admin session to login before any DB read', async () => {
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'rider' } });
 
-    await expect(AdminMenuPage()).rejects.toThrow('NEXT_REDIRECT:/admin/login');
+    await expect(AdminMenuPage()).rejects.toThrow('NEXT_REDIRECT:/spice-garden/admin/login');
 
-    expect(navMocks.redirect).toHaveBeenCalledWith('/admin/login');
+    expect(navMocks.redirect).toHaveBeenCalledWith('/spice-garden/admin/login');
     expect(anonMocks.from).not.toHaveBeenCalled();
     expect(adminMocks.from).not.toHaveBeenCalled();
   });

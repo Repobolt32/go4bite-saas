@@ -241,16 +241,17 @@ describe('TOTP core library (VC-3.3)', () => {
     const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
     it('signs and verifies a valid challenge token', async () => {
-      const token = await signTotpChallenge(TENANT_ID);
+      const token = await signTotpChallenge(TENANT_ID, 'account-1');
       expect(typeof token).toBe('string');
 
       const verification = await verifyTotpChallenge(token);
       expect(verification.valid).toBe(true);
       expect(verification.restaurantId).toBe(TENANT_ID);
+      expect(verification.accountId).toBe('account-1');
     });
 
     it('has audience go4bite:admin-totp and is rejected by verifyAdminSession', async () => {
-      const token = await signTotpChallenge(TENANT_ID);
+      const token = await signTotpChallenge(TENANT_ID, 'account-1');
       expect(TOTP_CHALLENGE_AUDIENCE).toBe('go4bite:admin-totp');
 
       // Set challenge token as admin session cookie
@@ -266,7 +267,7 @@ describe('TOTP core library (VC-3.3)', () => {
     });
 
     it('rejects tampered challenge token', async () => {
-      const token = await signTotpChallenge(TENANT_ID);
+      const token = await signTotpChallenge(TENANT_ID, 'account-1');
       const tampered = token.slice(0, -6) + 'abcdef';
       const verification = await verifyTotpChallenge(tampered);
       expect(verification.valid).toBe(false);

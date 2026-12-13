@@ -2,7 +2,8 @@
 
 import { cookies, headers } from 'next/headers';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { signAdminSession, verifyAdminSession } from '@/lib/auth';
+import { tenantDb } from '@/lib/tenantDb';
+import { signAdminSession, verifyAdminSession, type AdminSession } from '@/lib/auth';
 import { getClientIp } from '@/lib/clientIp';
 import { logger } from '@/lib/logger';
 import {
@@ -13,7 +14,7 @@ import {
   ADMIN_TOTP_GLOBAL_POLICY,
   ADMIN_TOTP_ENROLL_IP_POLICY,
 } from '@/lib/authThrottle';
-import { resolveAuthTenant } from '@/lib/authTenant';
+import { requireTenant, TenantResolutionError } from '@/lib/tenant';
 import {
   generateTotpSecret,
   buildTotpUri,
@@ -24,7 +25,7 @@ import {
   unsealTotpSecret,
 } from '@/lib/totp';
 import { verifyTotpChallenge } from '@/lib/totpChallenge';
-import { verifyOwnerPassword } from '@/app/actions/authActions';
+import { verifyAccountPassword } from '@/app/actions/authActions';
 
 async function setAdminSessionCookie(token: string): Promise<void> {
   const cookieStore = await cookies();
@@ -37,20 +38,61 @@ async function setAdminSessionCookie(token: string): Promise<void> {
   });
 }
 
+/**
+ * S4-02: a TOTP change must revoke only this restaurant's sessions. Bump the
+ * membership epoch (never the retired global admin epoch) and re-mint the
+ * account-bound token at the new epoch.
+ */
+async function rotateMembershipEpochForSession(session: AdminSession): Promise<string | null> {
+  const { data: memberData, error: readError } = await tenantDb(session.tenantId)
+    .select('restaurant_members', 'token_version')
+    .eq('account_id', session.accountId)
+    .maybeSingle();
+  const member = memberData as { token_version?: number } | null;
+  if (readError || !member) {
+    logger.error('[totp] Failed to read membership epoch');
+    return null;
+  }
+
+  const nextMembershipEpoch = (member.token_version ?? 0) + 1;
+  const { error: bumpError } = await tenantDb(session.tenantId)
+    .update('restaurant_members', { token_version: nextMembershipEpoch })
+    .eq('account_id', session.accountId);
+  if (bumpError) {
+    logger.error('[totp] Failed to bump membership epoch:', bumpError);
+    return null;
+  }
+
+  const { data: account } = await supabaseAdmin
+    .from('accounts')
+    .select('token_version')
+    .eq('id', session.accountId)
+    .maybeSingle();
+
+  return signAdminSession({
+    accountId: session.accountId,
+    tenantId: session.tenantId,
+    membershipTokenVersion: nextMembershipEpoch,
+    accountTokenVersion: account?.token_version ?? 0,
+  });
+}
+
 async function requireResolvedTotpTenant() {
-  const tenantRes = await resolveAuthTenant();
-  if (!tenantRes.ok) {
-    return { ok: false as const, error: tenantRes.error };
+  // Strict path tenant: TOTP is tenant-keyed and never falls back to the
+  // deployment bridge.
+  try {
+    return { ok: true as const, tenant: await requireTenant() };
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { ok: false as const, error: 'Unknown restaurant' };
+    }
+    throw err;
   }
-  if (!tenantRes.tenant) {
-    return { ok: false as const, error: 'Unknown restaurant' };
-  }
-  return { ok: true as const, tenant: tenantRes.tenant };
 }
 
 export async function getTotpStatus() {
   const auth = await verifyAdminSession();
-  if (!auth.success) {
+  if (!auth.success || !auth.session) {
     return { success: false, error: auth.error ?? 'Unauthorized' };
   }
 
@@ -86,7 +128,7 @@ export async function getTotpStatus() {
 
 export async function startTotpEnrollment(password: string) {
   const auth = await verifyAdminSession();
-  if (!auth.success) {
+  if (!auth.success || !auth.session) {
     return { success: false, error: auth.error ?? 'Unauthorized' };
   }
 
@@ -108,7 +150,7 @@ export async function startTotpEnrollment(password: string) {
     return { success: false, error: 'Password is required' };
   }
 
-  const passwordOk = await verifyOwnerPassword(password);
+  const passwordOk = await verifyAccountPassword(auth.session.accountId, password);
   if (passwordOk === null) {
     logger.error('[startTotpEnrollment] Refusing enrollment: no password verifier configured');
     return { success: false, error: 'Server configuration error' };
@@ -154,7 +196,7 @@ export async function startTotpEnrollment(password: string) {
 
 export async function confirmTotpEnrollment(password: string, code: string) {
   const auth = await verifyAdminSession();
-  if (!auth.success) {
+  if (!auth.success || !auth.session) {
     return { success: false, error: auth.error ?? 'Unauthorized' };
   }
 
@@ -168,7 +210,7 @@ export async function confirmTotpEnrollment(password: string, code: string) {
     return { success: false, error: 'Password is required' };
   }
 
-  const passwordOk = await verifyOwnerPassword(password);
+  const passwordOk = await verifyAccountPassword(auth.session.accountId, password);
   if (passwordOk === null) {
     logger.error('[confirmTotpEnrollment] Refusing confirmation: no password verifier configured');
     return { success: false, error: 'Server configuration error' };
@@ -236,12 +278,10 @@ export async function confirmTotpEnrollment(password: string, code: string) {
       return { success: false, error: 'Failed to save recovery codes' };
     }
 
-    const { error: bumpError } = await supabaseAdmin.rpc('bump_admin_session_version');
-    if (bumpError) {
-      logger.error('[confirmTotpEnrollment] Failed to bump admin session epoch:', bumpError);
+    const token = await rotateMembershipEpochForSession(auth.session);
+    if (!token) {
+      return { success: false, error: 'Failed to refresh session' };
     }
-
-    const token = await signAdminSession();
     await setAdminSessionCookie(token);
 
     return {
@@ -256,7 +296,7 @@ export async function confirmTotpEnrollment(password: string, code: string) {
 
 export async function disableTotp(password: string, codeOrRecovery: string) {
   const auth = await verifyAdminSession();
-  if (!auth.success) {
+  if (!auth.success || !auth.session) {
     return { success: false, error: auth.error ?? 'Unauthorized' };
   }
 
@@ -270,7 +310,7 @@ export async function disableTotp(password: string, codeOrRecovery: string) {
     return { success: false, error: 'Password is required' };
   }
 
-  const passwordOk = await verifyOwnerPassword(password);
+  const passwordOk = await verifyAccountPassword(auth.session.accountId, password);
   if (passwordOk === null) {
     return { success: false, error: 'Server configuration error' };
   }
@@ -327,12 +367,10 @@ export async function disableTotp(password: string, codeOrRecovery: string) {
     await supabaseAdmin.from('owner_totp').delete().eq('restaurant_id', tenant.id);
     await supabaseAdmin.from('owner_recovery_codes').delete().eq('restaurant_id', tenant.id);
 
-    const { error: bumpError } = await supabaseAdmin.rpc('bump_admin_session_version');
-    if (bumpError) {
-      logger.error('[disableTotp] Failed to bump admin session epoch:', bumpError);
+    const token = await rotateMembershipEpochForSession(auth.session);
+    if (!token) {
+      return { success: false, error: 'Failed to refresh session' };
     }
-
-    const token = await signAdminSession();
     await setAdminSessionCookie(token);
 
     return { success: true };
@@ -344,7 +382,7 @@ export async function disableTotp(password: string, codeOrRecovery: string) {
 
 export async function regenerateRecoveryCodes(password: string, code: string) {
   const auth = await verifyAdminSession();
-  if (!auth.success) {
+  if (!auth.success || !auth.session) {
     return { success: false, error: auth.error ?? 'Unauthorized' };
   }
 
@@ -358,7 +396,7 @@ export async function regenerateRecoveryCodes(password: string, code: string) {
     return { success: false, error: 'Password is required' };
   }
 
-  const passwordOk = await verifyOwnerPassword(password);
+  const passwordOk = await verifyAccountPassword(auth.session.accountId, password);
   if (passwordOk === null) {
     return { success: false, error: 'Server configuration error' };
   }
@@ -427,15 +465,44 @@ export async function regenerateRecoveryCodes(password: string, code: string) {
 
 export async function verifyAdminSecondFactor(challengeToken: string, codeOrRecovery: string) {
   const challenge = await verifyTotpChallenge(challengeToken);
-  if (!challenge.valid || !challenge.restaurantId) {
+  if (!challenge.valid || !challenge.restaurantId || !challenge.accountId) {
     return { success: false, error: challenge.error ?? 'Invalid or expired challenge' };
   }
 
+  // The challenge is bound to both the restaurant and the account; using it on
+  // another restaurant's path fails closed.
   const tenantRes = await requireResolvedTotpTenant();
   if (!tenantRes.ok || tenantRes.tenant.id !== challenge.restaurantId) {
     return { success: false, error: 'Invalid or expired challenge' };
   }
   const tenant = tenantRes.tenant;
+
+  // Re-check the live account and membership statuses before completing the
+  // login: a disabled account or membership is never granted a session.
+  const { data: challengeAccountData } = await supabaseAdmin
+    .from('accounts')
+    .select('status, token_version')
+    .eq('id', challenge.accountId)
+    .maybeSingle();
+  const challengeAccount = challengeAccountData as {
+    status: string;
+    token_version: number;
+  } | null;
+  if (!challengeAccount || challengeAccount.status !== 'active') {
+    return { success: false, error: 'Invalid or expired challenge' };
+  }
+  const { data: challengeMemberData } = await tenantDb(tenant.id)
+    .select('restaurant_members', 'role, status, token_version')
+    .eq('account_id', challenge.accountId)
+    .maybeSingle();
+  const challengeMember = challengeMemberData as {
+    role: string;
+    status: string;
+    token_version: number;
+  } | null;
+  if (!challengeMember || challengeMember.status !== 'active') {
+    return { success: false, error: 'Invalid or expired challenge' };
+  }
 
   const clientHeaders = await headers();
   const ip = getClientIp(clientHeaders);
@@ -498,7 +565,12 @@ export async function verifyAdminSecondFactor(challengeToken: string, codeOrReco
 
     await clearAuthAttempts(ipKey);
 
-    const token = await signAdminSession();
+    const token = await signAdminSession({
+      accountId: challenge.accountId,
+      tenantId: tenant.id,
+      membershipTokenVersion: challengeMember.token_version ?? 0,
+      accountTokenVersion: challengeAccount.token_version ?? 0,
+    });
     await setAdminSessionCookie(token);
 
     return { success: true };

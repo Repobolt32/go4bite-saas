@@ -88,10 +88,9 @@ export async function proxy(request: NextRequest) {
       // 2. Login page skips auth but still needs the slug rewrite below.
       const loginPath = slug ? `/${slug}/admin/login` : '/admin/login';
 
-      // 3. Check for session cookie
-      const session =
-        request.cookies.get('__Host-admin_session')?.value ||
-        request.cookies.get('admin_session')?.value;
+      // 3. Check for the account-bound session cookie. The legacy
+      // `admin_session` cookie is retired and never accepted.
+      const session = request.cookies.get('__Host-admin_session')?.value;
 
       if (!session) {
         return NextResponse.redirect(new URL(loginPath, request.url));

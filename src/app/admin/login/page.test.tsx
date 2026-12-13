@@ -22,6 +22,7 @@ vi.mock('@/app/actions/licenseActions', () => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
+  usePathname: () => '/spice-garden/admin/login',
 }));
 
 import AdminLoginPage from '@/app/admin/login/page';
@@ -43,14 +44,16 @@ describe('AdminLoginPage Two-Step TOTP Flow', () => {
 
     render(<AdminLoginPage />);
 
-    const passwordInput = await screen.findByLabelText(/security password/i);
+    const emailInput = await screen.findByLabelText(/^email$/i);
+    fireEvent.change(emailInput, { target: { value: 'owner@example.test' } });
+    const passwordInput = screen.getByLabelText(/^password$/i);
     fireEvent.change(passwordInput, { target: { value: 'mypassword' } });
 
     const submitBtn = screen.getByRole('button', { name: /unlock dashboard/i });
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(mocks.login).toHaveBeenCalledWith('mypassword');
+      expect(mocks.login).toHaveBeenCalledWith('owner@example.test', 'mypassword');
     });
 
     // Expect 2FA screen
@@ -81,7 +84,9 @@ describe('AdminLoginPage Two-Step TOTP Flow', () => {
 
     render(<AdminLoginPage />);
 
-    const passwordInput = await screen.findByLabelText(/security password/i);
+    const emailInput = await screen.findByLabelText(/^email$/i);
+    fireEvent.change(emailInput, { target: { value: 'owner@example.test' } });
+    const passwordInput = screen.getByLabelText(/^password$/i);
     fireEvent.change(passwordInput, { target: { value: 'mypassword' } });
     fireEvent.click(screen.getByRole('button', { name: /unlock dashboard/i }));
 
@@ -124,7 +129,9 @@ describe('AdminLoginPage Two-Step TOTP Flow', () => {
 
     render(<AdminLoginPage />);
 
-    const passwordInput = await screen.findByLabelText(/security password/i);
+    const emailInput = await screen.findByLabelText(/^email$/i);
+    fireEvent.change(emailInput, { target: { value: 'owner@example.test' } });
+    const passwordInput = screen.getByLabelText(/^password$/i);
     fireEvent.change(passwordInput, { target: { value: 'mypassword' } });
     fireEvent.click(screen.getByRole('button', { name: /unlock dashboard/i }));
 
@@ -136,7 +143,7 @@ describe('AdminLoginPage Two-Step TOTP Flow', () => {
 
     await waitFor(() => {
       expect(mocks.verifyAdminSecondFactor).toHaveBeenCalledWith('test-challenge-token-123', '123456');
-      expect(mocks.push).toHaveBeenCalledWith('/admin/orders');
+      expect(mocks.push).toHaveBeenCalledWith('/spice-garden/admin/orders');
     });
   });
 
@@ -155,7 +162,9 @@ describe('AdminLoginPage Two-Step TOTP Flow', () => {
 
     render(<AdminLoginPage />);
 
-    const passwordInput = await screen.findByLabelText(/security password/i);
+    const emailInput = await screen.findByLabelText(/^email$/i);
+    fireEvent.change(emailInput, { target: { value: 'owner@example.test' } });
+    const passwordInput = screen.getByLabelText(/^password$/i);
     fireEvent.change(passwordInput, { target: { value: 'mypassword' } });
     fireEvent.click(screen.getByRole('button', { name: /unlock dashboard/i }));
 
@@ -182,7 +191,9 @@ describe('AdminLoginPage Two-Step TOTP Flow', () => {
 
     render(<AdminLoginPage />);
 
-    const passwordInput = await screen.findByLabelText(/security password/i);
+    const emailInput = await screen.findByLabelText(/^email$/i);
+    fireEvent.change(emailInput, { target: { value: 'owner@example.test' } });
+    const passwordInput = screen.getByLabelText(/^password$/i);
     fireEvent.change(passwordInput, { target: { value: 'mypassword' } });
     fireEvent.click(screen.getByRole('button', { name: /unlock dashboard/i }));
 
@@ -192,7 +203,7 @@ describe('AdminLoginPage Two-Step TOTP Flow', () => {
     fireEvent.click(backBtn);
 
     await waitFor(() => {
-      expect(screen.getByLabelText(/security password/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/^password$/i)).toBeInTheDocument();
     });
     expect(screen.queryByLabelText(/authentication code/i)).not.toBeInTheDocument();
   });

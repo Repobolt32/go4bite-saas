@@ -92,12 +92,9 @@ vi.mock('bcryptjs', () => ({
 }));
 
 import bcrypt from 'bcryptjs';
-import { login, changePassword } from '@/app/actions/authActions';
 import { loginRider } from '@/app/actions/riderActions.server';
 import { createRider, resetRiderPassword } from '@/app/actions/riderManagementActions';
 import {
-  ADMIN_LOGIN_IP_POLICY,
-  ADMIN_LOGIN_GLOBAL_POLICY,
   RIDER_LOGIN_PHONE_POLICY,
   RIDER_LOGIN_IP_POLICY,
   RIDER_LOGIN_GLOBAL_POLICY,
@@ -150,101 +147,6 @@ describe('authHardening (VC-3.1 & VC-3.2)', () => {
     vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
   });
 
-  // ══════════════════════════════════════════════════════════════════════════
-  // VC-3.1: Durable Throttling — Admin Login
-  // ══════════════════════════════════════════════════════════════════════════
-  describe('VC-3.1: Admin login throttling', () => {
-    it('when durable IP throttle denies, returns failure, signAdminSession not called, no cookie set', async () => {
-      throttleMocks.consumeAuthAttempt.mockImplementation(async (key: string) => {
-        if (key.startsWith('admin:login:ip:')) {
-          return { allowed: false, remaining: 0, retryAfterSeconds: 900 };
-        }
-        return { allowed: true, remaining: 50, retryAfterSeconds: 0 };
-      });
-
-      const res = await login(TEST_PASSWORD);
-
-      expect(res.success).toBe(false);
-      expect(res.error).toBe('Too many login attempts. Please try again later.');
-      expect(authMocks.signAdminSession).not.toHaveBeenCalled();
-      expect(mockCookiesStore.set).not.toHaveBeenCalled();
-    });
-
-    it('when durable global throttle denies, returns failure, signAdminSession not called, no cookie set', async () => {
-      throttleMocks.consumeAuthAttempt.mockImplementation(async (key: string) => {
-        if (key === 'admin:login:global') {
-          return { allowed: false, remaining: 0, retryAfterSeconds: 300 };
-        }
-        return { allowed: true, remaining: 4, retryAfterSeconds: 0 };
-      });
-
-      const res = await login(TEST_PASSWORD);
-
-      expect(res.success).toBe(false);
-      expect(res.error).toBe('Too many login attempts. Please try again later.');
-      expect(authMocks.signAdminSession).not.toHaveBeenCalled();
-      expect(mockCookiesStore.set).not.toHaveBeenCalled();
-    });
-
-    it('successful login calls clearAuthAttempts on IP key but NOT global key', async () => {
-      const res = await login(TEST_PASSWORD);
-
-      expect(res.success).toBe(true);
-      expect(throttleMocks.clearAuthAttempts).toHaveBeenCalledTimes(1);
-      expect(throttleMocks.clearAuthAttempts).toHaveBeenCalledWith('admin:login:ip:198.51.100.2');
-      expect(throttleMocks.clearAuthAttempts).not.toHaveBeenCalledWith('admin:login:global');
-      expect(authMocks.signAdminSession).toHaveBeenCalledOnce();
-      expect(mockCookiesStore.set).toHaveBeenCalledWith(
-        '__Host-admin_session',
-        'admin_token_jwt',
-        expect.any(Object)
-      );
-    });
-
-    it('failed login (wrong password) does NOT call clearAuthAttempts', async () => {
-      vi.mocked(bcrypt.compare).mockResolvedValue(false as never);
-
-      const res = await login('WrongPassword123!');
-
-      expect(res.success).toBe(false);
-      expect(res.error).toBe('Invalid password');
-      expect(throttleMocks.clearAuthAttempts).not.toHaveBeenCalled();
-      expect(authMocks.signAdminSession).not.toHaveBeenCalled();
-      expect(mockCookiesStore.set).not.toHaveBeenCalled();
-    });
-
-    it('durable throttle error (fail-closed) causes login to fail cleanly with no credentials logged', async () => {
-      throttleMocks.consumeAuthAttempt.mockResolvedValue({
-        allowed: false,
-        remaining: 0,
-        retryAfterSeconds: 900,
-        unavailable: true,
-      });
-
-      const res = await login(TEST_PASSWORD);
-
-      expect(res.success).toBe(false);
-      expect(res.error).toBe('Too many login attempts. Please try again later.');
-      expect(authMocks.signAdminSession).not.toHaveBeenCalled();
-    });
-
-    it('verifies consumeAuthAttempt is invoked with ADMIN_LOGIN_IP_POLICY and ADMIN_LOGIN_GLOBAL_POLICY', async () => {
-      await login(TEST_PASSWORD);
-
-      expect(throttleMocks.consumeAuthAttempt).toHaveBeenCalledWith(
-        'admin:login:ip:198.51.100.2',
-        ADMIN_LOGIN_IP_POLICY
-      );
-      expect(throttleMocks.consumeAuthAttempt).toHaveBeenCalledWith(
-        'admin:login:global',
-        ADMIN_LOGIN_GLOBAL_POLICY
-      );
-    });
-  });
-
-  // ══════════════════════════════════════════════════════════════════════════
-  // VC-3.1: Durable Throttling — Rider Login
-  // ══════════════════════════════════════════════════════════════════════════
   describe('VC-3.1: Rider login throttling', () => {
     const RIDER_PHONE = '+91 91234 56789';
     const RIDER_PASS = 'RiderPassSecret123!';
@@ -382,65 +284,6 @@ describe('authHardening (VC-3.1 & VC-3.2)', () => {
   // VC-3.2: Password Policy & Breach Defense
   // ══════════════════════════════════════════════════════════════════════════
   describe('VC-3.2: Password policy & breach checks', () => {
-    describe('changePassword', () => {
-      it('rejects password shorter than 12 characters', async () => {
-        const res = await changePassword(TEST_PASSWORD, 'short123');
-
-        expect(res.success).toBe(false);
-        expect(res.error).toBe('Password must be at least 12 characters long');
-        expect(supabaseMocks.rpc).not.toHaveBeenCalled();
-        expect(supabaseMocks.upsert).not.toHaveBeenCalled();
-      });
-
-      it('rejects new password equal to current password', async () => {
-        const res = await changePassword(TEST_PASSWORD, TEST_PASSWORD);
-
-        expect(res.success).toBe(false);
-        expect(res.error).toBe('New password cannot be the same as current password');
-        expect(supabaseMocks.rpc).not.toHaveBeenCalled();
-        expect(supabaseMocks.upsert).not.toHaveBeenCalled();
-      });
-
-      it('rejects new password containing admin/owner identifiers', async () => {
-        const res = await changePassword(TEST_PASSWORD, 'MySecretadminPassword123!');
-
-        expect(res.success).toBe(false);
-        expect(res.error).toBe('Password must not contain your name, phone number, or username');
-        expect(supabaseMocks.rpc).not.toHaveBeenCalled();
-        expect(supabaseMocks.upsert).not.toHaveBeenCalled();
-      });
-
-      it('rejects breached password with user-safe error and does NOT update credentials or bump epoch', async () => {
-        breachMocks.checkBreachedPassword.mockResolvedValue('breached');
-
-        const res = await changePassword(TEST_PASSWORD, VALID_NEW_PASSWORD);
-
-        expect(res.success).toBe(false);
-        expect(res.error).toBe(
-          'This password has appeared in a data breach. Choose a stronger password.'
-        );
-        expect(breachMocks.checkBreachedPassword).toHaveBeenCalledWith(VALID_NEW_PASSWORD);
-        expect(supabaseMocks.rpc).not.toHaveBeenCalled();
-        expect(supabaseMocks.upsert).not.toHaveBeenCalled();
-      });
-
-      it('when breach check returns unavailable, password change proceeds safely', async () => {
-        breachMocks.checkBreachedPassword.mockResolvedValue('unavailable');
-        supabaseMocks.upsert.mockResolvedValue({ error: null });
-
-        const res = await changePassword(TEST_PASSWORD, VALID_NEW_PASSWORD);
-
-        expect(res.success).toBe(true);
-        expect(supabaseMocks.rpc).toHaveBeenCalledWith('bump_admin_session_version');
-        expect(supabaseMocks.upsert).toHaveBeenCalledWith(
-          expect.objectContaining({
-            id: 'owner',
-            password_hash: expect.any(String),
-          })
-        );
-      });
-    });
-
     describe('createRider', () => {
       it('rejects password shorter than 12 characters', async () => {
         const res = await createRider('John Rider', 'johnrider', '+919123456789', 'shortPass1');

@@ -20,6 +20,14 @@ export const ADMIN_LOGIN_GLOBAL_POLICY: ThrottlePolicy = {
   lockSeconds: 300,
 };
 
+// S4-02: per-account login throttling (hashed email) so credential stuffing is
+// bounded even when it spreads across IPs.
+export const ADMIN_LOGIN_ACCOUNT_POLICY: ThrottlePolicy = {
+  limit: 5,
+  windowSeconds: 900,
+  lockSeconds: 900,
+};
+
 export const RIDER_LOGIN_PHONE_POLICY: ThrottlePolicy = {
   limit: 5,
   windowSeconds: 900,

@@ -1,6 +1,8 @@
 import { cookies } from 'next/headers';
 import { jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
+import { requireTenant, TenantResolutionError } from '@/lib/tenant';
 import { JWT_ISSUER, ROLE_AUDIENCE, getJwtSecret, getRoleSecret, type SessionRole } from '@/lib/jwtSecrets';
 
 /**
@@ -29,32 +31,37 @@ async function verifyRoleToken(token: string, role: SessionRole): Promise<JWTPay
   }
 }
 
+/**
+ * S4-02: an admin session is bound to one account AND one restaurant.
+ *
+ * The token carries the account id (`sub`), the restaurant id (`restaurant_id`),
+ * the membership epoch (`tv`), and the account epoch (`atv`). Every request
+ * re-reads the live account/membership status and both epochs, so disabling a
+ * staff member, suspending a restaurant, a logout at one restaurant, or a
+ * password change revokes the affected sessions immediately.
+ */
 export interface AdminSession {
   role: 'admin';
+  accountId: string;
+  tenantId: string;
+  memberRole: 'owner' | 'staff';
 }
 
-/**
- * P15: admin sessions carry a server-side epoch so password changes and
- * logout revoke every outstanding cookie. A missing table (pre-migration)
- * reads as version 0, matching tokens minted before the epoch existed.
- */
-async function getAdminTokenVersion(): Promise<number> {
-  try {
-    const { data, error } = await supabaseAdmin
-      .from('admin_session_state')
-      .select('token_version')
-      .eq('id', 'global')
-      .single();
-    if (error) return 0;
-    return typeof data?.token_version === 'number' ? data.token_version : 0;
-  } catch {
-    return 0;
-  }
+export interface AdminSessionClaims {
+  accountId: string;
+  tenantId: string;
+  membershipTokenVersion: number;
+  accountTokenVersion: number;
 }
 
-export async function signAdminSession(tokenVersion?: number): Promise<string> {
-  const version = tokenVersion ?? (await getAdminTokenVersion());
-  return new SignJWT({ role: 'admin', token_version: version })
+export async function signAdminSession(claims: AdminSessionClaims): Promise<string> {
+  return new SignJWT({
+    role: 'admin',
+    sub: claims.accountId,
+    restaurant_id: claims.tenantId,
+    tv: claims.membershipTokenVersion,
+    atv: claims.accountTokenVersion,
+  })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(JWT_ISSUER)
     .setAudience(ROLE_AUDIENCE.admin)
@@ -63,33 +70,111 @@ export async function signAdminSession(tokenVersion?: number): Promise<string> {
     .sign(getRoleSecret('admin'));
 }
 
+const UNAUTHORIZED = { success: false as const, error: 'Unauthorized' };
+const UNAVAILABLE = { success: false as const, error: 'Service Unavailable', unavailable: true };
+
 export interface RiderSession {
   id: string;
   name: string;
   phone: string;
 }
 
-export async function verifyAdminSession(): Promise<{ success: boolean; error?: string; session?: AdminSession }> {
+export async function verifyAdminSession(): Promise<{
+  success: boolean;
+  error?: string;
+  session?: AdminSession;
+  unavailable?: boolean;
+}> {
   const cookieStore = await cookies();
-  const session = cookieStore.get('__Host-admin_session')?.value || cookieStore.get('admin_session')?.value;
+  // The legacy `admin_session` cookie is never read: the SaaS admin surface
+  // only honours the account-bound __Host- session.
+  const session = cookieStore.get('__Host-admin_session')?.value;
 
   if (!session) {
-    return { success: false, error: 'Unauthorized' };
+    return UNAUTHORIZED;
   }
 
   try {
     const payload = await verifyRoleToken(session, 'admin');
     if (!payload) {
-      return { success: false, error: 'Unauthorized' };
+      return UNAUTHORIZED;
     }
-    const currentVersion = await getAdminTokenVersion();
-    const tokenVersion = typeof payload.token_version === 'number' ? payload.token_version : 0;
-    if (tokenVersion !== currentVersion) {
-      return { success: false, error: 'Unauthorized' };
+
+    // Tokens minted before S4-02 carry only role/token_version and are refused.
+    const accountId = typeof payload.sub === 'string' ? payload.sub : null;
+    const tokenTenantId = typeof payload.restaurant_id === 'string' ? payload.restaurant_id : null;
+    const membershipEpoch = typeof payload.tv === 'number' ? payload.tv : null;
+    const accountEpoch = typeof payload.atv === 'number' ? payload.atv : null;
+    if (!accountId || !tokenTenantId || membershipEpoch === null || accountEpoch === null) {
+      return UNAUTHORIZED;
     }
-    return { success: true, session: { role: 'admin' } };
+
+    // Tenant identity comes only from the proxy-set path header. Apex/unknown/
+    // suspended requests fail closed: there is no deployment-tenant bridge in
+    // the SaaS auth path.
+    let tenant;
+    try {
+      tenant = await requireTenant();
+    } catch (err) {
+      if (err instanceof TenantResolutionError) return UNAUTHORIZED;
+      throw err;
+    }
+
+    // A cookie minted at restaurant A can never act on restaurant B.
+    if (tenant.id !== tokenTenantId) {
+      return UNAUTHORIZED;
+    }
+
+    const { data: accountData, error: accountError } = await supabaseAdmin
+      .from('accounts')
+      .select('status, token_version')
+      .eq('id', accountId)
+      .maybeSingle();
+    const account = accountData as { status: string; token_version: number } | null;
+
+    if (accountError) {
+      return UNAVAILABLE;
+    }
+    if (
+      !account ||
+      account.status !== 'active' ||
+      (account.token_version ?? 0) !== accountEpoch
+    ) {
+      return UNAUTHORIZED;
+    }
+
+    const { data: memberData, error: memberError } = await tenantDb(tenant.id)
+      .select('restaurant_members', 'role, status, token_version')
+      .eq('account_id', accountId)
+      .maybeSingle();
+    const member = memberData as {
+      role: string;
+      status: string;
+      token_version: number;
+    } | null;
+
+    if (memberError) {
+      return UNAVAILABLE;
+    }
+    if (
+      !member ||
+      member.status !== 'active' ||
+      (member.token_version ?? 0) !== membershipEpoch
+    ) {
+      return UNAUTHORIZED;
+    }
+
+    return {
+      success: true,
+      session: {
+        role: 'admin',
+        accountId,
+        tenantId: tenant.id,
+        memberRole: member.role === 'staff' ? 'staff' : 'owner',
+      },
+    };
   } catch {
-    return { success: false, error: 'Unauthorized' };
+    return UNAUTHORIZED;
   }
 }
 
