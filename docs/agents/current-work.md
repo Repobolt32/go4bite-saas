@@ -7,22 +7,27 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **S4 accounts/auth slice is merged:** #100→#111, #101→#113, #102→#114, #103→#116,
-  #104→#119, #105→#120, #106→#115, #107→#117, #108→#112, #109→#121. #110 (S4-11
-  verification/handoff) is this PR: the live two-tenant S4 suite passed **31/31** against the
-  workflow's throwaway Supabase (7 files: admin-auth, switcher, rider session, customer
-  session, platform provisioning, webhook path isolation, payment-secret isolation), the
-  normal gate passes, and the record is `docs/agents/s4-verification.md`. **Next frontier:**
-  S5/S6 have no tickets yet — plan the next slice; the #81 real-phone recheck stays open.
-- **Branch:** `master` at the 2026-12-13 S4 closure update (on top of the PR #121 merge
-  `4e828f7`) — clean except untracked local notes. `CI` and `Security Scan` are green on that
-  tree; the `quality` job runs the
+- **S4 accounts/auth slice is merged and env-DB verified (close-out
+  2026-12-13):** #100→#111, #101→#113, #102→#114, #103→#116, #104→#119, #105→#120,
+  #106→#115, #107→#117, #108→#112, #109→#121, #110→#122. The live two-tenant S4 suite
+  passed **31/31 against the env-configured DB** (`bgwzvaprkorvfzxdigpj`; 7 files:
+  admin-auth, switcher, rider session, customer session, platform provisioning,
+  webhook path isolation, payment-secret isolation). The agent run's earlier
+  throwaway-DB evidence did not meet #110 criterion 1 (no Docker/throwaway) and is
+  superseded by the env-DB proof — see `docs/agents/s4-verification.md` ("Env-DB
+  proof", incl. the 18-migration apply and test-row cleanup). The normal gate passes.
+  **Next frontier:** write the next slice spec (S5 = P5 lockdown or P4.5 POS — owner's
+  call; see spec §9); the #81 real-phone recheck stays open.
+- **Branch:** `master` at `d392660e` (PR #122 merge) plus the uncommitted S4
+  close-out edits — clean except untracked local notes. `CI` and `Security Scan` are
+  green on `d392660e`; the `quality` job runs the
   full gate (migration-prefix check, lint, typecheck, static gates, unit tests, embedded-DB
   migration replay, build, build-secret scan), so the green CI run is the gate evidence for the
   merged tree. **S1 and S2 are complete and merged** (#58–#71); #44 is closed. The live
-  two-tenant suite does not run in the general CI (`integration` is gated by
-  `vars.INTEGRATION_ENABLED`); the **agent** workflow starts its own throwaway Supabase via
-  `scripts/ci/bootstrap.sh`, documented in `docs/agents/s2-verification.md`.
+  two-tenant suite does not run in the general CI or the agent gate (`integration` is
+  gated by `vars.INTEGRATION_ENABLED`); it is a manual operator step against the
+  env-configured DB at slice handoff. `scripts/ci/bootstrap.sh` is retired (refuses
+  unless `ALLOW_THROWAWAY_DB=1`) and the agent workflow no longer calls it.
 - **S3 WhatsApp order recovery is merged and its ticket chain is closed:** #78 (#82), #75
   (#84), #76 (#85), #79 (#88), #80 (#89), and #77 (#97, live two-tenant evidence). #81 was
   closed 2026-12-13 on code-complete status, and the #74 parent is closed. **#81 carries a
@@ -130,20 +135,22 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Ticket frontier
 
-- **Open issues:** #110 (S4-11, this PR) once it opens; everything else in S4 is closed and
-  merged (#100–#109). #81 (S3-07 final verification/staging) and the #74 S3 parent were
+- **Open issues:** #99 (S4 spec) and #98 (S4 parent plan) — closed by the S4 close-out
+  (see below) once this batch lands. Everything else in S4 is closed and merged
+  (#100–#110). #81 (S3-07 final verification/staging) and the #74 S3 parent were
   closed 2026-12-13; #81 is code-complete with the real-phone acceptance pass still
   outstanding. #75–#80 and #77 are merged and closed; #41–#56 are merged and closed; the
   #44 S2 parent/spec issue is closed as completed.
-- **Next step:** S5–S6 have no tickets yet — plan the next slice. The standing recheck is the
+- **Next step:** write the next slice spec and tickets (spec §9 orders P4.5 POS before
+  P5 lockdown; S5 = P5 if POS is deferred — owner's call). The standing recheck is the
   #81 real-phone pass: when Meta credentials (`WHATSAPP_PHONE_NUMBER_ID`,
   `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_OTP_TEMPLATE_NAME`, `WHATSAPP_OTP_TEMPLATE_LANG`) and the
   handset number arrive, reopen #81, restart the dev server on 3001 and the mock Graph API on
   3100, confirm the cancel from the recovered session, run the replay/expired checks and the
   log scan, and record the result. The clean-DB acceptance run for S1/S2 remains an operational
   step (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
-- **S3–S6:** S3 has only the human staging pass left; S4 is merged and verified
-  (`docs/agents/s4-verification.md`); S5–S6 have no tickets yet.
+- **S3–S6:** S3 has only the human staging pass left; S4 is merged, env-DB verified
+  31/31, and closed (`docs/agents/s4-verification.md`); S5–S6 have no tickets yet.
 
 ### S2 tickets (#45–#56)
 
@@ -170,8 +177,22 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Decisions / notes
 
-- **S4 verification (2026-12-13, #110):** the live two-tenant S4 suite passed 31/31 against
-  the workflow's throwaway Supabase. Added `tenancy/payment-secrets-isolation.live.test.ts`
+- **S4 database policy (standing) + close-out (2026-12-13):** no Docker, no
+  `supabase start`, no separate/throwaway Supabase anywhere in the agent path. The
+  agent gate is `bash scripts/ci/verify.sh` (`test:db` = embedded-Postgres replay);
+  the live two-tenant suite runs against the env-configured DB as a manual operator
+  step at slice handoff, deleting only its own tenant-tagged rows. `scripts/ci/
+  bootstrap.sh` is retired (refuses unless `ALLOW_THROWAWAY_DB=1`) and
+  `claude-agent.yml` no longer calls it. **Env-DB proof:** the 18 pending
+  migrations (`20261210…`–`20261213000004`) were dry-run in a rolled-back
+  transaction (18/18 clean), then applied to `bgwzvaprkorvfzxdigpj` in one
+  transaction (guarded `webhook_events` ledger confirmed empty); the 7-file suite
+  then passed 31/31 against the env DB, and the 8 orphan test `accounts` left by
+  `customer-session-binding`/`payment-secrets-isolation` were deleted. The earlier
+  throwaway-DB 31/31 is retained only as history. Record:
+  `docs/agents/s4-verification.md`.
+- **S4 verification (2026-12-13, #110):** the live two-tenant S4 suite passed 31/31
+  (env DB; see the close-out note above). Added `tenancy/payment-secrets-isolation.live.test.ts`
   so sealed payment secrets are proven across two provisioned tenants (the legacy
   `payments/payment-settings-live.test.ts` still needs a configured deployment tenant). E2E
   login specs now fill email + password at `/<slug>/admin/login`; global setup seeds an owner

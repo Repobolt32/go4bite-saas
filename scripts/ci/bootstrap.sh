@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
-# Start a throwaway Supabase stack for CI, apply the repo's migrations directly,
-# reload PostgREST's schema cache, and export the test environment.
+# RETIRED (2026-12-13, S4 close-out). This script started a throwaway
+# Supabase stack for CI. The standing owner policy (docs/agents/
+# current-work.md, "S4 database policy") forbids Docker, `supabase start`,
+# and separate/throwaway Supabase anywhere in the agent path: the proof gate
+# is scripts/ci/verify.sh (test:db embedded replay) and the live two-tenant
+# suite is a manual operator step against the env-configured DB.
 #
-# Why not `supabase db start`: it starts Postgres only, so `supabase status -o env`
-# has no API_URL/keys and the live tenant tests cannot connect.
-# Why a disposable workdir: the repo has duplicate migration version prefixes;
-# the CLI ledger's primary key rejects the second file. The workdir uses an empty
-# migrations directory, and this script applies the real files directly.
-#
-# Contract:
-#   - writes ${RUNNER_TEMP}/bootstrap-result.json on success and failure
-#   - exports NEXT_PUBLIC_SUPABASE_* and SUPABASE_* to $GITHUB_ENV
-#   - never prints key values (only names)
-#   - exits nonzero on failure
+# It is kept only as a guard so accidental use fails loudly instead of
+# silently provisioning a forbidden throwaway DB. The supervisor's
+# bootstrap classification stays available for historical runs; no current
+# run invokes it.
 
 set -euo pipefail
+
+if [ "${ALLOW_THROWAWAY_DB:-}" != "1" ]; then
+  echo "::error::scripts/ci/bootstrap.sh is retired (S4 policy: no Docker, no supabase start, no throwaway DB)." >&2
+  echo "Use: bash scripts/ci/verify.sh for the agent gate; run the live suite manually against the env-configured DB at slice handoff." >&2
+  exit 1
+fi
+# ALLOW_THROWAWAY_DB=1 falls through to the historical throwaway bootstrap
+# below — one-off manual replay only, never the agent chain.
 
 ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
 TMP="${RUNNER_TEMP:-/tmp}"

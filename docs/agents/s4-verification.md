@@ -8,13 +8,41 @@ Ticket: #110 (S4-11). Slice: accounts, tenant auth, and platform provisioning
 
 ## Environment and the one seam
 
-The live S4 scenarios ran against the throwaway Supabase the agent workflow
-provisioned for this run (`http://127.0.0.1:54321`, `bootstrap-result.json`
-`status: ok`, 97s). The suites read `NEXT_PUBLIC_SUPABASE_URL` +
-`SUPABASE_SECRET_KEY` from the environment; the tests themselves do **not**
-start Docker, run `supabase start`, or open a separate test database. Every live
-file provisions its own slug and tenant-tagged rows and removes only those rows
-in `afterAll`; no deployment tenant is required.
+**Correction (2026-12-13, S4 close-out).** The agent run's live evidence was
+produced against the workflow's throwaway Supabase
+(`http://127.0.0.1:54321`, `bootstrap-result.json` `status: ok`, 97s). That
+contradicts the standing owner policy (see `current-work.md`, "S4 database
+policy"): no Docker, no `supabase start`, no separate/throwaway Supabase —
+behavior scenarios run against the database configured in the environment. A
+process not starting Docker itself does not satisfy the criterion when the
+workflow provisioned the database with Docker. The env-DB proof below is the
+acceptance evidence for criterion 1; the throwaway run is retained only as
+historical context (the test code is identical either way).
+
+The suites read `NEXT_PUBLIC_SUPABASE_URL` + `SUPABASE_SECRET_KEY` from the
+environment. Every live file provisions its own slug and tenant-tagged rows and
+removes only those rows in `afterAll`; no deployment tenant is required.
+
+### Env-DB proof (2026-12-13)
+
+`bgwzvaprkorvfzxdigpj` (the `.env`-configured project) was behind the S1–S4
+migrations: `rider_memberships`, `accounts`/`restaurant_members`/
+`platform_admins` were missing and `provision_tenant` still had the legacy
+4-argument signature. All 18 pending migrations
+(`20261210000000_order_graph_tenancy` … `20261213000004_webhook_ledger_tenant`)
+were first validated in a rolled-back transaction (18/18 clean, no changes
+persisted), then the guarded `webhook_events` ledger was confirmed empty
+(0 rows, so the PK swap refuses nothing) and the set was applied in one
+transaction. No destructive data statement runs at apply time: the settlement
+`DELETE` is inside the `purge_rider_offer_rejections` function body.
+
+Result of the command below against the env DB: **7 files / 31 tests passed**
+(53.98s), no Docker, no `supabase start`. The run left 8 orphan `accounts`
+rows (emails `owner+zz…@example.test`, no remaining memberships) from
+`customer-session-binding`/`payment-secrets-isolation`, which delete their
+restaurant but not the provisioned account. Those 8 rows — created by this run
+only — were deleted after the run; pre-existing `@example.test` accounts were
+not touched.
 
 ## Gates run in this repository
 
@@ -44,9 +72,13 @@ npm run test:integration -- \
   src/tests/integration/tenancy/payment-secrets-isolation.live.test.ts
 ```
 
-Result: **7 files / 31 tests passed** against the throwaway database.
-`payment-secrets-isolation.live.test.ts` was added by this ticket so the
-sealed-secret acceptance is two-tenant and needs no deployment tenant.
+Result: **7 files / 31 tests passed** against the env-configured DB
+(`bgwzvaprkorvfzxdigpj`, 2026-12-13 close-out; see "Env-DB proof" above). The
+same command had previously passed 31/31 against the agent workflow's
+throwaway Supabase — recorded in the correction above and not used as the
+criterion-1 evidence. `payment-secrets-isolation.live.test.ts` was added by
+this ticket so the sealed-secret acceptance is two-tenant and needs no
+deployment tenant.
 
 | Acceptance item | Where it is proven |
 |---|---|
@@ -67,7 +99,7 @@ sealed-secret acceptance is two-tenant and needs no deployment tenant.
 
 The legacy `payments/payment-settings-live.test.ts` keeps its deployment-tenant
 assumption (`NEXT_PUBLIC_RESTO_ID`); it is an operator test for a configured
-deployment, not part of the throwaway-DB slice run. The new
+deployment, not part of the two-tenant slice run. The new
 `payment-secrets-isolation.live.test.ts` supplies the two-tenant S4 evidence.
 
 ## E2E (acceptance criterion 2) — MANUAL browser run, code landed

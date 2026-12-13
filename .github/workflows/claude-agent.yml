@@ -125,23 +125,16 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Bootstrap test environment
+      - name: Test environment (no throwaway Supabase)
         if: steps.frontier.outputs.skip != 'true'
-        id: bootstrap
-        # scripts/ci/bootstrap.sh owns the Supabase lifecycle, readiness poll,
-        # direct migration replay, PostgREST reload, and env export. It writes
-        # bootstrap-result.json even on failure so the supervisor can classify
-        # the run without parsing model output.
-        run: bash scripts/ci/bootstrap.sh
-
-      - name: Upload bootstrap result (forensics)
-        if: always() && steps.frontier.outputs.skip != 'true'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: bootstrap-result-${{ github.event.inputs.issue || github.event.issue.number || 'manual' }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/bootstrap-result.json
-          if-no-files-found: ignore
-          retention-days: 14
+        # Standing policy (see docs/agents/current-work.md, "S4 database
+        # policy"): the agent gate must not start Docker, run `supabase
+        # start`, or provision a throwaway/separate Supabase. The proof gate
+        # is scripts/ci/verify.sh, whose DB step is the embedded-Postgres
+        # migration replay (`npm run test:db`). The live two-tenant suite
+        # runs against the env-configured DB as a manual operator step at
+        # slice handoff (docs/agents/s4-verification.md), never here.
+        run: echo "No throwaway DB in the agent gate; DB replay is test:db (embedded), live suite is a manual operator step against the env DB."
 
       - name: Run Claude Code
         id: claude
@@ -211,7 +204,7 @@ jobs:
             - NEVER push to master. Never merge a PR other than the one for this issue. You may merge this issue's PR after its checks are green.
             - Do NOT edit `.github/**`, `.claude/**`, `scripts/ci/**`, `CLAUDE.md`, `AGENTS.md`, or `docs/agents/**`.
             - Do NOT edit these approval-gated files: `src/lib/razorpay.ts`, `src/lib/razorpayCredentials.ts`, `src/app/api/webhook/razorpay/**`, `src/app/actions/paymentSettingsActions.ts`, `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`, `src/app/actions/authActions.ts`, `src/lib/supabaseAdmin.ts`, and tenant/auth logic in `src/proxy.ts`. If the ticket requires one, post a comment starting with `REQUIRES APPROVAL`, explain what is needed, and stop.
-            - Do NOT print, commit, or exfiltrate the bootstrap Supabase keys. The workflow masks them; treat them as ephemeral test credentials.
+            - Do NOT start Docker, run `supabase start`, or provision a throwaway/separate Supabase. The gate is `bash scripts/ci/verify.sh` (`test:db` replays migrations in embedded Postgres); the live two-tenant suite is a manual operator step against the env-configured DB — never run it from this workflow.
             - `supabase/migrations/**` is off-limits unless the issue explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL (DROP, column/type removal, data rewrite).
             - Never install new dependencies; flag anything that looks needed in the PR instead.
 
