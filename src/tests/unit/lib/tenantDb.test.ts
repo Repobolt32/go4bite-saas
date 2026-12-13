@@ -186,6 +186,33 @@ describe('tenantDb', () => {
     });
   });
 
+  it('injects p_restaurant_id into every recovery OTP RPC', () => {
+    for (const [name, args] of [
+      [
+        'issue_recovery_otp',
+        {
+          p_id: 'otp',
+          p_phone_local: '9876543210',
+          p_phone_e164: '+919876543210',
+          p_code_hash: 'hash',
+          p_request_ip: '203.0.113.10',
+          p_ttl_seconds: 300,
+          p_max_attempts: 3,
+        },
+      ],
+      ['get_pending_recovery_otp', { p_phone_local: '9876543210' }],
+      ['record_recovery_otp_failure', { p_id: 'otp' }],
+      ['consume_recovery_otp', { p_id: 'otp' }],
+    ] as const) {
+      vi.clearAllMocks();
+      tenantDb(TENANT).rpc(name, args);
+      expect(mocks.mockRpc).toHaveBeenCalledWith(name, {
+        ...args,
+        p_restaurant_id: TENANT,
+      });
+    }
+  });
+
   it('injects p_restaurant_id into the delivery RPCs', () => {
     for (const [name, args] of [
       ['verify_delivery_code', { p_order_id: 'order', p_rider_id: 'rider', p_code_hash: 'hash' }],

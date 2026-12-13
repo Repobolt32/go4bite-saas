@@ -78,6 +78,7 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'open_unreachable_report',
   'record_customer_call',
   'record_pickup_code_failure',
+  'record_recovery_otp_failure',
   'record_rider_location',
   'record_unreachable_retry',
   'redeem_rider_join_code',
