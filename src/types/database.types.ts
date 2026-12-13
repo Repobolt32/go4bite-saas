@@ -1244,7 +1244,7 @@ isOneToOne: false
           }
           Functions: {
             "auto_complete_stuck_orders":
-{ Args: Record<PropertyKey, never>; Returns: number
+{ Args: { "p_restaurant_id": string }; Returns: number
                            },
 "auto_reject_expired_orders":
 { Args: Record<PropertyKey, never>; Returns: undefined
@@ -1330,7 +1330,7 @@ isOneToOne: false
 { Args: Record<PropertyKey, never>; Returns: boolean
                            },
 "force_close_stale_returns":
-{ Args: { "p_timeout_minutes"?: number }; Returns: number
+{ Args: { "p_restaurant_id": string,"p_timeout_minutes"?: number }; Returns: number
                            },
 "gen_random_uuid":
 { Args: Record<PropertyKey, never>; Returns: string

@@ -125,11 +125,13 @@ returns sweep, all in `bom1`:
 
 `/api/cron/complete-stuck-orders` exists as a route but is **not** in `vercel.json`.
 [`20260922000000_schedule_complete_stuck_orders.sql`](../supabase/migrations/20260922000000_schedule_complete_stuck_orders.sql)
-registers `complete-stuck-orders` in `pg_cron` every 15 minutes and calls
-`public.auto_complete_stuck_orders()` directly. This keeps the 2-hour sweep at 15-minute
-granularity without a sub-daily Vercel cron, and leaves the route for manual or
-self-hosted use. Other `pg_cron` jobs: `auto-reject-expired-orders`,
-`purge-old-rider-locations`.
+registered `complete-stuck-orders` in `pg_cron` every 15 minutes;
+[`20261213000003_m7_rpc_tenantization.sql`](../supabase/migrations/20261213000003_m7_rpc_tenantization.sql)
+re-registers the same job so it loops active tenants and calls
+`public.auto_complete_stuck_orders(p_restaurant_id)` once per tenant. The route does
+the same enumeration for manual or self-hosted use. This keeps the 2-hour sweep at
+15-minute granularity without a sub-daily Vercel cron. Other `pg_cron` jobs:
+`auto-reject-expired-orders`, `purge-old-rider-locations`.
 
 Cron authentication and heartbeats:
 

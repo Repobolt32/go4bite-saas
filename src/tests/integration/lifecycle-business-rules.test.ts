@@ -43,12 +43,15 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
   let admin: SupabaseClient;
   let anon: SupabaseClient;
   let riderId = '';
+  let tenantId = '';
   const orderIds: string[] = [];
   const returnOrderIds: string[] = [];
 
-  beforeAll(() => {
+  beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
     anon = createClient(supabaseUrl, anonKey || serviceKey);
+    const { data: tenant } = await admin.from('restaurants').select('id').limit(1).maybeSingle();
+    tenantId = (tenant as { id: string } | null)?.id ?? '';
   });
 
   async function seedRider(suffix: string): Promise<string> {
@@ -71,7 +74,7 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
   async function seedOrder(override: Record<string, unknown> = {}): Promise<string> {
     const { data, error } = await admin
       .from('orders')
-      .insert(orderPayload(override))
+      .insert(orderPayload({ restaurant_id: tenantId || null, ...override }))
       .select('id')
       .single();
     expect(error).toBeNull();
@@ -147,19 +150,24 @@ describe.skipIf(!isDBConfigured)('order lifecycle hardening (live)', () => {
       rider_id: riderId,
       status: 'pending',
       return_leg_earning: 20,
+      restaurant_id: tenantId || null,
       created_at: staleCreatedAt,
+      clock_started_at: staleCreatedAt,
     });
     const { error: insErr2 } = await admin.from('order_returns').insert({
       order_id: freshOrder,
       rider_id: riderId,
       status: 'pending',
       return_leg_earning: 15,
+      restaurant_id: tenantId || null,
+      clock_started_at: new Date().toISOString(),
     });
     expect(insErr1).toBeNull();
     expect(insErr2).toBeNull();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { data: closed, error: rpcErr } = await admin.rpc('force_close_stale_returns' as any, {
+      p_restaurant_id: tenantId,
       p_timeout_minutes: 20,
     });
     expect(rpcErr).toBeNull();

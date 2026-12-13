@@ -1,0 +1,75 @@
+# SECURITY DEFINER audit (S4-09 / M7)
+
+Live inventory of every `SECURITY DEFINER` function created by
+`supabase/migrations/**`, with its tenant-scoping classification. Maintained by
+the S4-09 ticket and enforced by
+`src/tests/unit/migrations/secdefTenantAudit.test.ts`: the test fails when a
+migration creates a `SECURITY DEFINER` function that has no row here.
+
+Classification:
+
+- **tenant-parameterized** — the current signature requires (or explicitly
+  accepts) `p_restaurant_id`; cross-tenant ids are refused or read as
+  not-found. Legacy tenant-less overloads are revoked and listed in the notes.
+- **tenant-derived** — takes a parent-row id and resolves the tenant from that
+  row, refusing a mismatch (for example a batch pair from two restaurants).
+- **row-tenant** — a trigger function that operates on the triggering row and
+  therefore inherits that row's tenant; it never scans another tenant.
+- **global** — deliberately not tenant-scoped, with the reason recorded.
+- **legacy-only** — retained for schema compatibility, no application caller,
+  retired in the M10 cleanup.
+
+| Function | Classification | Tenant source / notes |
+|---|---|---|
+| `auto_complete_stuck_orders` | tenant-parameterized | S4-09: `p_restaurant_id` required; the zero-arity overload is dropped. |
+| `auto_reject_expired_orders` | global | Deployment-wide auto-cancel sweep bound to one pg_cron job; every UPDATE is per-order and already tenant-stamped. S4-09 did not rename it (the S4 spec §11 names only auto-complete and force-close). |
+| `block_deliver_cancelled` | row-tenant | BEFORE trigger on `orders`; reads `OLD`/`NEW` only. |
+| `bump_admin_session_version` | legacy-only | Pre-M6 global admin epoch. Loses all application callers in the S4-02 auth cutover; retired in M10. |
+| `claim_webhook_event` | global | Keyed by provider event id only. Per-tenant replay ledger is the S4-08 deliverable; until then the caller passes one tenant at a time. |
+| `claim_whatsapp_outbox` | tenant-parameterized | `p_restaurant_id` optional for the legacy global worker; when supplied the claim is tenant-scoped. |
+| `clear_auth_attempts` | global | Rate-limit bookkeeping keyed by the caller-supplied throttle key. |
+| `consume_auth_attempt` | global | Rate-limit bookkeeping keyed by the caller-supplied throttle key. |
+| `consume_owner_recovery_code` | tenant-parameterized | `p_restaurant_id` required. |
+| `consume_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |
+| `consume_totp_step` | tenant-parameterized | `p_restaurant_id` required. |
+| `create_order_with_items` | tenant-parameterized | Current overload requires `p_restaurant_id`; the 2-argument overload is revoked and refuses the call. |
+| `create_rider_join_code` | tenant-parameterized | `p_restaurant_id` required. |
+| `db_now` | global | Clock utility with no table access. |
+| `deliver_order` | tenant-parameterized | Current overload requires `p_restaurant_id`; the older UUID/NUMERIC overloads are revoked. |
+| `deliver_order_leave_at_door` | tenant-parameterized | `p_restaurant_id` required. |
+| `disconnect_rider_membership` | tenant-parameterized | `p_restaurant_id` required. |
+| `dispatch_pickup_order` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
+| `enqueue_whatsapp_confirmation` | tenant-derived | Looks the order up by id and stamps its `restaurant_id` on the outbox row. |
+| `finalize_webhook_event` | global | Keyed by provider event id. Per-tenant ledger is the S4-08 deliverable. |
+| `finish_whatsapp_outbox` | global | Worker settles one outbox message by id; the tenant was stamped at enqueue. |
+| `force_close_stale_returns` | tenant-parameterized | S4-09: `p_restaurant_id` required; the tenant-less `(INTEGER)` overload is dropped. |
+| `get_pending_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |
+| `guard_order_items_immutable` | row-tenant | Trigger on `order_items`; reads `OLD`/`NEW` only. |
+| `increment_rider_settlement` | legacy-only | S4-09 `COMMENT` classification. No application callers; `settle_rider_week` maintains `riders.total_settled`. Retired in M10. |
+| `issue_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |
+| `join_batch` | tenant-derived | Resolves the restaurant from both orders and refuses a cross-tenant pair. |
+| `join_batch_held_pair` | tenant-derived | Same batch-pair tenant assertion. |
+| `mark_customer_reached` | tenant-parameterized | `p_restaurant_id` required. |
+| `open_unreachable_report` | tenant-parameterized | `p_restaurant_id` required. |
+| `provision_tenant` | global | Platform provisioning creates restaurants and accounts; it is the only allowed restaurant-creation path. |
+| `purge_old_rider_locations` | global | Retention sweep by timestamp; deletes location rows across whatever tenants own them. |
+| `purge_rider_offer_rejections` | global | Retention sweep by `p_cutoff`. |
+| `record_customer_call` | tenant-parameterized | `p_restaurant_id` required. |
+| `record_pickup_code_failure` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
+| `record_recovery_otp_failure` | tenant-parameterized | `p_restaurant_id` required. |
+| `record_rider_location` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
+| `record_unreachable_retry` | tenant-parameterized | `p_restaurant_id` required. |
+| `redeem_rider_join_code` | tenant-parameterized | `p_restaurant_id` required. |
+| `reject_offline_batch_assign` | row-tenant | Trigger on `orders`; reads `NEW` and its batch only. |
+| `reject_rapido_rider_assign` | row-tenant | Trigger on `orders`; reads `NEW` only. |
+| `resolve_customer_unreachable` | tenant-parameterized | `p_restaurant_id` required. |
+| `set_rider_location_updated_at` | row-tenant | Trigger on `riders`; reads `OLD`/`NEW` only. |
+| `settle_rider_week` | tenant-parameterized | Current overload requires `p_restaurant_id`; the 8-argument overload is revoked. |
+| `trigger_enqueue_whatsapp_confirmation` | row-tenant | Trigger on `orders`; enqueues for `NEW` only. |
+| `upsert_customer_from_order` | row-tenant | Trigger on `orders`; upserts the `(restaurant_id, phone)` customer of `NEW`. |
+| `verify_delivery_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
+| `verify_pickup_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
+
+Related non-`SECURITY DEFINER` guard: `enforce_rider_active_cap()` is a plain
+BEFORE trigger on `orders`. S4-09 scopes its count to
+`restaurant_id = NEW.restaurant_id`, so the max-2 active cap is per restaurant.

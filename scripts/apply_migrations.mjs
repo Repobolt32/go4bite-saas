@@ -131,6 +131,7 @@ async function main() {
   'supabase/migrations/20261213000000_customer_unreachable.sql',
   'supabase/migrations/20261213000001_tenant_recovery_otps.sql',
   'supabase/migrations/20261213000002_accounts_memberships.sql',
+  'supabase/migrations/20261213000003_m7_rpc_tenantization.sql',
 ];
 
   // Drop old settle_rider_week if return type differed

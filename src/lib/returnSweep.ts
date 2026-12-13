@@ -21,10 +21,9 @@ export interface ReturnSweepResult {
  * the seven-day window, with evidence and a reason.
  *
  * The read/write is tenant-scoped through the gatekeeper. The sweep is a
- * system operation across tenants, so it enumerates tenants instead of
- * trusting a caller-supplied tenant. A legacy return with a NULL
- * `restaurant_id` is still force-closed by the existing SQL sweep; it cannot
- * silently block a rider forever.
+ * system operation across tenants, so it enumerates active tenants instead of
+ * trusting a caller-supplied tenant. The SQL force-close RPC takes the same
+ * explicit tenant, so one restaurant's stale returns never touch another's.
  */
 export async function sweepStaleReturns(
   opts: { now?: Date; timeoutMinutes?: number } = {},
@@ -40,12 +39,14 @@ export async function sweepStaleReturns(
 
   const { data: tenants, error: tenantsError } = await supabaseAdmin
     .from('restaurants')
-    .select('id');
+    .select('id')
+    .eq('status', 'active');
   if (tenantsError) {
     throw new Error(`return sweep tenant read failed: ${tenantsError.message}`);
   }
 
   let returned = 0;
+  let forceClosed = 0;
   for (const tenant of (tenants ?? []) as { id: string }[]) {
     const { data: handedBack, error: readError } = await tenantDb(tenant.id)
       .select('order_returns', 'id')
@@ -78,14 +79,20 @@ export async function sweepStaleReturns(
       }
       returned += updated?.length ?? 0;
     }
+
+    // S4-09: force-close takes the tenant explicitly, so the system sweep
+    // enumerates active tenants and never runs a cross-tenant update.
+    const { data, error } = await supabaseAdmin.rpc('force_close_stale_returns', {
+      p_restaurant_id: tenant.id,
+      p_timeout_minutes: timeoutMinutes,
+    });
+    if (error) {
+      throw new Error(
+        `force_close_stale_returns failed for tenant ${tenant.id}: ${error.message}`,
+      );
+    }
+    forceClosed += Number(data ?? 0);
   }
 
-  const { data, error } = await supabaseAdmin.rpc('force_close_stale_returns', {
-    p_timeout_minutes: timeoutMinutes,
-  });
-  if (error) {
-    throw new Error(`force_close_stale_returns failed: ${error.message}`);
-  }
-
-  return { returned, forceClosed: Number(data ?? 0) };
+  return { returned, forceClosed };
 }

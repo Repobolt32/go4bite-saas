@@ -1157,6 +1157,164 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
             AND grantee IN ('anon', 'authenticated')`,
       );
       expect(s4TablePrivileges.rows).toEqual([]);
+
+      // -------------------------------------------------------------------
+      // S4-09: the remaining M7 singleton RPCs are tenant-parameterized.
+      // -------------------------------------------------------------------
+      const s4Rider = (
+        await client.query<{ id: string }>(
+          "INSERT INTO public.riders (username, phone, password_hash, name, is_active, is_online) VALUES ('s4rider', '9999900401', 'hash', 'S4 Rider', true, true) RETURNING id",
+        )
+      ).rows[0].id;
+
+      const insertActiveOrder = (tenantId: string, status = 'out_for_delivery') =>
+        client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount,
+              payment_method, payment_status, order_status, rider_id, restaurant_id,
+              pickup_otp_verified_at)
+           VALUES ('S4 cap', '9000004001', 'Addr', '[]'::jsonb, 100, 'cod', 'pending', $1, $2, $3, now())
+           RETURNING id`,
+          [status, s4Rider, tenantId],
+        );
+
+      // Two active orders at A fill A's cap; a third at A is rejected.
+      const capA1 = (await insertActiveOrder(tA)).rows[0].id;
+      const capA2 = (await insertActiveOrder(tA)).rows[0].id;
+      await expect(insertActiveOrder(tA)).rejects.toThrow(
+        /already has 2 active orders/i,
+      );
+
+      // The same rider is free to hold an active order at B: the cap is per
+      // restaurant, not per global rider identity.
+      const capB1 = (await insertActiveOrder(tB)).rows[0].id;
+      expect(capB1).not.toBe(capA1);
+      expect(capB1).not.toBe(capA2);
+
+      const insertStaleRapidoOrder = (tenantId: string) =>
+        client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount,
+              payment_method, payment_status, order_status, rider_id, restaurant_id,
+              rapido_booked_at, rider_started_at, pickup_otp_verified_at)
+           VALUES ('S4 rapido', '9000004002', 'Addr', '[]'::jsonb, 100, 'cod', 'pending',
+                   'out_for_delivery', NULL, $1, now(), now() - interval '3 hours',
+                   now() - interval '3 hours')
+           RETURNING id`,
+          [tenantId],
+        );
+
+      const stuckA = (await insertStaleRapidoOrder(tA)).rows[0].id;
+      const stuckB = (await insertStaleRapidoOrder(tB)).rows[0].id;
+
+      // Tenant A's sweep closes only A's stuck order.
+      const completedA = await client.query<{ count: number }>(
+        'SELECT public.auto_complete_stuck_orders($1) AS count',
+        [tA],
+      );
+      expect(Number(completedA.rows[0]?.count)).toBe(1);
+
+      const stuckAfterA = await client.query<{ id: string; order_status: string }>(
+        'SELECT id, order_status FROM public.orders WHERE id = ANY($1::uuid[]) ORDER BY id',
+        [[stuckA, stuckB]],
+      );
+      const stuckStatus = new Map(stuckAfterA.rows.map((r) => [r.id, r.order_status]));
+      expect(stuckStatus.get(stuckA)).toBe('delivered');
+      expect(stuckStatus.get(stuckB)).toBe('out_for_delivery');
+
+      // Tenant B's sweep closes B's order.
+      const completedB = await client.query<{ count: number }>(
+        'SELECT public.auto_complete_stuck_orders($1) AS count',
+        [tB],
+      );
+      expect(Number(completedB.rows[0]?.count)).toBe(1);
+      const stuckBAfter = await client.query<{ order_status: string }>(
+        'SELECT order_status FROM public.orders WHERE id = $1',
+        [stuckB],
+      );
+      expect(stuckBAfter.rows[0]?.order_status).toBe('delivered');
+
+      // The zero-tenant overloads are gone, so no caller can run a global sweep.
+      const sweepOverloads = await client.query<{ name: string; pronargs: number }>(
+        `SELECT p.proname AS name, p.pronargs
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND p.proname IN ('auto_complete_stuck_orders', 'force_close_stale_returns')
+          ORDER BY p.proname, p.pronargs`,
+      );
+      expect(
+        sweepOverloads.rows.filter((r) => r.name === 'auto_complete_stuck_orders'),
+      ).toEqual([{ name: 'auto_complete_stuck_orders', pronargs: 1 }]);
+      expect(
+        sweepOverloads.rows.filter((r) => r.name === 'force_close_stale_returns'),
+      ).toEqual([{ name: 'force_close_stale_returns', pronargs: 2 }]);
+      await expect(
+        client.query('SELECT public.auto_complete_stuck_orders()'),
+      ).rejects.toThrow(/does not exist/i);
+      await expect(
+        client.query('SELECT public.force_close_stale_returns(20)'),
+      ).rejects.toThrow(/does not exist/i);
+
+      // Per-tenant stale-return force-close. Only A's return is due.
+      const insertCancelledOrder = (tenantId: string) =>
+        client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount,
+              payment_method, payment_status, order_status, rider_id, restaurant_id)
+           VALUES ('S4 return', '9000004003', 'Addr', '[]'::jsonb, 100, 'cod', 'pending',
+                   'cancelled', $1, $2)
+           RETURNING id`,
+          [s4Rider, tenantId],
+        );
+      const returnOrderA = (await insertCancelledOrder(tA)).rows[0].id;
+      const returnOrderB = (await insertCancelledOrder(tB)).rows[0].id;
+
+      const insertStaleReturn = (orderId: string, tenantId: string) =>
+        client.query(
+          `INSERT INTO public.order_returns
+             (order_id, rider_id, status, return_leg_earning, restaurant_id, clock_started_at)
+           VALUES ($1, $2, 'pending', 0, $3, now() - interval '3 hours')`,
+          [orderId, s4Rider, tenantId],
+        );
+      await insertStaleReturn(returnOrderA, tA);
+      await insertStaleReturn(returnOrderB, tB);
+
+      const closedA = await client.query<{ count: number }>(
+        'SELECT public.force_close_stale_returns($1, 20) AS count',
+        [tA],
+      );
+      expect(Number(closedA.rows[0]?.count)).toBe(1);
+
+      const returnsAfterA = await client.query<{ order_id: string; status: string }>(
+        'SELECT order_id, status FROM public.order_returns WHERE order_id = ANY($1::uuid[])',
+        [[returnOrderA, returnOrderB]],
+      );
+      const returnStatus = new Map(returnsAfterA.rows.map((r) => [r.order_id, r.status]));
+      expect(returnStatus.get(returnOrderA)).toBe('force_closed');
+      expect(returnStatus.get(returnOrderB)).toBe('pending');
+
+      const closedB = await client.query<{ count: number }>(
+        'SELECT public.force_close_stale_returns($1, 20) AS count',
+        [tB],
+      );
+      expect(Number(closedB.rows[0]?.count)).toBe(1);
+      const returnBAfter = await client.query<{ status: string }>(
+        'SELECT status FROM public.order_returns WHERE order_id = $1',
+        [returnOrderB],
+      );
+      expect(returnBAfter.rows[0]?.status).toBe('force_closed');
+
+      // The legacy settlement increment is documented as legacy-only.
+      const settlementDescription = await client.query<{ description: string | null }>(
+        `SELECT obj_description(p.oid, 'pg_proc') AS description
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND p.proname = 'increment_rider_settlement'
+            AND p.pronargs = 2`,
+      );
+      expect(settlementDescription.rows[0]?.description).toMatch(/LEGACY-ONLY/i);
     } finally {
       await client.end().catch(() => {});
       await pg.stop().catch(() => {});
