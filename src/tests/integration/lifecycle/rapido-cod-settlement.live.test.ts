@@ -15,10 +15,13 @@ const STALE = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
 
 describe.skipIf(!isDBConfigured)('auto_complete_stuck_orders settles COD (live)', () => {
   let admin: SupabaseClient;
+  let tenantId = '';
   const orderIds: string[] = [];
 
-  beforeAll(() => {
+  beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
+    const { data: tenant } = await admin.from('restaurants').select('id').limit(1).maybeSingle();
+    tenantId = (tenant as { id: string } | null)?.id ?? '';
   });
 
   afterAll(async () => {
@@ -45,6 +48,7 @@ describe.skipIf(!isDBConfigured)('auto_complete_stuck_orders settles COD (live)'
         lat: 24.79,
         lng: 85.01,
         distance_km: 2,
+        restaurant_id: tenantId,
         ...override,
       })
       .select('id')
@@ -56,10 +60,13 @@ describe.skipIf(!isDBConfigured)('auto_complete_stuck_orders settles COD (live)'
   }
 
   it('marks a stale Rapido COD order delivered AND paid, and leaves an online order payment untouched', async () => {
+    if (!tenantId) return;
     const codId = await seed();
     const onlineId = await seed({ payment_method: 'online', payment_status: 'pending' });
 
-    const { error } = await admin.rpc('auto_complete_stuck_orders');
+    const { error } = await admin.rpc('auto_complete_stuck_orders', {
+      p_restaurant_id: tenantId,
+    });
     expect(error).toBeNull();
 
     const { data } = await admin

@@ -74,7 +74,7 @@ describe('sweepStaleReturns (S2-07)', () => {
 
     const result = await sweepStaleReturns({ now: new Date('2026-12-12T12:00:00Z') });
 
-    expect(result).toEqual({ returned: 1, forceClosed: 1 });
+    expect(result).toEqual({ returned: 1, forceClosed: 2 });
     expect(tenantMocks.updates).toHaveLength(1);
     expect(tenantMocks.updates[0]).toEqual({
       tenantId: 'tenant-a',
@@ -86,6 +86,11 @@ describe('sweepStaleReturns (S2-07)', () => {
     });
     expect(tenantMocks.updates[0].patch.penalty_amount).toBeUndefined();
     expect(supabaseMocks.rpc).toHaveBeenCalledWith('force_close_stale_returns', {
+      p_restaurant_id: 'tenant-a',
+      p_timeout_minutes: 120,
+    });
+    expect(supabaseMocks.rpc).toHaveBeenCalledWith('force_close_stale_returns', {
+      p_restaurant_id: 'tenant-b',
       p_timeout_minutes: 120,
     });
   });
@@ -96,11 +101,28 @@ describe('sweepStaleReturns (S2-07)', () => {
 
     const result = await sweepStaleReturns();
 
-    expect(result).toEqual({ returned: 0, forceClosed: 1 });
+    expect(result).toEqual({ returned: 0, forceClosed: 2 });
     expect(tenantMocks.updates).toHaveLength(0);
-    expect(supabaseMocks.rpc).toHaveBeenCalledWith('force_close_stale_returns', {
+    expect(supabaseMocks.rpc).toHaveBeenNthCalledWith(1, 'force_close_stale_returns', {
+      p_restaurant_id: 'tenant-a',
       p_timeout_minutes: 120,
     });
+    expect(supabaseMocks.rpc).toHaveBeenNthCalledWith(2, 'force_close_stale_returns', {
+      p_restaurant_id: 'tenant-b',
+      p_timeout_minutes: 120,
+    });
+  });
+
+  it('only enumerates active tenants', async () => {
+    tenantMocks.queries.set('tenant-a', [{ data: [], error: null }]);
+    tenantMocks.queries.set('tenant-b', [{ data: [], error: null }]);
+
+    await sweepStaleReturns();
+
+    const restaurantChain = supabaseMocks.from.mock.results[0]?.value as {
+      eq: ReturnType<typeof vi.fn>;
+    };
+    expect(restaurantChain.eq).toHaveBeenCalledWith('status', 'active');
   });
 
   it('surfaces a sweep failure instead of reporting success', async () => {
