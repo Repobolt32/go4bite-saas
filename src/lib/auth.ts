@@ -444,6 +444,12 @@ export interface CustomerSession {
    * their orderIds; `phone` is empty because the claim was never proven.
    */
   phoneVerified: boolean;
+  /**
+   * S4-05: the restaurant this order capability was minted at. A slug-routed
+   * verification requires it to equal the path tenant; null/absent on legacy
+   * apex sessions minted before the tenant claim existed.
+   */
+  tenantId?: string | null;
 }
 
 export async function verifyCustomerSession(): Promise<{ success: boolean; error?: string; session?: CustomerSession }> {
@@ -460,6 +466,34 @@ export async function verifyCustomerSession(): Promise<{ success: boolean; error
       return { success: false, error: 'Unauthorized' };
     }
     const orderIds = Array.isArray(payload.orderIds) ? (payload.orderIds as string[]) : [];
+    const tenantId =
+      typeof payload.restaurant_id === 'string' && payload.restaurant_id.trim()
+        ? payload.restaurant_id
+        : null;
+
+    // S4-05: a customer order capability is bound to the restaurant where it
+    // was minted. On a slug-routed request the token tenant must equal the path
+    // tenant; a missing or different claim fails closed. An apex request has no
+    // path tenant (legacy single-restaurant bridge) and keeps its old behaviour.
+    let requestSlug: string | null = null;
+    try {
+      requestSlug = await getTenantSlugFromHeaders();
+    } catch {
+      // No Next.js request scope: treat as apex, like getRequestTenant().
+      requestSlug = null;
+    }
+    if (requestSlug) {
+      let pathTenantId: string;
+      try {
+        pathTenantId = (await requireTenant()).id;
+      } catch {
+        return { success: false, error: 'Unauthorized' };
+      }
+      if (!tenantId || tenantId !== pathTenantId) {
+        return { success: false, error: 'Unauthorized' };
+      }
+    }
+
     return {
       success: true,
       session: {
@@ -468,6 +502,7 @@ export async function verifyCustomerSession(): Promise<{ success: boolean; error
         // Sessions minted before VC-2.5 have no proof claim; never trust them
         // as phone-verified.
         phoneVerified: payload.phone_verified === true,
+        tenantId,
       },
     };
   } catch {
@@ -481,7 +516,8 @@ export async function signCustomerSession(
   phone: string,
   orderIds: string[],
   phoneVerified = false,
-  ttlSeconds: number = DEFAULT_CUSTOMER_SESSION_TTL_SECONDS
+  ttlSeconds: number = DEFAULT_CUSTOMER_SESSION_TTL_SECONDS,
+  tenantId: string | null = null
 ): Promise<string> {
   // jose treats a numeric expiration as an absolute UNIX timestamp, not a
   // relative duration. Convert the bounded TTL explicitly so recovery can mint
@@ -490,7 +526,13 @@ export async function signCustomerSession(
     ? Math.max(1, Math.floor(ttlSeconds))
     : DEFAULT_CUSTOMER_SESSION_TTL_SECONDS;
   const now = Math.floor(Date.now() / 1000);
-  const token = await new SignJWT({ phone, orderIds, role: 'customer', phone_verified: phoneVerified })
+  const claims: JWTPayload = { phone, orderIds, role: 'customer', phone_verified: phoneVerified };
+  // S4-05: bind the order capability to the restaurant it was minted at. Only
+  // omitted when the caller has no tenant (legacy apex bridge, tests).
+  if (typeof tenantId === 'string' && tenantId.trim()) {
+    claims.restaurant_id = tenantId;
+  }
+  const token = await new SignJWT(claims)
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(JWT_ISSUER)
     .setAudience(ROLE_AUDIENCE.customer)

@@ -624,7 +624,9 @@ describe('verifyRecoveryOtp', () => {
       PHONE_LOCAL,
       ['order-uuid-2', 'order-uuid-1'],
       true,
-      1800
+      1800,
+      // S4-05: recovery binds the session to the path tenant.
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     );
     expect(mocks.cookieSet).toHaveBeenCalledTimes(1);
     expect(mocks.cookieSet).toHaveBeenCalledWith('customer_session', 'signed-recovery-jwt', {

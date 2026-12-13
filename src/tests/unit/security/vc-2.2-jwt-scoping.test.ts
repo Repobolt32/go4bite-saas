@@ -157,7 +157,7 @@ describe('VC-2.2 role-scoped JWT secrets and claims', () => {
     mocks.cookieStore['customer_session'] = await signCustomerSession('9876543210', ['order-1']);
     await expect(verifyCustomerSession()).resolves.toEqual({
       success: true,
-      session: { phone: '9876543210', orderIds: ['order-1'], phoneVerified: false },
+      session: { phone: '9876543210', orderIds: ['order-1'], phoneVerified: false, tenantId: null },
     });
   });
 

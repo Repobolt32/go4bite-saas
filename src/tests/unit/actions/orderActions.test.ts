@@ -381,7 +381,14 @@ authMocks.verifyCustomerSession.mockReset();
 
       expect(result.success).toBe(true);
       expect(result.data?.id).toBe('test-order-id-123');
-      expect(authMocks.signCustomerSession).toHaveBeenCalledWith('', ['test-order-id-123'], false);
+      // S4-05: the new session is bound to the order's restaurant.
+      expect(authMocks.signCustomerSession).toHaveBeenCalledWith(
+        '',
+        ['test-order-id-123'],
+        false,
+        undefined,
+        'tenant-A'
+      );
       expect(authMocks.signCustomerSession).toHaveBeenCalledTimes(1);
       expect(mockSet).toHaveBeenCalledWith(
         'customer_session',

@@ -794,7 +794,9 @@ export async function createOrder(input: OrderInput) {
     const token = await signCustomerSession(
       sameVerifiedCustomer ? input.customer_phone : '',
       orderIds,
-      sameVerifiedCustomer
+      sameVerifiedCustomer,
+      undefined,
+      restaurantId
     );
     cookieStore.set('customer_session', token, {
       httpOnly: true,

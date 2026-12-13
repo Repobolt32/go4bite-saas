@@ -139,7 +139,14 @@ async function legacyCustomerToken(phone: string, orderIds: string[]) {
       32
     )
   );
-  return new SignJWT({ phone, orderIds, role: 'customer' })
+  return new SignJWT({
+    phone,
+    orderIds,
+    role: 'customer',
+    // S4-05: the slug-routed verifier requires the token tenant to equal the
+    // path tenant. The proof claim is what this legacy fixture omits.
+    restaurant_id: '11111111-1111-4111-8111-111111111111',
+  })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer('go4bite')
     .setAudience('go4bite:customer')
@@ -173,7 +180,13 @@ describe('VC-2.5: customer session must prove phone ownership', () => {
   it('does not extend an unverified session that claims the victim phone', async () => {
     mocks.cookieStore.set(
       'customer_session',
-      await signCustomerSession(VICTIM_PHONE, ['99999999-9999-9999-9999-999999999999'], false)
+      await signCustomerSession(
+        VICTIM_PHONE,
+        ['99999999-9999-9999-9999-999999999999'],
+        false,
+        undefined,
+        '11111111-1111-4111-8111-111111111111'
+      )
     );
 
     const result = await createOrder(orderInput(VICTIM_PHONE));
@@ -190,7 +203,13 @@ describe('VC-2.5: customer session must prove phone ownership', () => {
     const existingOrder = '99999999-9999-9999-9999-999999999999';
     mocks.cookieStore.set(
       'customer_session',
-      await signCustomerSession(VICTIM_PHONE, [existingOrder], true)
+      await signCustomerSession(
+        VICTIM_PHONE,
+        [existingOrder],
+        true,
+        undefined,
+        '11111111-1111-4111-8111-111111111111'
+      )
     );
 
     const result = await createOrder(orderInput(VICTIM_PHONE));
