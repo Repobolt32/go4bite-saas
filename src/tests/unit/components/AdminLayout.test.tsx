@@ -60,6 +60,9 @@ vi.mock('lucide-react', () => ({
 vi.mock('@/components/admin/AdminSearchBar', () => ({
   default: () => <div data-testid="search-bar" />,
 }));
+vi.mock('@/components/admin/RestaurantSwitcher', () => ({
+  default: () => <div data-testid="restaurant-switcher" />,
+}));
 
 const mocks = vi.hoisted(() => ({
   mockChannel: vi.fn(),

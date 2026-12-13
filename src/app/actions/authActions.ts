@@ -19,11 +19,12 @@ import {
   ADMIN_LOGIN_IP_POLICY,
   ADMIN_LOGIN_GLOBAL_POLICY,
 } from '@/lib/authThrottle';
-import { requireTenant, TenantResolutionError } from '@/lib/tenant';
+import { requireTenant, resolveTenantBySlug, TenantResolutionError } from '@/lib/tenant';
 import { validatePasswordPolicy } from '@/lib/passwordPolicy';
 import { checkBreachedPassword } from '@/lib/breachedPassword';
 
 const INVALID_CREDENTIALS = 'Invalid email or password';
+const SWITCH_DENIED = 'You do not have access to that restaurant';
 const ADMIN_COOKIE = '__Host-admin_session';
 
 /**
@@ -79,6 +80,25 @@ interface MembershipRow {
   token_version: number;
 }
 
+export interface AdminRestaurantOption {
+  slug: string;
+  name: string;
+  role: 'owner' | 'staff';
+}
+
+interface MembershipListRow {
+  restaurant_id: string;
+  role: string;
+  status: string;
+}
+
+interface RestaurantListRow {
+  id: string;
+  name: string;
+  slug: string | null;
+  status: string;
+}
+
 async function loadAccountByEmail(email: string): Promise<{
   account: AccountRow | null;
   error: boolean;
@@ -115,6 +135,151 @@ async function loadMembership(
     .maybeSingle();
   if (error) return { member: null, error: true };
   return { member: (data as MembershipRow | null) ?? null, error: false };
+}
+
+/**
+ * S4-03: list every restaurant this account can switch to.
+ *
+ * This is the auth module's documented cross-tenant membership read: the
+ * switcher has to see all of an account's memberships, which no single
+ * tenantDb(tenantId) scope can return. Only active memberships on active
+ * restaurants are listed, and the session's current restaurant is marked so
+ * the client can preselect it.
+ */
+export async function listAdminRestaurants(): Promise<{
+  success: boolean;
+  data?: { restaurants: AdminRestaurantOption[]; currentSlug: string };
+  error?: string;
+  unavailable?: boolean;
+}> {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.success || !auth.session) {
+      return {
+        success: false,
+        error: auth.error ?? 'Unauthorized',
+        ...(auth.unavailable ? { unavailable: true } : {}),
+      };
+    }
+    const { accountId, tenantId } = auth.session;
+
+    const { data: memberData, error: memberError } = await supabaseAdmin
+      .from('restaurant_members')
+      .select('restaurant_id, role, status')
+      .eq('account_id', accountId);
+    if (memberError) {
+      logger.error('[listAdminRestaurants] Failed to read memberships');
+      return { success: false, error: 'Service Unavailable', unavailable: true };
+    }
+
+    const activeMemberships = ((memberData ?? []) as MembershipListRow[]).filter(
+      (row) => row.status === 'active'
+    );
+    const restaurantIds = [...new Set(activeMemberships.map((row) => row.restaurant_id))];
+    if (restaurantIds.length === 0) {
+      return { success: true, data: { restaurants: [], currentSlug: '' } };
+    }
+
+    const { data: restaurantData, error: restaurantError } = await supabaseAdmin
+      .from('restaurants')
+      .select('id, name, slug, status')
+      .in('id', restaurantIds);
+    if (restaurantError) {
+      logger.error('[listAdminRestaurants] Failed to read restaurants');
+      return { success: false, error: 'Service Unavailable', unavailable: true };
+    }
+
+    const activeRestaurantsById = new Map(
+      ((restaurantData ?? []) as RestaurantListRow[])
+        .filter((row) => row.status === 'active' && typeof row.slug === 'string' && row.slug !== '')
+        .map((row) => [row.id, row] as const)
+    );
+
+    const restaurants: AdminRestaurantOption[] = [];
+    let currentSlug = '';
+    for (const membership of activeMemberships) {
+      const restaurant = activeRestaurantsById.get(membership.restaurant_id);
+      if (!restaurant || !restaurant.slug) continue;
+      restaurants.push({
+        slug: restaurant.slug,
+        name: restaurant.name,
+        role: membership.role === 'staff' ? 'staff' : 'owner',
+      });
+      if (restaurant.id === tenantId) currentSlug = restaurant.slug;
+    }
+
+    restaurants.sort((a, b) => a.name.localeCompare(b.name));
+
+    return { success: true, data: { restaurants, currentSlug } };
+  } catch (err) {
+    logger.error('[listAdminRestaurants] Unexpected error:', err);
+    return { success: false, error: 'Service Unavailable', unavailable: true };
+  }
+}
+
+/**
+ * S4-03: re-scope the current admin session to another restaurant the account
+ * is an active member of. The target is resolved from the supplied slug (never
+ * a header) and must be active; the membership must be active. No epoch is
+ * bumped, and any failure leaves the caller's existing cookie untouched.
+ */
+export async function switchAdminRestaurant(slug: string): Promise<{
+  success: boolean;
+  data?: { slug: string };
+  error?: string;
+  unavailable?: boolean;
+}> {
+  try {
+    if (typeof slug !== 'string' || slug.trim() === '') {
+      return { success: false, error: SWITCH_DENIED };
+    }
+
+    const auth = await verifyAdminSession();
+    if (!auth.success || !auth.session) {
+      return {
+        success: false,
+        error: auth.error ?? 'Unauthorized',
+        ...(auth.unavailable ? { unavailable: true } : {}),
+      };
+    }
+    const { accountId } = auth.session;
+
+    const target = await resolveTenantBySlug(slug);
+    if (!target || target.status !== 'active') {
+      return { success: false, error: SWITCH_DENIED };
+    }
+
+    // Read the live account so the new token carries the current account epoch
+    // (a password change between verification and switch revokes it).
+    const { account, error: accountError } = await loadAccountById(accountId);
+    if (accountError) {
+      return { success: false, error: 'Service Unavailable', unavailable: true };
+    }
+    if (!account || account.status !== 'active') {
+      return { success: false, error: 'Unauthorized' };
+    }
+
+    const { member, error: memberError } = await loadMembership(target.id, accountId);
+    if (memberError) {
+      return { success: false, error: 'Service Unavailable', unavailable: true };
+    }
+    if (!member || member.status !== 'active') {
+      return { success: false, error: SWITCH_DENIED };
+    }
+
+    const token = await signAdminSession({
+      accountId,
+      tenantId: target.id,
+      membershipTokenVersion: member.token_version ?? 0,
+      accountTokenVersion: account.token_version ?? 0,
+    });
+    await setAdminSessionCookie(token);
+
+    return { success: true, data: { slug: target.slug } };
+  } catch (err) {
+    logger.error('[switchAdminRestaurant] Unexpected error:', err);
+    return { success: false, error: 'Server configuration error' };
+  }
 }
 
 /**
