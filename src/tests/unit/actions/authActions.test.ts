@@ -21,10 +21,22 @@ const state = vi.hoisted(() => ({
   } | null,
   member: null as { role: string; status: string; token_version: number } | null,
   memberships: [] as { restaurant_id: string; token_version: number }[],
+  restaurantMembers: [] as { restaurant_id: string; role: string; status: string }[],
+  restaurants: [] as { id: string; name: string; slug: string | null; status: string }[],
+  targetTenant: null as {
+    id: string;
+    slug: string;
+    name: string;
+    status: string;
+    timezone: string;
+    currency: string;
+  } | null,
   totpConfirmed: false,
   accountUpdates: [] as Record<string, unknown>[],
   membershipUpdates: [] as Record<string, unknown>[],
   failAccountRead: false,
+  failMembershipList: false,
+  failRestaurantList: false,
 }));
 
 vi.mock('@/lib/tenant', () => {
@@ -33,6 +45,10 @@ vi.mock('@/lib/tenant', () => {
     requireTenant: async () => {
       if (!state.tenant) throw new TenantResolutionError('Unknown restaurant');
       return state.tenant;
+    },
+    resolveTenantBySlug: async (slug: string) => {
+      if (!state.targetTenant) return null;
+      return state.targetTenant.slug === slug ? state.targetTenant : null;
     },
     TenantResolutionError,
   };
@@ -59,8 +75,26 @@ function accountQuery() {
 
 function membersQuery() {
   return {
+    select: (columns: string) => ({
+      eq: async () => {
+        if (columns.includes('role')) {
+          return state.failMembershipList
+            ? { data: null, error: { code: 'XX000' } }
+            : { data: state.restaurantMembers, error: null };
+        }
+        return { data: state.memberships, error: null };
+      },
+    }),
+  };
+}
+
+function restaurantsQuery() {
+  return {
     select: () => ({
-      eq: async () => ({ data: state.memberships, error: null }),
+      in: async () =>
+        state.failRestaurantList
+          ? { data: null, error: { code: 'XX000' } }
+          : { data: state.restaurants, error: null },
     }),
   };
 }
@@ -83,6 +117,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
     from: (table: string) => {
       if (table === 'accounts') return accountQuery();
       if (table === 'restaurant_members') return membersQuery();
+      if (table === 'restaurants') return restaurantsQuery();
       if (table === 'owner_totp') return totpQuery();
       throw new Error(`unexpected table ${table}`);
     },
@@ -150,7 +185,14 @@ vi.mock('@/lib/breachedPassword', () => ({
   checkBreachedPassword: vi.fn().mockResolvedValue('safe'),
 }));
 
-import { login, logout, changePassword, verifyAccountPassword } from '@/app/actions/authActions';
+import {
+  login,
+  logout,
+  changePassword,
+  verifyAccountPassword,
+  listAdminRestaurants,
+  switchAdminRestaurant,
+} from '@/app/actions/authActions';
 import { checkLicense } from '@/lib/license';
 
 const PASSWORD = 'CorrectHorseBatteryStaple123!';
@@ -169,10 +211,19 @@ function resetState() {
   };
   state.member = { role: 'owner', status: 'active', token_version: 7 };
   state.memberships = [{ restaurant_id: TENANT_ID, token_version: 7 }];
+  state.restaurantMembers = [
+    { restaurant_id: TENANT_ID, role: 'owner', status: 'active' },
+  ];
+  state.restaurants = [
+    { id: TENANT_ID, name: 'Spice Garden', slug: 'spice-garden', status: 'active' },
+  ];
+  state.targetTenant = null;
   state.totpConfirmed = false;
   state.accountUpdates = [];
   state.membershipUpdates = [];
   state.failAccountRead = false;
+  state.failMembershipList = false;
+  state.failRestaurantList = false;
 }
 
 beforeEach(() => {
@@ -377,5 +428,147 @@ describe('changePassword (account-wide revocation)', () => {
     });
     expect(state.membershipUpdates).toEqual([{ token_version: 8 }]);
     expect(cookieJar.delete).toHaveBeenCalledWith('__Host-admin_session');
+  });
+});
+
+const TARGET_ID = '33333333-3333-3333-3333-333333333333';
+const TARGET_TENANT = {
+  id: TARGET_ID,
+  slug: 'pizza-place',
+  name: 'Pizza Place',
+  status: 'active',
+  timezone: 'Asia/Kolkata',
+  currency: 'INR',
+};
+const SWITCH_DENIED = 'You do not have access to that restaurant';
+
+describe('listAdminRestaurants (switcher list)', () => {
+  it('lists active memberships on active restaurants and marks the current restaurant', async () => {
+    state.restaurantMembers = [
+      { restaurant_id: TENANT_ID, role: 'owner', status: 'active' },
+      { restaurant_id: TARGET_ID, role: 'staff', status: 'active' },
+      { restaurant_id: 'disabled-member', role: 'owner', status: 'disabled' },
+      { restaurant_id: 'suspended-tenant', role: 'owner', status: 'active' },
+    ];
+    state.restaurants = [
+      { id: TENANT_ID, name: 'Spice Garden', slug: 'spice-garden', status: 'active' },
+      { id: TARGET_ID, name: 'Pizza Place', slug: 'pizza-place', status: 'active' },
+      { id: 'disabled-member', name: 'Disabled Diner', slug: 'disabled-diner', status: 'active' },
+      { id: 'suspended-tenant', name: 'Closed Cafe', slug: 'closed-cafe', status: 'suspended' },
+    ];
+
+    const result = await listAdminRestaurants();
+
+    expect(result.success).toBe(true);
+    expect(result.data?.currentSlug).toBe('spice-garden');
+    expect(result.data?.restaurants).toHaveLength(2);
+    expect(result.data?.restaurants).toEqual(
+      expect.arrayContaining([
+        { slug: 'spice-garden', name: 'Spice Garden', role: 'owner' },
+        { slug: 'pizza-place', name: 'Pizza Place', role: 'staff' },
+      ])
+    );
+  });
+
+  it('returns Unauthorized when the session is invalid', async () => {
+    authMocks.verifyAdminSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
+    await expect(listAdminRestaurants()).resolves.toEqual({
+      success: false,
+      error: 'Unauthorized',
+    });
+  });
+
+  it('reports a transient database failure as unavailable', async () => {
+    state.failMembershipList = true;
+    await expect(listAdminRestaurants()).resolves.toMatchObject({
+      success: false,
+      error: 'Service Unavailable',
+      unavailable: true,
+    });
+  });
+});
+
+describe('switchAdminRestaurant (re-scope the session)', () => {
+  beforeEach(() => {
+    state.targetTenant = { ...TARGET_TENANT };
+    state.member = { role: 'staff', status: 'active', token_version: 5 };
+  });
+
+  it('mints a target-bound token with the target membership epoch and current account epoch', async () => {
+    const result = await switchAdminRestaurant('pizza-place');
+
+    expect(result).toEqual({ success: true, data: { slug: 'pizza-place' } });
+    expect(authMocks.signAdminSession).toHaveBeenCalledWith({
+      accountId: ACCOUNT_ID,
+      tenantId: TARGET_ID,
+      membershipTokenVersion: 5,
+      accountTokenVersion: 3,
+    });
+    expect(cookieJar.set).toHaveBeenCalledWith(
+      '__Host-admin_session',
+      'mock-admin-token',
+      expect.objectContaining({ httpOnly: true, secure: true, sameSite: 'strict', path: '/' })
+    );
+    // A switch never bumps an epoch.
+    expect(state.membershipUpdates).toEqual([]);
+    expect(state.accountUpdates).toEqual([]);
+  });
+
+  it('fails closed for an unknown slug and leaves the session untouched', async () => {
+    state.targetTenant = null;
+    const result = await switchAdminRestaurant('not-a-restaurant');
+
+    expect(result).toEqual({ success: false, error: SWITCH_DENIED });
+    expect(authMocks.signAdminSession).not.toHaveBeenCalled();
+    expect(cookieJar.set).not.toHaveBeenCalled();
+    expect(cookieJar.delete).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a suspended restaurant and leaves the session untouched', async () => {
+    state.targetTenant = { ...TARGET_TENANT, status: 'suspended' };
+    const result = await switchAdminRestaurant('pizza-place');
+
+    expect(result).toEqual({ success: false, error: SWITCH_DENIED });
+    expect(authMocks.signAdminSession).not.toHaveBeenCalled();
+    expect(cookieJar.set).not.toHaveBeenCalled();
+    expect(cookieJar.delete).not.toHaveBeenCalled();
+  });
+
+  it('fails closed with no target membership and leaves the session untouched', async () => {
+    state.member = null;
+    const result = await switchAdminRestaurant('pizza-place');
+
+    expect(result).toEqual({ success: false, error: SWITCH_DENIED });
+    expect(authMocks.signAdminSession).not.toHaveBeenCalled();
+    expect(cookieJar.set).not.toHaveBeenCalled();
+  });
+
+  it('fails closed with a disabled target membership and leaves the session untouched', async () => {
+    state.member = { role: 'staff', status: 'disabled', token_version: 5 };
+    const result = await switchAdminRestaurant('pizza-place');
+
+    expect(result).toEqual({ success: false, error: SWITCH_DENIED });
+    expect(authMocks.signAdminSession).not.toHaveBeenCalled();
+    expect(cookieJar.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unauthenticated caller', async () => {
+    authMocks.verifyAdminSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
+    const result = await switchAdminRestaurant('pizza-place');
+
+    expect(result).toEqual({ success: false, error: 'Unauthorized' });
+    expect(authMocks.signAdminSession).not.toHaveBeenCalled();
+    expect(cookieJar.set).not.toHaveBeenCalled();
+  });
+
+  it('reports a transient account read failure as unavailable', async () => {
+    state.failAccountRead = true;
+    await expect(switchAdminRestaurant('pizza-place')).resolves.toMatchObject({
+      success: false,
+      error: 'Service Unavailable',
+      unavailable: true,
+    });
+    expect(authMocks.signAdminSession).not.toHaveBeenCalled();
+    expect(cookieJar.set).not.toHaveBeenCalled();
   });
 });

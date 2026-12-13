@@ -27,6 +27,7 @@ import {
 import Link from 'next/link';
 import AdminSearchBar from '@/components/admin/AdminSearchBar';
 import HealthBanner from '@/components/admin/HealthBanner';
+import RestaurantSwitcher from '@/components/admin/RestaurantSwitcher';
 import { getTodayCancelledOrders } from '@/app/actions/adminActions';
 import { getConfirmedOrders, getAutoCompletedOrders, type AutoCompletedOrder } from '@/app/actions/ownerActions';
 import { Database } from '@/types/database.types';
@@ -530,6 +531,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </div>
 
           <div className="flex items-center gap-2 md:gap-4">
+            <RestaurantSwitcher />
             {/* Delivery Toggle */}
             <div className="flex items-center gap-3 px-4 py-2 bg-slate-50 border border-slate-100 rounded-xl">
               <div className="hidden sm:block text-right">
