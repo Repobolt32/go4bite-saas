@@ -13,35 +13,19 @@ export interface WebhookReplayOptions {
   restaurantId?: string | null;
 }
 
-async function eventBelongsToTenant(
-  payload: RazorpayWebhookEvent,
-  restaurantId: string
-): Promise<boolean> {
-  const razorpayOrderId = payload.payload?.payment?.entity?.order_id;
-  const razorpayPaymentId =
-    payload.payload?.refund?.entity?.payment_id ?? payload.payload?.payment?.entity?.id;
-
-  if (razorpayOrderId) {
-    const { data } = await supabaseAdmin
-      .from("orders")
-      .select("restaurant_id")
-      .eq("razorpay_order_id", razorpayOrderId)
-      .maybeSingle();
-    return data?.restaurant_id === restaurantId;
-  }
-
-  if (razorpayPaymentId) {
-    const { data } = await supabaseAdmin
-      .from("orders")
-      .select("restaurant_id")
-      .eq("razorpay_payment_id", razorpayPaymentId)
-      .maybeSingle();
-    return data?.restaurant_id === restaurantId;
-  }
-
-  return false;
+interface StaleWebhookRow {
+  restaurant_id: string | null;
+  event_id: string;
+  event_type: string;
+  payload: unknown;
 }
 
+/**
+ * S4-08: every ledger row belongs to one tenant. Replay claims and finalizes
+ * with that row's tenant, so the provider event id is deduplicated per
+ * restaurant. A legacy row without a tenant cannot be safely scoped and is
+ * skipped.
+ */
 export async function replayStaleWebhookEvents(
   options?: WebhookReplayOptions
 ): Promise<WebhookReplaySummary> {
@@ -49,7 +33,7 @@ export async function replayStaleWebhookEvents(
 
   const { data: rows, error } = await supabaseAdmin
     .from("webhook_events")
-    .select("event_id, event_type, payload")
+    .select("restaurant_id, event_id, event_type, payload")
     .in("status", ["processing", "failed"])
     .lt("updated_at", cutoff)
     .lt("attempts", 25)
@@ -70,38 +54,39 @@ export async function replayStaleWebhookEvents(
 
   const scopedTenantId = options?.restaurantId ?? null;
 
-  for (const row of rows ?? []) {
+  for (const row of (rows ?? []) as StaleWebhookRow[]) {
+    const tenantId = row.restaurant_id;
+    if (!tenantId) {
+      logger.warn(`[WebhookReplay] skipping event ${row.event_id}: no restaurant_id on the ledger row`);
+      continue;
+    }
+    if (scopedTenantId && tenantId !== scopedTenantId) continue;
     if (!row.payload || typeof row.payload !== "object") continue;
 
     const eventPayload = row.payload as unknown as RazorpayWebhookEvent;
-    if (scopedTenantId) {
-      const owned = await eventBelongsToTenant(eventPayload, scopedTenantId);
-      if (!owned) continue;
-    }
 
-    // Re-claim through the ledger so attempts increments and a concurrent
-    // delivery (or another replayer) cannot run the same event twice.
-    const claim = await claimWebhookEvent(row.event_id, row.event_type, row.payload);
+    // Re-claim through the per-tenant ledger so attempts increments and a
+    // concurrent delivery (or another replayer) cannot run the same event twice.
+    const claim = await claimWebhookEvent(tenantId, row.event_id, row.event_type, row.payload);
     if (claim !== "claimed" && claim !== "reclaim") continue;
 
     summary.replayed++;
     try {
-      const outcome = scopedTenantId
-        ? await processRazorpayEvent(eventPayload, { expectedTenantId: scopedTenantId })
-        : await processRazorpayEvent(eventPayload);
+      const outcome = await processRazorpayEvent(eventPayload, { expectedTenantId: tenantId });
       if (outcome.status >= 500) {
-        await finalizeWebhookEvent(row.event_id, "failed", `replayer handler exited ${outcome.status}`);
+        await finalizeWebhookEvent(tenantId, row.event_id, "failed", `replayer handler exited ${outcome.status}`);
         summary.failed++;
       } else if (outcome.ledgerNote) {
-        await finalizeWebhookEvent(row.event_id, "processed", outcome.ledgerNote);
+        await finalizeWebhookEvent(tenantId, row.event_id, "processed", outcome.ledgerNote);
         summary.ok++;
       } else {
-        await finalizeWebhookEvent(row.event_id, "processed");
+        await finalizeWebhookEvent(tenantId, row.event_id, "processed");
         summary.ok++;
       }
     } catch (err) {
       logger.error(`[WebhookReplay] Error replaying event ${row.event_id}:`, err);
       await finalizeWebhookEvent(
+        tenantId,
         row.event_id,
         "failed",
         err instanceof Error ? err.message : "replayer error"

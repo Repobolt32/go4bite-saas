@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const db = vi.hoisted(() => ({ from: vi.fn() }));
+const tenantLookup = vi.hoisted(() => ({ resolveTenantBySlug: vi.fn() }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
 vi.mock('@/lib/logger', () => ({
   logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
 }));
+vi.mock('@/lib/tenant', () => ({
+  resolveTenantBySlug: tenantLookup.resolveTenantBySlug,
+}));
 
-import { resolveWebhookEventTenantId } from '@/lib/webhookTenant';
+import { lookupWebhookOrder, resolveWebhookPathTenant } from '@/lib/webhookTenant';
 import type { RazorpayWebhookEvent } from '@/lib/webhookHandlers';
 
 type Lookup = { data: { restaurant_id?: string | null } | null; error: { message: string } | null };
@@ -32,21 +36,89 @@ const refund = {
   payload: { refund: { entity: { id: 'rf_1', payment_id: 'pay_1' } } },
 } as unknown as RazorpayWebhookEvent;
 
+const activeTenant = {
+  id: 'tenant-A',
+  slug: 'spice-garden',
+  name: 'Spice Garden',
+  status: 'active' as const,
+  timezone: 'Asia/Kolkata',
+  currency: 'INR',
+};
+
+function headerSource(values: Record<string, string>): { get(name: string): string | null } {
+  return { get: (name: string) => values[name] ?? null };
+}
+
 beforeEach(() => {
   db.from.mockReset();
+  tenantLookup.resolveTenantBySlug.mockReset();
 });
 
-describe('resolveWebhookEventTenantId', () => {
-  it('resolves the tenant from the payment order id', async () => {
-    mockLookups({ razorpay_order_id: { data: { restaurant_id: 'tenant-B' }, error: null } });
+describe('resolveWebhookPathTenant', () => {
+  it('resolves the active tenant from the proxy-set path header', async () => {
+    tenantLookup.resolveTenantBySlug.mockResolvedValue(activeTenant);
 
-    await expect(resolveWebhookEventTenantId(captured)).resolves.toBe('tenant-B');
+    const tenant = await resolveWebhookPathTenant(
+      headerSource({ 'x-go4bite-tenant': 'spice-garden' })
+    );
+
+    expect(tenant?.id).toBe('tenant-A');
+    expect(tenantLookup.resolveTenantBySlug).toHaveBeenCalledWith('spice-garden');
   });
 
-  it('resolves the tenant from the payment id for refund events', async () => {
+  it('normalizes the slug before lookup', async () => {
+    tenantLookup.resolveTenantBySlug.mockResolvedValue(activeTenant);
+
+    await resolveWebhookPathTenant(headerSource({ 'x-go4bite-tenant': '  Spice-Garden  ' }));
+
+    expect(tenantLookup.resolveTenantBySlug).toHaveBeenCalledWith('spice-garden');
+  });
+
+  it('returns null when the header is absent (apex /api route)', async () => {
+    await expect(resolveWebhookPathTenant(headerSource({}))).resolves.toBeNull();
+    expect(tenantLookup.resolveTenantBySlug).not.toHaveBeenCalled();
+  });
+
+  it('returns null for a reserved or malformed slug', async () => {
+    await expect(
+      resolveWebhookPathTenant(headerSource({ 'x-go4bite-tenant': 'api' }))
+    ).resolves.toBeNull();
+    await expect(
+      resolveWebhookPathTenant(headerSource({ 'x-go4bite-tenant': 'Not A Slug' }))
+    ).resolves.toBeNull();
+    expect(tenantLookup.resolveTenantBySlug).not.toHaveBeenCalled();
+  });
+
+  it('returns null for an unknown or inactive tenant', async () => {
+    tenantLookup.resolveTenantBySlug.mockResolvedValueOnce(null);
+    await expect(
+      resolveWebhookPathTenant(headerSource({ 'x-go4bite-tenant': 'ghost' }))
+    ).resolves.toBeNull();
+
+    tenantLookup.resolveTenantBySlug.mockResolvedValueOnce({ ...activeTenant, status: 'suspended' });
+    await expect(
+      resolveWebhookPathTenant(headerSource({ 'x-go4bite-tenant': 'spice-garden' }))
+    ).resolves.toBeNull();
+  });
+});
+
+describe('lookupWebhookOrder', () => {
+  it('classifies a payment order id as found with its tenant', async () => {
+    mockLookups({ razorpay_order_id: { data: { restaurant_id: 'tenant-B' }, error: null } });
+
+    await expect(lookupWebhookOrder(captured)).resolves.toEqual({
+      kind: 'found',
+      restaurantId: 'tenant-B',
+    });
+  });
+
+  it('classifies a refund payment id as found with its tenant', async () => {
     mockLookups({ razorpay_payment_id: { data: { restaurant_id: 'tenant-A' }, error: null } });
 
-    await expect(resolveWebhookEventTenantId(refund)).resolves.toBe('tenant-A');
+    await expect(lookupWebhookOrder(refund)).resolves.toEqual({
+      kind: 'found',
+      restaurantId: 'tenant-A',
+    });
   });
 
   it('falls back to the payment id when the order id is not stored', async () => {
@@ -55,25 +127,35 @@ describe('resolveWebhookEventTenantId', () => {
       razorpay_payment_id: { data: { restaurant_id: 'tenant-A' }, error: null },
     });
 
-    await expect(resolveWebhookEventTenantId(captured)).resolves.toBe('tenant-A');
+    await expect(lookupWebhookOrder(captured)).resolves.toEqual({
+      kind: 'found',
+      restaurantId: 'tenant-A',
+    });
   });
 
-  it('returns null for an unknown order', async () => {
+  it('classifies an unknown order as unknown', async () => {
     mockLookups({});
-    await expect(resolveWebhookEventTenantId(captured)).resolves.toBeNull();
+    await expect(lookupWebhookOrder(captured)).resolves.toEqual({ kind: 'unknown' });
   });
 
-  it('returns null when the lookup errors', async () => {
+  it('classifies an order without a restaurant_id as unknown (inert)', async () => {
+    mockLookups({
+      razorpay_order_id: { data: { restaurant_id: null }, error: null },
+      razorpay_payment_id: { data: { restaurant_id: null }, error: null },
+    });
+    await expect(lookupWebhookOrder(captured)).resolves.toEqual({ kind: 'unknown' });
+  });
+
+  it('classifies a lookup error as error (provider should retry)', async () => {
     mockLookups({
       razorpay_order_id: { data: null, error: { message: 'db down' } },
-      razorpay_payment_id: { data: null, error: { message: 'db down' } },
     });
-    await expect(resolveWebhookEventTenantId(captured)).resolves.toBeNull();
+    await expect(lookupWebhookOrder(captured)).resolves.toEqual({ kind: 'error' });
   });
 
-  it('returns null for events with no order reference', async () => {
+  it('classifies events with no order reference as no_reference', async () => {
     const empty = { event: 'payment.captured', payload: {} } as unknown as RazorpayWebhookEvent;
-    await expect(resolveWebhookEventTenantId(empty)).resolves.toBeNull();
+    await expect(lookupWebhookOrder(empty)).resolves.toEqual({ kind: 'no_reference' });
     expect(db.from).not.toHaveBeenCalled();
   });
 });

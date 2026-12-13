@@ -51,7 +51,7 @@ describe('S4-09 — every SECURITY DEFINER function is audited', () => {
     const doc = readFileSync(AUDIT_DOC, 'utf8');
     for (const name of [
       'auto_reject_expired_orders',
-      'claim_webhook_event',
+      'purge_old_rider_locations',
       'increment_rider_settlement',
       'provision_tenant',
     ]) {

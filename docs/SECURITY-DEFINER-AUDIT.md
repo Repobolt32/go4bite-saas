@@ -25,7 +25,7 @@ Classification:
 | `auto_reject_expired_orders` | global | Deployment-wide auto-cancel sweep bound to one pg_cron job; every UPDATE is per-order and already tenant-stamped. S4-09 did not rename it (the S4 spec §11 names only auto-complete and force-close). |
 | `block_deliver_cancelled` | row-tenant | BEFORE trigger on `orders`; reads `OLD`/`NEW` only. |
 | `bump_admin_session_version` | legacy-only | Pre-M6 global admin epoch. Loses all application callers in the S4-02 auth cutover; retired in M10. |
-| `claim_webhook_event` | global | Keyed by provider event id only. Per-tenant replay ledger is the S4-08 deliverable; until then the caller passes one tenant at a time. |
+| `claim_webhook_event` | tenant-parameterized | S4-08: `p_restaurant_id` required; the ledger primary key is `(restaurant_id, event_id)` and the tenant-less overloads are dropped. |
 | `claim_whatsapp_outbox` | tenant-parameterized | `p_restaurant_id` optional for the legacy global worker; when supplied the claim is tenant-scoped. |
 | `clear_auth_attempts` | global | Rate-limit bookkeeping keyed by the caller-supplied throttle key. |
 | `consume_auth_attempt` | global | Rate-limit bookkeeping keyed by the caller-supplied throttle key. |
@@ -40,7 +40,7 @@ Classification:
 | `disconnect_rider_membership` | tenant-parameterized | `p_restaurant_id` required. |
 | `dispatch_pickup_order` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
 | `enqueue_whatsapp_confirmation` | tenant-derived | Looks the order up by id and stamps its `restaurant_id` on the outbox row. |
-| `finalize_webhook_event` | global | Keyed by provider event id. Per-tenant ledger is the S4-08 deliverable. |
+| `finalize_webhook_event` | tenant-parameterized | S4-08: `p_restaurant_id` required; finalizes only `(restaurant_id, event_id)`. |
 | `finish_whatsapp_outbox` | global | Worker settles one outbox message by id; the tenant was stamped at enqueue. |
 | `force_close_stale_returns` | tenant-parameterized | S4-09: `p_restaurant_id` required; the tenant-less `(INTEGER)` overload is dropped. |
 | `get_pending_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |

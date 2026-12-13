@@ -35,7 +35,7 @@ function req(secret?: string) {
 }
 
 function mockQueryChain(
-  rows: Array<{ event_id: string; event_type: string; payload: unknown }> | null,
+  rows: Array<{ restaurant_id: string | null; event_id: string; event_type: string; payload: unknown }> | null,
   error: { message: string } | null = null
 ) {
   const limit = vi.fn().mockResolvedValue({ data: rows, error });
@@ -61,18 +61,22 @@ describe('cron reconcile-webhook-events', () => {
   });
 
   it('replays stale rows with stored payloads and finalizes them, skipping null payloads', async () => {
+    const TENANT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const rows = [
       {
+        restaurant_id: TENANT_A,
         event_id: 'evt_1',
         event_type: 'payment.captured',
         payload: { event: 'payment.captured', payload: { payment: { entity: { id: 'p1' } } } },
       },
       {
+        restaurant_id: TENANT_A,
         event_id: 'evt_2',
         event_type: 'payment.failed',
         payload: null,
       },
       {
+        restaurant_id: TENANT_A,
         event_id: 'evt_3',
         event_type: 'payment.failed',
         payload: { event: 'payment.failed', payload: { payment: { entity: { id: 'p3' } } } },
@@ -89,11 +93,11 @@ describe('cron reconcile-webhook-events', () => {
     expect(body.ok).toBe(2);
     expect(body.failed).toBe(0);
 
-    expect(mocks.claimWebhookEvent).toHaveBeenCalledWith('evt_1', 'payment.captured', rows[0].payload);
-    expect(mocks.claimWebhookEvent).toHaveBeenCalledWith('evt_3', 'payment.failed', rows[2].payload);
+    expect(mocks.claimWebhookEvent).toHaveBeenCalledWith(TENANT_A, 'evt_1', 'payment.captured', rows[0].payload);
+    expect(mocks.claimWebhookEvent).toHaveBeenCalledWith(TENANT_A, 'evt_3', 'payment.failed', rows[2].payload);
     expect(mocks.processRazorpayEvent).toHaveBeenCalledTimes(2);
-    expect(mocks.finalizeWebhookEvent).toHaveBeenCalledWith('evt_1', 'processed');
-    expect(mocks.finalizeWebhookEvent).toHaveBeenCalledWith('evt_3', 'processed');
+    expect(mocks.finalizeWebhookEvent).toHaveBeenCalledWith(TENANT_A, 'evt_1', 'processed');
+    expect(mocks.finalizeWebhookEvent).toHaveBeenCalledWith(TENANT_A, 'evt_3', 'processed');
     expect(mocks.recordCronHeartbeat).toHaveBeenCalledWith('reconcile-webhook-events', 'ok', {
       replayed: 2,
       ok: 2,

@@ -1121,17 +1121,23 @@ isOneToOne: false
                   ]
                 },"webhook_events": {
                   Row: {
-                    "attempts": number,"event_id": string,"event_type": string,"last_error": string | null,"payload": Json | null,"processed_at": string | null,"received_at": string,"status": string,"updated_at": string
+                    "attempts": number,"event_id": string,"event_type": string,"last_error": string | null,"payload": Json | null,"processed_at": string | null,"received_at": string,"restaurant_id": string,"status": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "attempts"?: number,"event_id": string,"event_type": string,"last_error"?: string | null,"payload"?: Json | null,"processed_at"?: string | null,"received_at"?: string,"status"?: string,"updated_at"?: string
+                    "attempts"?: number,"event_id": string,"event_type": string,"last_error"?: string | null,"payload"?: Json | null,"processed_at"?: string | null,"received_at"?: string,"restaurant_id": string,"status"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "attempts"?: number,"event_id"?: string,"event_type"?: string,"last_error"?: string | null,"payload"?: Json | null,"processed_at"?: string | null,"received_at"?: string,"status"?: string,"updated_at"?: string
+                    "attempts"?: number,"event_id"?: string,"event_type"?: string,"last_error"?: string | null,"payload"?: Json | null,"processed_at"?: string | null,"received_at"?: string,"restaurant_id"?: string,"status"?: string,"updated_at"?: string
                   }
                   Relationships: [
-                    
+                    {
+      foreignKeyName: "webhook_events_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    }
                   ]
                 },"whatsapp_outbox": {
                   Row: {
@@ -1253,7 +1259,7 @@ isOneToOne: false
 { Args: Record<PropertyKey, never>; Returns: number
                            },
 "claim_webhook_event":
-{ Args: { "p_event_id": string,"p_event_type": string,"p_payload"?: Json }; Returns: string
+{ Args: { "p_event_id": string,"p_event_type": string,"p_payload"?: Json,"p_restaurant_id": string }; Returns: string
                            },
 "claim_whatsapp_outbox":
 { Args: { "p_limit"?: number,"p_restaurant_id"?: string }; Returns: {
@@ -1321,7 +1327,7 @@ isOneToOne: false
 { Args: { "p_event_type"?: string,"p_order_id": string }; Returns: undefined
                            },
 "finalize_webhook_event":
-{ Args: { "p_event_id": string,"p_last_error"?: string,"p_status": string }; Returns: boolean
+{ Args: { "p_event_id": string,"p_last_error"?: string,"p_restaurant_id": string,"p_status": string }; Returns: boolean
                            },
 "finish_whatsapp_outbox":
 { Args: { "p_error"?: string,"p_id": string,"p_next_attempt_at"?: string,"p_provider_message_id"?: string,"p_status": string }; Returns: undefined

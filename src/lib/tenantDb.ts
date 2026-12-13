@@ -66,6 +66,9 @@ export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 // S1-01: order creation takes the server tenant as p_restaurant_id. S2-01 adds
 // the rider membership/join-code RPCs; later S2 tickets add their own.
 const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
+  // S4-08: the webhook replay ledger is keyed (restaurant_id, event_id).
+  'claim_webhook_event',
+  'finalize_webhook_event',
   'create_order_with_items',
   'create_rider_join_code',
   'deliver_order',
