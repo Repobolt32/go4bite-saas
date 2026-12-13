@@ -153,13 +153,75 @@ supervise_run() {
   esac
 }
 
+# A failed `claude` job does not stop `approve-parked`: the watcher keeps
+# running for up to its timeout and holds the `claude-<issue>` concurrency
+# group, so a queued retry never starts. Cancel that stale run, then re-dispatch
+# only when no other run for the issue is already queued or running.
+sweep_stale_runs() {
+  local cutoff="$1"
+  gh run list --repo "$REPO" --workflow "$WORKFLOW_FILE" --status in_progress --limit 50 \
+    --json databaseId,createdAt,displayTitle \
+    --jq ".[] | select(.createdAt < \"${cutoff}\") | [.databaseId, .displayTitle] | @tsv" |
+  while IFS=$'\t' read -r run_id display_title; do
+    [ -n "$run_id" ] || continue
+    local jobs_json claude_conclusion running issue_number labels state other attempts
+    jobs_json=$(gh api "repos/${REPO}/actions/runs/${run_id}/jobs?per_page=100")
+    claude_conclusion=$(printf '%s' "$jobs_json" | jq -r '[.jobs[] | select(.name == "claude")] | first | .conclusion // ""')
+    running=$(printf '%s' "$jobs_json" | jq -r '[.jobs[] | select(.status == "in_progress")] | length')
+    if [ "$claude_conclusion" != "failure" ] && [ "$claude_conclusion" != "cancelled" ]; then
+      continue
+    fi
+    if [ "$running" -eq 0 ]; then
+      continue
+    fi
+
+    log "Run ${run_id}: claude job is ${claude_conclusion} but ${running} job(s) still running; cancelling to release the concurrency lock."
+    gh run cancel "$run_id" --repo "$REPO" >/dev/null || true
+
+    issue_number=$(printf '%s' "$display_title" | sed -n 's/.*#\([0-9][0-9]*\).*/\1/p' | head -1)
+    [ -n "$issue_number" ] || continue
+
+    state=$(gh api "repos/${REPO}/issues/${issue_number}" --jq '.state' 2>/dev/null || true)
+    [ "$state" = "open" ] || continue
+    labels=$(gh api "repos/${REPO}/issues/${issue_number}" --jq '[.labels[].name] | join(",")' 2>/dev/null || true)
+    case ",${labels}," in
+      *,ready-for-agent,*) ;;
+      *)
+        log "Run ${run_id}: issue #${issue_number} is not ready-for-agent; not re-dispatching."
+        continue
+        ;;
+    esac
+
+    # Cancellation is asynchronous; exclude this run by ID while checking for
+    # an already-queued retry, so we never dispatch a duplicate.
+    other=$(gh run list --repo "$REPO" --workflow "$WORKFLOW_FILE" --limit 50 \
+      --json databaseId,displayTitle,status \
+      --jq ".[] | select(.databaseId != ${run_id}) | select(.status == \"queued\" or .status == \"in_progress\") | select(.displayTitle | test(\"#${issue_number}([^0-9]|$)\")) | .databaseId" |
+      head -1)
+    if [ -n "$other" ]; then
+      log "Run ${run_id}: issue #${issue_number} already has run ${other} queued/running; not re-dispatching."
+      continue
+    fi
+
+    attempts=$(attempt_count "$issue_number")
+    attempts=$((attempts + 1))
+    if [ "$attempts" -gt "$MAX_ATTEMPTS" ]; then
+      escalate "$issue_number" "$run_id" "stale-approver" "$attempts"
+      continue
+    fi
+    redispatch "$issue_number" "$run_id" "stale-approver" "$attempts"
+  done
+}
+
 if [ -n "$RUN_ID" ]; then
   supervise_run "$RUN_ID"
   exit 0
 fi
 
-# Schedule sweep: catch runs whose workflow_run event was missed. Only look at
-# the last two hours so the sweep does not replay old failures.
+# Schedule sweep: release runs stuck behind the parked-approval watcher, then
+# catch failures whose workflow_run event was missed. Only look at the last two
+# hours so the sweep does not replay old failures.
+sweep_stale_runs "$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
 since=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
 gh run list --repo "$REPO" --workflow "$WORKFLOW_FILE" --limit 50 \
   --json databaseId,conclusion,createdAt \

@@ -143,7 +143,12 @@ jobs:
           sed -i '/^\[db\.seed\]/,/^\[/ s/^enabled = true/enabled = false/' \
             "$SUPABASE_CI_DIR/supabase/config.toml"
 
-          (cd "$SUPABASE_CI_DIR" && npx --yes supabase@latest db start)
+          # `supabase start` (not `db start`) brings up Postgres *and* the API,
+          # auth, and REST containers. `db start` leaves those stopped, so
+          # `supabase status -o env` only returns DB_URL and the tests cannot
+          # connect. The empty migrations directory still keeps the CLI ledger
+          # away from the duplicate version prefixes.
+          (cd "$SUPABASE_CI_DIR" && npx --yes supabase@latest start)
 
           DB_CONTAINER=$(docker ps --filter 'name=supabase_db_' --format '{{.Names}}' | sed -n '1p')
           if [ -z "$DB_CONTAINER" ]; then
@@ -156,6 +161,10 @@ jobs:
             docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres \
               -v ON_ERROR_STOP=1 < "$migration"
           done
+          # The migrations were applied outside the CLI, so PostgREST's schema
+          # cache is stale. Tell it to reload before the tests hit the API.
+          docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres \
+            -c "NOTIFY pgrst, 'reload schema';"
           STATUS_ENV=$(cd "$SUPABASE_CI_DIR" && npx --yes supabase@latest status -o env)
           get_env() {
             printf '%s\n' "$STATUS_ENV" \
