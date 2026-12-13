@@ -35,9 +35,18 @@ import {
   getPublicPaymentConfig,
 } from '@/app/actions/paymentSettingsActions';
 import { rateLimit } from '@/lib/rateLimit';
+import {
+  sealPaymentSecret,
+  unsealPaymentSecret,
+} from '@/lib/paymentSecrets';
 
-const ENV_KEYS = ['NEXT_PUBLIC_RAZORPAY_KEY_ID', 'RAZORPAY_KEY_ID'] as const;
+const ENV_KEYS = [
+  'NEXT_PUBLIC_RAZORPAY_KEY_ID',
+  'RAZORPAY_KEY_ID',
+  'APP_ENCRYPTION_KEY',
+] as const;
 const saved: Record<string, string | undefined> = {};
+const TEST_APP_KEY = Buffer.alloc(32, 7).toString('base64');
 
 beforeEach(() => {
   authMocks.verifyAdminSession.mockReset();
@@ -58,6 +67,7 @@ beforeEach(() => {
     saved[k] = process.env[k];
     delete process.env[k];
   }
+  process.env.APP_ENCRYPTION_KEY = TEST_APP_KEY;
 });
 
 afterEach(() => {
@@ -94,7 +104,7 @@ describe('savePaymentSettings', () => {
     expect(db.from).not.toHaveBeenCalled();
   });
 
-  it('upserts for the deployment tenant and never returns the secret', async () => {
+  it('upserts sealed envelopes and never returns the secret', async () => {
     const upsert = vi.fn(async () => ({ error: null }));
     db.from.mockReturnValue({ upsert });
 
@@ -109,10 +119,36 @@ describe('savePaymentSettings', () => {
     const [row, opts] = upsert.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>];
     expect(row.restaurant_id).toBe('tenant-1');
     expect(row.razorpay_key_id).toBe('rzp_test_abc123456');
-    expect(row.razorpay_key_secret).toBe('supersecret99');
+    // S4-07: the row stores a sealed envelope, not the plaintext secret.
+    expect(row.razorpay_key_secret).not.toBe('supersecret99');
+    expect(String(row.razorpay_key_secret)).toMatch(/^v1\./);
+    expect(String(row.razorpay_key_secret)).not.toContain('supersecret99');
+    expect(String(row.webhook_secret)).toMatch(/^v1\./);
+    expect(String(row.webhook_secret)).not.toContain('whsec_1234');
+    expect(unsealPaymentSecret('tenant-1', 'key-secret', row.razorpay_key_secret as string)).toBe(
+      'supersecret99'
+    );
+    expect(
+      unsealPaymentSecret('tenant-1', 'webhook-secret', row.webhook_secret as string)
+    ).toBe('whsec_1234');
     expect(opts).toEqual({ onConflict: 'restaurant_id' });
     expect(credsMocks.resetRazorpayTenantCache).toHaveBeenCalled();
     expect(JSON.stringify(res)).not.toContain('supersecret99');
+  });
+
+  it('refuses to save plaintext when APP_ENCRYPTION_KEY is missing', async () => {
+    delete process.env.APP_ENCRYPTION_KEY;
+    const upsert = vi.fn(async () => ({ error: null }));
+    db.from.mockReturnValue({ upsert });
+
+    const res = await savePaymentSettings({
+      keyId: 'rzp_test_abc123456',
+      keySecret: 'supersecret99',
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/APP_ENCRYPTION_KEY/);
+    expect(upsert).not.toHaveBeenCalled();
   });
 
   it('returns { success: false } when the upsert fails', async () => {
@@ -130,7 +166,7 @@ describe('getPaymentSettings', () => {
           maybeSingle: async () => ({
             data: {
               razorpay_key_id: 'rzp_test_abcdefghijkl',
-              webhook_secret: 'wh_saved',
+              webhook_secret: sealPaymentSecret('tenant-1', 'webhook-secret', 'wh_saved'),
               updated_at: '2026-10-04T00:00:00Z',
             },
             error: null,
@@ -145,6 +181,30 @@ describe('getPaymentSettings', () => {
     expect(res.data?.keyIdMasked).toContain('****');
     expect(res.data?.keyIdMasked).not.toBe('rzp_test_abcdefghijkl');
     expect(res.data?.hasWebhookSecret).toBe(true);
+  });
+
+  it('reports hasWebhookSecret=false for a tampered webhook envelope', async () => {
+    // Non-deployment tenant: no env webhook-secret fallback can mask the torn row.
+    credsMocks.getDeploymentTenantId.mockResolvedValue('some-other-tenant');
+    const sealed = sealPaymentSecret('tenant-1', 'webhook-secret', 'wh_saved');
+    db.from.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: {
+              razorpay_key_id: 'rzp_test_abcdefghijkl',
+              webhook_secret: `${sealed.slice(0, -2)}AA`,
+              updated_at: '2026-10-04T00:00:00Z',
+            },
+            error: null,
+          }),
+        }),
+      }),
+    });
+
+    const res = await getPaymentSettings();
+    expect(res.success).toBe(true);
+    expect(res.data?.hasWebhookSecret).toBe(false);
   });
 
   it('reports source=environment when only env keys exist', async () => {
@@ -250,6 +310,17 @@ describe('getPublicPaymentConfig', () => {
 
   it('reports disabled when resolution fails and no env key exists', async () => {
     credsMocks.getDeploymentTenantId.mockRejectedValue(new Error('no tenant'));
+    const cfg = await getPublicPaymentConfig();
+    expect(cfg).toEqual({ onlinePayEnabled: false, keyId: null });
+  });
+
+  it('reports disabled for an unreadable saved secret instead of falling back to env', async () => {
+    process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID = 'rzp_test_envpub1234';
+    const unreadable = Object.assign(new Error('saved credentials unreadable'), {
+      code: 'unreadable',
+    });
+    credsMocks.resolveRazorpayCredentials.mockRejectedValue(unreadable);
+
     const cfg = await getPublicPaymentConfig();
     expect(cfg).toEqual({ onlinePayEnabled: false, keyId: null });
   });

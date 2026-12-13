@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { sealPaymentSecret } from '@/lib/paymentSecrets';
+
+// S4-07: tenant payment secrets are sealed at rest; use a throwaway master key
+// when the environment does not provide one.
+process.env.APP_ENCRYPTION_KEY ||= Buffer.alloc(32, 9).toString('base64');
 
 // Live-DB verification for restaurant_payment_settings (plan Task 11).
 // Follows src/tests/integration/rls/anon.test.ts conventions:
@@ -47,6 +52,15 @@ describe.skipIf(!isDBConfigured)('payment-settings live: restaurant_payment_sett
   let stashedRow: Record<string, unknown> | null = null;
   let originalRazorpayKeyId: string | undefined;
 
+  /** Fixture row with both secrets sealed for this tenant (S4-07). */
+  const sealedFixtureRow = () => ({
+    restaurant_id: tenantId,
+    razorpay_key_id: FAKE_KEY_ID,
+    razorpay_key_secret: sealPaymentSecret(tenantId, 'key-secret', FAKE_SECRET),
+    webhook_secret: sealPaymentSecret(tenantId, 'webhook-secret', FAKE_WEBHOOK),
+    updated_at: new Date().toISOString(),
+  });
+
   beforeAll(async () => {
     admin = createClient(supabaseUrl, serviceKey);
     anon = createClient(supabaseUrl, anonKey);
@@ -92,15 +106,10 @@ describe.skipIf(!isDBConfigured)('payment-settings live: restaurant_payment_sett
     }
   });
 
-  it('service-role round-trip: upsert and read back fake row', async () => {
+  it('service-role round-trip: upsert and read back sealed row', async () => {
+    const fixture = sealedFixtureRow();
     const { error: upErr } = await admin.from('restaurant_payment_settings').upsert(
-      {
-        restaurant_id: tenantId,
-        razorpay_key_id: FAKE_KEY_ID,
-        razorpay_key_secret: FAKE_SECRET,
-        webhook_secret: FAKE_WEBHOOK,
-        updated_at: new Date().toISOString(),
-      } as never,
+      fixture as never,
       { onConflict: 'restaurant_id' }
     );
     expect(upErr).toBeNull();
@@ -112,8 +121,14 @@ describe.skipIf(!isDBConfigured)('payment-settings live: restaurant_payment_sett
       .maybeSingle();
     expect(error).toBeNull();
     expect(data?.razorpay_key_id).toBe(FAKE_KEY_ID);
-    expect((data as { razorpay_key_secret: string }).razorpay_key_secret).toBe(FAKE_SECRET);
-    expect(data?.webhook_secret).toBe(FAKE_WEBHOOK);
+    // S4-07: the row carries sealed envelopes, never the plaintext secrets.
+    expect((data as { razorpay_key_secret: string }).razorpay_key_secret).toBe(
+      fixture.razorpay_key_secret
+    );
+    expect((data as { razorpay_key_secret: string }).razorpay_key_secret).toMatch(/^v1\./);
+    expect((data as { razorpay_key_secret: string }).razorpay_key_secret).not.toContain(FAKE_SECRET);
+    expect(data?.webhook_secret).toBe(fixture.webhook_secret);
+    expect(data?.webhook_secret).not.toContain(FAKE_WEBHOOK);
   });
 
   it('resolveRazorpayCredentials returns DB row (real path, not mocked)', async () => {
@@ -150,13 +165,7 @@ describe.skipIf(!isDBConfigured)('payment-settings live: restaurant_payment_sett
     expect(error).not.toBeNull();
     // cleanup if RLS broken and row leaked under same tenant: restore fake row
     await admin.from('restaurant_payment_settings').upsert(
-      {
-        restaurant_id: tenantId,
-        razorpay_key_id: FAKE_KEY_ID,
-        razorpay_key_secret: FAKE_SECRET,
-        webhook_secret: FAKE_WEBHOOK,
-        updated_at: new Date().toISOString(),
-      } as never,
+      sealedFixtureRow() as never,
       { onConflict: 'restaurant_id' }
     );
   });
@@ -194,13 +203,7 @@ describe.skipIf(!isDBConfigured)('payment-settings live: restaurant_payment_sett
 
     // restore fake row for remaining tests and afterAll
     await admin.from('restaurant_payment_settings').upsert(
-      {
-        restaurant_id: tenantId,
-        razorpay_key_id: FAKE_KEY_ID,
-        razorpay_key_secret: FAKE_SECRET,
-        webhook_secret: FAKE_WEBHOOK,
-        updated_at: new Date().toISOString(),
-      } as never,
+      sealedFixtureRow() as never,
       { onConflict: 'restaurant_id' }
     );
     const { resetRazorpayTenantCache } = await import('@/lib/razorpayCredentials');
@@ -227,13 +230,7 @@ describe.skipIf(!isDBConfigured)('payment-settings live: restaurant_payment_sett
 
     // restore for afterAll
     await admin.from('restaurant_payment_settings').upsert(
-      {
-        restaurant_id: tenantId,
-        razorpay_key_id: FAKE_KEY_ID,
-        razorpay_key_secret: FAKE_SECRET,
-        webhook_secret: FAKE_WEBHOOK,
-        updated_at: new Date().toISOString(),
-      } as never,
+      sealedFixtureRow() as never,
       { onConflict: 'restaurant_id' }
     );
     resetRazorpayTenantCache();
