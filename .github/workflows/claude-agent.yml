@@ -115,14 +115,14 @@ jobs:
         # Live tenant-isolation tests need a real Postgres with RLS. The safety
         # core forbids probing a deployed project, so the job runs the Supabase
         # CLI's local stack and exports its credentials to later steps.
-        # `supabase db reset` cannot replay this repo: three migration versions
-        # (20260918000000, 20260920000000, 20260920000001) are shared by two
-        # files each, and the CLI's schema_migrations primary key rejects the
-        # second file. The database is throwaway, so apply every file directly
-        # in lexical order instead of using the CLI's version ledger.
+        # `supabase start` also applies migrations, and this repo cannot use
+        # the CLI migration ledger: three migration versions (20260918000000,
+        # 20260920000000, 20260920000001) are shared by two files each, and the
+        # schema_migrations primary key rejects the second file. Start only
+        # Postgres, then apply every file directly in lexical order.
         run: |
           set -euo pipefail
-          npx --yes supabase@latest start
+          npx --yes supabase@latest db start
           DB_CONTAINER=$(docker ps --filter 'name=supabase_db_' --format '{{.Names}}' | sed -n '1p')
           if [ -z "$DB_CONTAINER" ]; then
             echo 'Supabase database container not found'
