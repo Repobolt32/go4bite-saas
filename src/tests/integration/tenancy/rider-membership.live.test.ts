@@ -41,6 +41,8 @@ vi.mock('@/lib/auth', () => ({
           session: { id: provider.riderId, name: 'Live Rider', phone: '9000000000' },
         }
       : { success: false, error: 'Unauthorized' },
+  // S4-04: redemption re-mints the session with the new membership epoch.
+  reissueRiderSession: async () => 'reissued-live-token',
 }));
 
 vi.mock('next/headers', () => ({

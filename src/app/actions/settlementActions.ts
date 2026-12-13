@@ -1,6 +1,6 @@
 'use server';
 
-import { verifyAdminSession, verifyRiderSession, verifyRiderToken } from '@/lib/auth';
+import { verifyAdminSession, verifyRiderSession, verifyRiderToken, requireRiderMembership, requireRiderMembershipFromCookie } from '@/lib/auth';
 import { isValidUUID } from '@/lib/validation';
 import {
   computeSettlementBreakdown,
@@ -335,6 +335,21 @@ export async function getRiderWeekSettlementStatus(riderId: string, weekStart: s
   const tenantRes = await resolveSettlementTenant();
   if (!tenantRes.ok) return { success: false, error: tenantRes.error };
 
+  // S4-04: a tenant-bound rider token must match the settlement tenant and
+  // carry a live membership epoch. An unbound (pre-cutover) token is refused
+  // in production.
+  if (!auth.session?.tenantId) {
+    if (process.env.NODE_ENV === 'production') {
+      return { success: false, error: 'Unauthorized' };
+    }
+  } else {
+    const gate = await requireRiderMembershipFromCookie();
+    if (!gate.success) return { success: false, error: gate.error ?? 'Unauthorized' };
+    if (gate.tenantId !== tenantRes.tenantId) {
+      return { success: false, error: 'Forbidden' };
+    }
+  }
+
   const { data, error } = await tenantDb(tenantRes.tenantId)
     .select('rider_settlements', 'id, settled_at, total_amount, notes')
     .eq('rider_id', riderId)
@@ -371,6 +386,21 @@ export async function getRiderSettlementHistory(
   const safeLimit = Math.min(Math.max(Math.trunc(limit) || 8, 1), 50);
   const tenantRes = await resolveSettlementTenant();
   if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  // S4-04: settlement reads require a live membership whose epoch matches the
+  // token, bound to the settlement tenant. An unbound token is refused in
+  // production.
+  if (!session.session.tenantId) {
+    if (process.env.NODE_ENV === 'production') {
+      return { success: false, error: 'Unauthorized' };
+    }
+  } else {
+    const gate = await requireRiderMembership(sessionToken);
+    if (!gate.success) return { success: false, error: gate.error ?? 'Unauthorized' };
+    if (gate.tenantId !== tenantRes.tenantId) {
+      return { success: false, error: 'Forbidden' };
+    }
+  }
 
   const { data, error } = await tenantDb(tenantRes.tenantId)
     .select(

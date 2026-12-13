@@ -16,7 +16,7 @@ import {
   RIDER_LOGIN_GLOBAL_POLICY,
 } from '@/lib/authThrottle';
 import { resolveAuthTenant } from '@/lib/authTenant';
-import { verifyRiderToken, verifyRiderSession, signRiderSession, refreshRiderToken as _refreshRiderToken, verifyAdminSession } from '@/lib/auth';
+import { verifyRiderToken, verifyRiderSession, signRiderSession, refreshRiderToken as _refreshRiderToken, verifyAdminSession, requireRiderMembership } from '@/lib/auth';
 
 import { calculateRiderPayout, computeSettlementBreakdown, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -66,19 +66,51 @@ export async function verifyRiderExists(
   riderId: string,
   sessionToken?: string
 ): Promise<{ success: boolean; error?: string; membership?: ActiveRiderMembership | null }> {
+  let riderSession: Awaited<ReturnType<typeof verifyRiderToken>>['session'] = undefined;
+  let adminAuthorized = false;
   try {
     const adminAuth = await verifyAdminSession();
+    adminAuthorized = adminAuth.success;
     if (!adminAuth.success) {
       const riderAuth = sessionToken ? await verifyRiderToken(sessionToken) : await verifyRiderSession();
       if (!riderAuth.success || !riderAuth.session || riderAuth.session.id !== riderId) {
         return { success: false, error: 'Unauthorized' };
       }
+      riderSession = riderAuth.session;
     }
   } catch {
     return { success: false, error: 'Unauthorized' };
   }
 
   if (!isValidUUID(riderId)) return { success: false, error: 'Invalid rider ID' };
+
+  // S4-04: a tenant-bound rider token is checked against its own membership
+  // epoch. A stale epoch (disconnect/logout), a disconnected membership, or a
+  // token presented on another restaurant's path is refused here, so every
+  // delivery/location action built on this helper inherits the gate.
+  if (!adminAuthorized && riderSession?.tenantId) {
+    const token = sessionToken ?? (await cookies()).get('rider_session')?.value ?? '';
+    const gate = await requireRiderMembership(token);
+    if (!gate.success) {
+      return { success: false, error: gate.error ?? 'Unauthorized' };
+    }
+    return {
+      success: true,
+      membership: {
+        id: gate.membership.id,
+        restaurantId: gate.membership.restaurantId,
+      },
+    };
+  }
+
+  // Admin sessions fall back to the rider's active membership. In production a
+  // rider token without a restaurant claim is refused outright: every login
+  // binds a tenant (path tenant, or the rider's active membership at the apex
+  // app), so an unbound token can only be a pre-cutover leftover.
+  if (!adminAuthorized && !riderSession?.tenantId && process.env.NODE_ENV === 'production') {
+    return { success: false, error: 'Unauthorized' };
+  }
+
   const { data, error } = await supabaseAdmin
     .from('riders')
     .select('id, rider_memberships(id, restaurant_id, status)')
@@ -182,7 +214,7 @@ export async function loginRider(phone: string, password: string) {
     if (!tenantRes.ok) {
       return { success: false, error: tenantRes.error };
     }
-    const tenantId = tenantRes.tenant?.id ?? null;
+    let tenantId = tenantRes.tenant?.id ?? null;
 
     const limitResult = rateLimit(`rider_login_${cleanPhone}`, 5);
     if (!limitResult.allowed) {
@@ -235,11 +267,78 @@ export async function loginRider(phone: string, password: string) {
 
     await clearAuthAttempts([phoneKey, ipKey]);
 
-    const token = await signRiderSession({
-      id: rider.id,
-      name: rider.name || '',
-      phone: rider.phone || '',
-    }, rider.token_version ?? 0);
+    // S4-04: bind the session to the path tenant and, when the rider already
+    // holds an active membership there, its epoch. A rider without a
+    // membership still gets an identity token (enough to redeem a join code).
+    let membershipEpoch: number | null = null;
+    if (!tenantId) {
+      // Universal apex rider app: there is no slug, so bind to the rider's
+      // active membership. Tenant identity still comes from the server (the
+      // session/rider record), never from client input.
+      try {
+        const { data: riderMemberships, error: membershipError } = await supabaseAdmin
+          .from('riders')
+          .select('rider_memberships(restaurant_id, status, membership_epoch)')
+          .eq('id', rider.id)
+          .single();
+        if (membershipError) {
+          logger.error('[loginRider] active membership read failed:', membershipError);
+        } else {
+          const rows = (riderMemberships as { rider_memberships?: unknown } | null)
+            ?.rider_memberships;
+          const list = Array.isArray(rows) ? rows : rows ? [rows] : [];
+          const active = list.find(
+            (row) =>
+              row &&
+              (row as { status?: string }).status === 'active' &&
+              typeof (row as { restaurant_id?: unknown }).restaurant_id === 'string'
+          ) as { restaurant_id: string; membership_epoch?: unknown } | undefined;
+          if (active) {
+            tenantId = active.restaurant_id;
+            membershipEpoch =
+              typeof active.membership_epoch === 'number' ? active.membership_epoch : 0;
+          }
+        }
+      } catch (err) {
+        logger.error('[loginRider] active membership read failed:', err);
+      }
+    }
+    if (tenantId && membershipEpoch === null) {
+      try {
+        const { data: membershipRow, error: membershipError } = await tenantDb(tenantId)
+          .select('rider_memberships', 'status, membership_epoch')
+          .eq('rider_id', rider.id)
+          .maybeSingle();
+        if (membershipError) {
+          logger.error('[loginRider] membership read failed:', membershipError);
+        } else {
+          const row = membershipRow as { status?: string; membership_epoch?: number } | null;
+          if (row?.status === 'active' && typeof row.membership_epoch === 'number') {
+            membershipEpoch = row.membership_epoch;
+          }
+        }
+      } catch (err) {
+        // Fail safe: an unreadable membership yields an identity-only token.
+        logger.error('[loginRider] membership read failed:', err);
+      }
+    }
+
+    const token = await signRiderSession(
+      tenantId
+        ? {
+            id: rider.id,
+            name: rider.name || '',
+            phone: rider.phone || '',
+            tenantId,
+            membershipEpoch,
+          }
+        : {
+            id: rider.id,
+            name: rider.name || '',
+            phone: rider.phone || '',
+          },
+      rider.token_version ?? 0
+    );
 
     // BUG-011 (c): the JWT lives ONLY in an httpOnly cookie — never
     // localStorage. The client keeps the token in memory for the Bearer
@@ -261,9 +360,40 @@ export async function loginRider(phone: string, password: string) {
   }
 }
 
+/**
+ * S4-04: logout/disconnect revokes only the addressed membership epoch, never
+ * the global rider identity epoch. A rider's sessions at other restaurants
+ * therefore survive a shift change at this one.
+ */
+async function bumpRiderMembershipEpoch(riderId: string, tenantId: string): Promise<boolean> {
+  const { data, error } = await tenantDb(tenantId)
+    .select('rider_memberships', 'membership_epoch')
+    .eq('rider_id', riderId)
+    .maybeSingle();
+  if (error) {
+    logger.error('[bumpRiderMembershipEpoch] membership read failed:', error);
+    return false;
+  }
+  const row = data as { membership_epoch?: unknown } | null;
+  if (!row) return true;
+  const current = typeof row.membership_epoch === 'number' ? row.membership_epoch : 0;
+  const { error: updateError } = await tenantDb(tenantId)
+    .update('rider_memberships', {
+      membership_epoch: current + 1,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('rider_id', riderId);
+  if (updateError) {
+    logger.error('[bumpRiderMembershipEpoch] membership update failed:', updateError);
+    return false;
+  }
+  return true;
+}
+
 export async function logoutRider(riderId: string, sessionToken?: string) {
-  // BUG-011: logout must invalidate server-side — bump the token epoch so any
-  // outstanding 7-day JWT stops verifying immediately.
+  // BUG-011: logout must invalidate server-side. S4-04 scopes the revocation to
+  // the rider's membership at this restaurant; the global rider epoch is
+  // reserved for password reset and deactivation.
   if (!isValidUUID(riderId)) return { success: false, error: 'Invalid rider ID' };
   // BUG-035: authenticate before bumping the epoch. The httpOnly cookie is the
   // persistence source; callers may also pass the in-memory Bearer token.
@@ -272,12 +402,25 @@ export async function logoutRider(riderId: string, sessionToken?: string) {
   if (!session.success || !session.session || session.session.id !== riderId) {
     return { success: false, error: 'Unauthorized' };
   }
+
+  const tenantRes = await resolveAuthTenant();
+  const pathTenantId = tenantRes.ok ? tenantRes.tenant?.id ?? null : null;
+  // At the apex rider app there is no slug; revoke the rider's active
+  // membership instead of the global identity.
+  const membershipTenantId = pathTenantId ?? (await riderActiveTenantId(riderId));
+  if (membershipTenantId) {
+    const bumped = await bumpRiderMembershipEpoch(riderId, membershipTenantId);
+    if (!bumped) {
+      return { success: false, error: 'Could not sign out' };
+    }
+  }
+
   const { error } = await supabaseAdmin
     .from('riders')
-    .update({ token_version: Math.floor(Date.now() / 1000), is_online: false })
+    .update({ is_online: false })
     .eq('id', riderId);
   if (error) {
-    logger.error('Failed to bump token_version on logout:', error);
+    logger.error('Failed to clear rider presence on logout:', error);
     return { success: false, error: error.message };
   }
 

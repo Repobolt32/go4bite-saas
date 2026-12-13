@@ -48,6 +48,28 @@ async function riderTokenVersion(riderId: string): Promise<number> {
   return typeof row?.token_version === 'number' ? row.token_version : 0;
 }
 
+/**
+ * S4-04: rider tokens are tenant-bound. E2E fixtures mint a token for the
+ * rider's active membership so delivery/location actions accept it.
+ */
+async function riderActiveMembership(
+  riderId: string
+): Promise<{ restaurant_id: string; membership_epoch: number } | null> {
+  const { data } = await supabase
+    .from('rider_memberships')
+    .select('restaurant_id, membership_epoch')
+    .eq('rider_id', riderId)
+    .eq('status', 'active')
+    .maybeSingle();
+  const row = data as { restaurant_id?: string; membership_epoch?: number } | null;
+  if (!row?.restaurant_id) return null;
+  return {
+    restaurant_id: row.restaurant_id,
+    membership_epoch:
+      typeof row.membership_epoch === 'number' ? row.membership_epoch : 0,
+  };
+}
+
 export async function mintAdminToken(): Promise<string> {
   return new SignJWT({ role: 'admin', token_version: await adminTokenVersion() })
     .setProtectedHeader({ alg: 'HS256' })
@@ -63,12 +85,15 @@ export async function mintRiderToken(rider: {
   name: string;
   phone: string;
 }): Promise<string> {
+  const membership = await riderActiveMembership(rider.id);
   return new SignJWT({
     id: rider.id,
     name: rider.name,
     phone: rider.phone,
     role: 'rider',
     token_version: await riderTokenVersion(rider.id),
+    restaurant_id: membership?.restaurant_id ?? null,
+    mtv: membership?.membership_epoch ?? null,
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(JWT_ISSUER)
