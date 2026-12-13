@@ -1,0 +1,23 @@
+# Approval-gated paths from CLAUDE.md's safety core.
+#
+# CODEOWNERS only blocks a merge when the branch ruleset enables
+# "Require review from Code Owners". The active `main-protection` ruleset
+# (id 29168839) currently has require_code_owner_review=false and
+# required_approving_review_count=0, so this file documents intent and requests
+# review but is not yet a hard gate. See the `setup-github-action` skill for
+# the manual ruleset change.
+
+# The harness itself: workflow changes and the CI safety scripts.
+/.github/ @Repobolt32
+/scripts/ci/ @Repobolt32
+
+# Money, auth, and tenant-isolation modules that the agent must not edit.
+/src/lib/razorpay.ts @Repobolt32
+/src/lib/razorpayCredentials.ts @Repobolt32
+/src/app/api/webhook/razorpay/ @Repobolt32
+/src/app/actions/paymentSettingsActions.ts @Repobolt32
+/src/lib/auth.ts @Repobolt32
+/src/lib/jwtSecrets.ts @Repobolt32
+/src/app/actions/authActions.ts @Repobolt32
+/src/lib/supabaseAdmin.ts @Repobolt32
+/src/proxy.ts @Repobolt32

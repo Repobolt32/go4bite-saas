@@ -1,4 +1,4 @@
-# Current work — updated 2026-12-12
+# Current work — updated 2026-12-13
 
 Read this before exploring or continuing implementation. It is the cached answer to
 "where are we?", so a fresh session does not need to re-derive it from `git log`,
@@ -7,12 +7,14 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `f2357d13` (S2-01 through S2-12 plus the #41/#42 fixes and the
-  agent-pipeline commits) — clean except untracked local notes. **S2 is complete and merged**
+- **Branch:** `master` (S2-01 through S2-12 plus the #41/#42 fixes and the agent-pipeline
+  commits, including the 2026-12-13 hardening) — clean except untracked local notes. **S2 is complete and merged**
   (#58–#71); #44 is closed. Every local gate is green (395 unit files / 3545 tests, typecheck,
   lint, 21 static gates, 3/3 DB migration tests, build, regenerated types). The live two-tenant
-  suite and the S2 demo transcript still need a clean throwaway Supabase (none is configured in
-  CI), documented in `docs/agents/s2-verification.md`.
+  suite and the S2 demo transcript still need a clean throwaway Supabase in the general CI
+  (`integration` is gated by `vars.INTEGRATION_ENABLED`); the **agent** workflow now starts its
+  own throwaway Supabase via `scripts/ci/bootstrap.sh`, documented in
+  `docs/agents/s2-verification.md`.
 - **Uncommitted local batch (2026-12-12):** port of the source repo's WhatsApp order recovery
   (OTP + phone-verified customer session) as a tenant-scoped feature. New:
   `supabase/migrations/20261213000000_tenant_recovery_otps.sql`, `src/lib/phone.ts`,
@@ -21,9 +23,14 @@ Read this before exploring or continuing implementation. It is the cached answer
   `tenantDb.ts`/`check-tenant-scoping.mjs` (four RPCs allow-listed), `whatsapp.ts`
   (`sendWhatsAppOtp`), `auth.ts` (`signCustomerSession` ttl param), `track/page.tsx`,
   `.env.example`. All gates green; the live suite **skips** when `recovery_otps` is absent, so
-  no live-DB mutation. Not committed; no ticket/PR yet.
-- **Next step:** S3–S6 have no tickets yet; the remaining operational step is the clean-DB
-  acceptance run for S1 and S2 (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
+  no live-DB mutation. Now tracked as issue #77; PR #97
+  (`feat/s3-03-recovery-live-evidence`) is open.
+- **Next step:** #77 (S3-03) is open with PR #97; PR #97's required `Lint, unit tests, build`
+  is red on the template-drift literal `p_phone_e164: '+919876543210'` at
+  `src/tests/unit/lib/tenantDb.test.ts:196`. The 2026-12-13 hardening commit adds the
+  post-agent PR gate; re-dispatch #77 so the agent resumes PR #97 and fixes it. S4–S6 have no
+  tickets yet; the clean-DB acceptance run for S1 and S2 remains
+  (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
 - **Known red CI job:** `Build Android APK (Capacitor)` fails on every `master` push because
   `CAPACITOR_SERVER_URL` (and the optional `ANDROID_KEYSTORE_BASE64` signing set) are not
   configured as repo secrets; it refuses to build without a target URL. `CI` and `Security Scan`
@@ -33,14 +40,25 @@ Read this before exploring or continuing implementation. It is the cached answer
   token or dollar budget. It only fires from `master`; the guard skips parent/spec issues and
   tickets with open native blockers. After CI is green it reviews at the risk-gated boundaries,
   squash-merges its own PR, and re-fires the next frontier ticket's label so the chain continues
-  without a human. `allowed_bots: "claude"` is required: the handoff label is applied by the
-  Claude App bot, which the action rejects by default. A run longer than 60 minutes outlives the
-  App installation token; its later `git push` falls back to `GITHUB_TOKEN` and GitHub parks the
-  PR's runs as `action_required`. `.github/workflows/approve-agent-runs.yml` auto-approves only
-  same-repo runs whose head commit is authored by `claude[bot]` (plus a 5-minute sweep). It needs
-  the Claude GitHub App plus the existing `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the
-  gateway header is hardcoded. Live on `master`; connectivity verified 2026-12-11 via issue #57
-  on both the comment and `ready-for-agent` label paths.
+  without a human. `allowed_bots: "claude,github-actions"` is required: the handoff label is
+  applied by the Claude App bot and the supervisor re-dispatches as `github-actions[bot]`.
+  A run longer than 60 minutes outlives the App installation token; its later `git push` falls
+  back to `GITHUB_TOKEN` and GitHub parks the PR's runs as `action_required`.
+  `.github/workflows/approve-agent-runs.yml` (with `scripts/ci/approve-agent-run.sh`)
+  auto-approves only same-repo PRs whose author is a bot in the agent allowlist and whose git
+  commit author is `claude[bot]` (plus a 5-minute sweep). The bootstrap is now
+  `scripts/ci/bootstrap.sh` (readiness poll, `bootstrap-result.json`, redacted failures); the
+  proof gate is `scripts/ci/verify.sh`. `.github/workflows/agent-supervisor.yml` now supervises
+  `cancelled` runs whose `claude` job failed. The `claude` job ends with a post-agent PR gate
+  that waits for the ruleset's required checks and for the merge; red, missing, timed-out,
+  no-PR, and green-but-unmerged shapes fail the job, and the supervisor retries
+  `ci-red`/`ci-timeout`/`no-checks`/`no-pr`/`unmerged` with the failed check names. The agent is
+  told to resume an existing PR instead of opening a second one. `.github/CODEOWNERS` lists the
+  approval-gated paths (not yet enforced by the ruleset). It needs the Claude GitHub App plus the existing
+  `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the gateway header is hardcoded. Live on
+  `master`; connectivity verified 2026-12-11 via issue #57 on both the comment and
+  `ready-for-agent` label paths. Hardening pass 2026-12-13; see the
+  `setup-github-action` skill § "Hardening applied to go4bite".
 
 ## Landed on master
 
@@ -72,12 +90,13 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Ticket frontier
 
-- **Open issues:** none. #41–#56 are merged and closed, and the #44 S2 parent/spec issue is
-  closed as completed.
-- **Next slice:** S3–S6 have no tickets yet; scope bullets are in the slice docs. The clean-DB
-  acceptance run for S1/S2 remains an operational step (`docs/agents/s1-verification.md`,
-  `docs/agents/s2-verification.md`).
-- **S3–S6:** no tickets exist; scope bullets are in the slice docs.
+- **Open issues:** #77 (S3-03 recovery live evidence) is open and still labeled
+  `ready-for-agent`; PR #97 (`feat/s3-03-recovery-live-evidence`) is open. #41–#56 are merged
+  and closed, and the #44 S2 parent/spec issue is closed as completed.
+- **Next slice:** #77 (S3-03) is the only open ticket; scope bullets for S4–S6 are in the slice
+  docs. The clean-DB acceptance run for S1/S2 remains an operational step
+  (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
+- **S3–S6:** #77 is open; S4–S6 have no tickets yet.
 
 ### S2 tickets (#45–#56)
 
@@ -104,6 +123,25 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Decisions / notes
 
+- **Agent CI hardening (2026-12-13):** extracted the inline Supabase bootstrap to
+  `scripts/ci/bootstrap.sh` (polls `supabase status -o env` until the API/keys appear; writes
+  `bootstrap-result.json` on success and failure; redacts keys) and the proof gate to
+  `scripts/ci/verify.sh` (migration-prefix check, lint, typecheck, verify:static, test,
+  test:db, build, verify:build-secrets). The parked-run approver now checks the **PR author**
+  is a bot (`claude[bot]`/`app/claude`/`github-actions[bot]`) plus the git author name, because
+  PR #97's API commit author is `github-actions[bot]` after the token fallback. The supervisor
+  now handles run-level `cancelled` when the `claude` job failed (run 49061570585 was missed),
+  reads `bootstrap-result.json`, and retries only transient classes. `approve-parked` exits
+  when the `claude` job completes instead of holding the concurrency group for 125 minutes.
+  Added `.github/CODEOWNERS`; updated action pins to checkout v7.0.1 / upload-artifact v7.0.2.
+  Second pass (same day): the post-agent PR gate (required checks + merge; bot-author /
+  `Closes #N` filter; `AGENT_REQUIRED_CHECKS`), supervisor classes
+  `ci-red`/`ci-timeout`/`no-checks`/`no-pr`/`unmerged`/`gate-error` with failed-check detail in
+  the retry comment, and the prompt's existing-PR resume instruction. The live red path was
+  verified against PR #97 (`AGENT_PR_GATE_FAILED`; classify `ci-red`).
+  Remaining manual steps (ruleset: require code-owner review, strict checks, remove
+  `RepositoryRole:5` bypass; add integration/live DB to required checks; central reusable
+  workflows + nightly controller) are recorded in the `setup-github-action` skill.
 - **S2-12 verification (2026-12-12, #56):** the tenant gate now covers `batches` (restaurant_id)
   and the parent-order-scoped `delivery_assignments` / `order_return_otps` (order_id); R13 pins the
   ten tenant-aware rider RPCs in the allow-list. The S2 live suite (6 two-tenant files) provisions

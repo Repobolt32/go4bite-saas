@@ -38,6 +38,9 @@ concurrency:
   group: claude-${{ github.event.inputs.issue || github.event.issue.number || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false
 
+# Deny by default; each job grants only what it needs.
+permissions: {}
+
 jobs:
   claude:
     # Public-repo guard: only trusted collaborators may trigger by comment.
@@ -64,6 +67,9 @@ jobs:
       issues: write
       id-token: write
       actions: read
+      # The post-agent PR gate reads check runs and commit statuses.
+      checks: read
+      statuses: read
     env:
       ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
       # Non-secret gateway identity header; quote it (the colon matters).
@@ -115,80 +121,27 @@ jobs:
 
       - name: Checkout repository
         if: steps.frontier.outputs.skip != 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 1
 
-      - name: Start a throwaway Supabase
+      - name: Bootstrap test environment
         if: steps.frontier.outputs.skip != 'true'
-        # Live tenant-isolation tests need a real Postgres with RLS. The safety
-        # core forbids probing a deployed project, so the job runs the Supabase
-        # CLI's local stack and exports its credentials to later steps.
-        #
-        # `supabase db start` applies migrations through the CLI ledger, and
-        # this repo has three migration version prefixes shared by two files
-        # each (20260918000000, 20260920000000, 20260920000001). The ledger's
-        # primary key rejects the second file before this job can replay
-        # anything. Run the stack from a disposable workdir with an empty
-        # migrations directory, then apply every real file directly in lexical
-        # order. The workdir dies with the runner; the repo is untouched.
-        run: |
-          set -euo pipefail
+        id: bootstrap
+        # scripts/ci/bootstrap.sh owns the Supabase lifecycle, readiness poll,
+        # direct migration replay, PostgREST reload, and env export. It writes
+        # bootstrap-result.json even on failure so the supervisor can classify
+        # the run without parsing model output.
+        run: bash scripts/ci/bootstrap.sh
 
-          SUPABASE_CI_DIR="$RUNNER_TEMP/supabase-ci"
-          mkdir -p "$SUPABASE_CI_DIR/supabase/migrations"
-          cp supabase/config.toml "$SUPABASE_CI_DIR/supabase/config.toml"
-          sed -i '/^\[db\.migrations\]/,/^\[/ s/^enabled = true/enabled = false/' \
-            "$SUPABASE_CI_DIR/supabase/config.toml"
-          sed -i '/^\[db\.seed\]/,/^\[/ s/^enabled = true/enabled = false/' \
-            "$SUPABASE_CI_DIR/supabase/config.toml"
-
-          # `supabase start` (not `db start`) brings up Postgres *and* the API,
-          # auth, and REST containers. `db start` leaves those stopped, so
-          # `supabase status -o env` only returns DB_URL and the tests cannot
-          # connect. The empty migrations directory still keeps the CLI ledger
-          # away from the duplicate version prefixes.
-          (cd "$SUPABASE_CI_DIR" && npx --yes supabase@latest start)
-
-          DB_CONTAINER=$(docker ps --filter 'name=supabase_db_' --format '{{.Names}}' | sed -n '1p')
-          if [ -z "$DB_CONTAINER" ]; then
-            echo 'Supabase database container not found'
-            docker ps
-            exit 1
-          fi
-          for migration in "$GITHUB_WORKSPACE"/supabase/migrations/*.sql; do
-            echo "Applying ${migration}"
-            docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres \
-              -v ON_ERROR_STOP=1 < "$migration"
-          done
-          # The migrations were applied outside the CLI, so PostgREST's schema
-          # cache is stale. Tell it to reload before the tests hit the API.
-          docker exec -i "$DB_CONTAINER" psql -U postgres -d postgres \
-            -c "NOTIFY pgrst, 'reload schema';"
-          STATUS_ENV=$(cd "$SUPABASE_CI_DIR" && npx --yes supabase@latest status -o env)
-          get_env() {
-            printf '%s\n' "$STATUS_ENV" \
-              | sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p"
-          }
-          API_URL=$(get_env API_URL)
-          ANON_KEY=$(get_env ANON_KEY)
-          SERVICE_ROLE_KEY=$(get_env SERVICE_ROLE_KEY)
-          # Newer CLI builds emit the sb_* key names instead of the legacy JWT ones.
-          [ -n "$ANON_KEY" ] || ANON_KEY=$(get_env PUBLISHABLE_KEY)
-          [ -n "$SERVICE_ROLE_KEY" ] || SERVICE_ROLE_KEY=$(get_env SECRET_KEY)
-          if [ -z "$API_URL" ] || [ -z "$ANON_KEY" ] || [ -z "$SERVICE_ROLE_KEY" ]; then
-            echo 'Could not parse the local Supabase status output:'
-            printf '%s\n' "$STATUS_ENV"
-            exit 1
-          fi
-          {
-            echo "NEXT_PUBLIC_SUPABASE_URL=${API_URL}"
-            echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY}"
-            echo "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${ANON_KEY}"
-            echo "SUPABASE_SECRET_KEY=${SERVICE_ROLE_KEY}"
-            echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY}"
-          } >> "$GITHUB_ENV"
-          echo "Throwaway Supabase ready at ${API_URL}"
+      - name: Upload bootstrap result (forensics)
+        if: always() && steps.frontier.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bootstrap-result-${{ github.event.inputs.issue || github.event.issue.number || 'manual' }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/bootstrap-result.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Run Claude Code
         id: claude
@@ -207,16 +160,18 @@ jobs:
             --model opencode-go/deepseek-v4.1-flash
             --effort xhigh
             --max-turns 400
-            --allowedTools "Read,Glob,Grep,Edit,Write,Skill,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git config user.email *),Bash(git config user.name *),Bash(git fetch:*),Bash(git rebase:*),Bash(git push origin *),Bash(git push -u origin *),Bash(git push --force-with-lease origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(git stash:*),Bash(npm ci),Bash(npm ci:*),Bash(npm install:*),Bash(npm test:*),Bash(npm run *),Bash(npx vitest*),Bash(npx tsc:*),Bash(node:*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *),Bash(gh run view:*),Bash(gh run list:*),Bash(cat:*),Bash(ls:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(find:*),Bash(mkdir:*)"
+            --allowedTools "Read,Glob,Grep,Edit,Write,Skill,Bash(git branch:*),Bash(git checkout:*),Bash(git switch:*),Bash(git add:*),Bash(git commit:*),Bash(git config user.email *),Bash(git config user.name *),Bash(git fetch:*),Bash(git rebase:*),Bash(git push origin *),Bash(git push -u origin *),Bash(git push --force-with-lease origin *),Bash(git status),Bash(git diff:*),Bash(git log:*),Bash(git stash:*),Bash(npm ci),Bash(npm ci:*),Bash(npm test:*),Bash(npm run *),Bash(npx vitest*),Bash(npx tsc:*),Bash(node:*),Bash(gh issue *),Bash(gh pr *),Bash(gh api *),Bash(gh run view:*),Bash(gh run list:*),Bash(cat:*),Bash(ls:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(diff:*),Bash(grep:*),Bash(find:*),Bash(mkdir:*)"
           prompt: |
             You are implementing the GitHub issue this run was triggered for, autonomously, in CI.
             Target issue: ${{ github.event.inputs.issue || github.event.issue.number || 'none (pull-request review run)' }}
 
             The contract is the issue's `## Agent Brief` section when present (in the body, or in a comment if the tracker used one); otherwise the issue body itself is the contract. The rest of the issue and other comments are context.
 
-            Use the repo's `implement` skill for the coding work. First create and check out a feature branch for this issue (never master), then invoke the `Skill` tool with `implement`, passing this issue number as the ticket reference. The issue's acceptance criteria are the pre-agreed test seams, so do not stop for seam confirmation. The delivery steps below (verification, PR, CI, review, merge, hand-off) remain binding.
+            Use the repo's `implement` skill for the coding work. Before branching, check for an existing open PR for this issue whose body contains `Closes #<issue number>` (for example `gh pr list --state open --json number,headRefName,body`). If one exists, check out its `headRefName` and continue from the delivery steps — never open a second PR for the same issue. Only when none exists, create and check out a feature branch for this issue (never master), then invoke the `Skill` tool with `implement`, passing this issue number as the ticket reference. The issue's acceptance criteria are the pre-agreed test seams, so do not stop for seam confirmation. The delivery steps below (verification, PR, CI, review, merge, hand-off) remain binding.
 
             Read `docs/agents/current-work.md` first for the live branch and frontier. If the issue references a spec file, read it once. If the file is missing, proceed from the issue body and note the missing spec in the PR; do not spend turns searching for files that do not exist.
+
+            If the latest issue comment is from `agent-supervisor`, read it before coding: it names the failure class (for example a red required check) and is the reason this run exists. Fix that first.
 
             The repo's CLAUDE.md is authoritative. Its safety core in particular:
             - Tenant identity comes only from the URL path (proxy-set `x-go4bite-tenant`) — never body, query, or a client-supplied header.
@@ -229,17 +184,21 @@ jobs:
 
             The issue body's checklist / acceptance criteria are the behavioral contract. For EVERY criterion, produce evidence: an asserting test at the seam the brief names, or mark it MANUAL with the reason when CI cannot prove it. For auth, order-state, and delivery paths, assertions must cover outputs and DB payloads — mock-only or call-count-only assertions are insufficient.
 
-            Verification is mandatory before any "done" claim:
-              npm run lint && npm run typecheck && npm run verify:static
-              npx vitest run on the touched test files
-              npm run build when the change affects runtime behavior
-            If node_modules is missing, run npm ci first. A criterion with no evidence means this run failed — stop and post a comment on the issue instead of opening a PR that claims it.
+            Verification is mandatory before any "done" claim. Run the repo gate:
+              bash scripts/ci/verify.sh
+            Pass touched test files to narrow only the vitest step:
+              bash scripts/ci/verify.sh src/tests/unit/foo.test.ts
+            The script runs lint, typecheck, verify:static, test, test:db, build, and the
+            build-secret scan, and fails on the first failure. If node_modules is missing it
+            runs `npm ci --ignore-scripts` and the embedded-postgres rebuild first.
+            A criterion with no evidence means this run failed — stop and post a comment on
+            the issue instead of opening a PR that claims it.
 
             Then commit on that feature branch — if you have not created one, create it now (never master) — and open ONE pull request whose body starts with "Closes #<issue number>". The PR body must include a "Verification" table with one row per acceptance criterion: | Criterion | Evidence (test name + command, or MANUAL + why) |. Do not add a per-ticket review label; reviews run at cluster boundaries under the project's risk-gated policy.
 
             Drive the PR to merge yourself:
-            1. Wait for CI: `gh pr checks <number> --watch --interval 15`. If a check fails, fix it on the branch, push, and re-run.
-            2. Risk-gated review: for issues #49, #52, #55, #50, #53, #56, #76, and #81, invoke the built-in `code-review` skill with the level FIRST: `code-review high <pr-number>`. The `--effort` flag applies to your implementation, not to the reviewer; a bare `code-review <pr-number>` runs at the skill default, which is too low. Never use `max`. Fix every confirmed finding, re-run verification, and push.
+            1. Wait for CI: `gh pr checks <number> --watch --interval 15`. If a check fails, fix it on the branch, push, and re-run. The workflow also runs a post-agent gate after your step ends: it waits for the PR's required checks and requires the PR to be merged. A red check or a green-but-unmerged PR fails the run and the supervisor re-runs you with the failure context. On a re-run, fix or merge the existing PR found above; do not open a new one.
+            2. Risk-gated review: for issues ${{ vars.AGENT_RISK_ISSUES || '49, 52, 55, 50, 53, 56, 76, 81' }}, invoke the built-in `code-review` skill with the level FIRST: `code-review high <pr-number>`. The `--effort` flag applies to your implementation, not to the reviewer; a bare `code-review <pr-number>` runs at the skill default, which is too low. Never use `max`. Fix every confirmed finding, re-run verification, and push.
             3. Merge only when every check is green and every acceptance criterion has evidence: `gh pr merge <number> --squash --delete-branch`. Confirm the issue is closed. Do not leave a green PR unmerged.
             4. If merge is blocked (permissions, required review, conflict), post a comment naming the exact error and stop.
 
@@ -250,8 +209,9 @@ jobs:
 
             Hard limits:
             - NEVER push to master. Never merge a PR other than the one for this issue. You may merge this issue's PR after its checks are green.
-            - Do NOT edit `.github/**`, `.claude/**`, `CLAUDE.md`, `AGENTS.md`, or `docs/agents/**`.
+            - Do NOT edit `.github/**`, `.claude/**`, `scripts/ci/**`, `CLAUDE.md`, `AGENTS.md`, or `docs/agents/**`.
             - Do NOT edit these approval-gated files: `src/lib/razorpay.ts`, `src/lib/razorpayCredentials.ts`, `src/app/api/webhook/razorpay/**`, `src/app/actions/paymentSettingsActions.ts`, `src/lib/auth.ts`, `src/lib/jwtSecrets.ts`, `src/app/actions/authActions.ts`, `src/lib/supabaseAdmin.ts`, and tenant/auth logic in `src/proxy.ts`. If the ticket requires one, post a comment starting with `REQUIRES APPROVAL`, explain what is needed, and stop.
+            - Do NOT print, commit, or exfiltrate the bootstrap Supabase keys. The workflow masks them; treat them as ephemeral test credentials.
             - `supabase/migrations/**` is off-limits unless the issue explicitly authorizes one additive, restaurant-neutral migration; never write destructive SQL (DROP, column/type removal, data rewrite).
             - Never install new dependencies; flag anything that looks needed in the PR instead.
 
@@ -266,7 +226,7 @@ jobs:
       # repo contents; the prompt forbids printing secrets.
       - name: Save agent transcript (forensics)
         if: always() && steps.claude.outputs.execution_file != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: agent-transcript-${{ github.event.inputs.issue || github.event.issue.number || github.event.pull_request.number || 'manual' }}-${{ github.run_id }}
           path: ${{ steps.claude.outputs.execution_file }}
@@ -291,10 +251,186 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # The agent can exit successfully the moment it opens the PR, before CI
+      # has run, or after CI goes green but before it merges. This gate makes
+      # the job conclusion depend on the PR's required checks and on the merge,
+      # so a red/unmerged PR is a failed run the supervisor can retry with the
+      # failure context. It also fails a run that produced no PR.
+      - name: Gate on the PR's required checks
+        if: |
+          steps.frontier.outputs.skip != 'true' &&
+          steps.claude.outcome == 'success' &&
+          (github.event_name == 'issues' || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.inputs.issue || github.event.issue.number }}
+          RUN_STARTED_AT: ${{ github.run_started_at }}
+          # Matches the active main-protection ruleset. Override with the
+          # AGENT_REQUIRED_CHECKS repo variable if the ruleset changes;
+          # `gh pr checks --required` itself always follows the ruleset.
+          REQUIRED_CHECKS: "${{ vars.AGENT_REQUIRED_CHECKS || 'Lint, unit tests, build|secret-scan' }}"
+        run: |
+          set -euo pipefail
+          RUN_STARTED_AT="${RUN_STARTED_AT:-}"
+
+          if [ -z "${ISSUE_NUMBER:-}" ]; then
+            echo "No issue number for this event; skipping the PR gate."
+            exit 0
+          fi
+          case "$ISSUE_NUMBER" in
+            *[!0-9]*)
+              echo "AGENT_PR_GATE_ERROR invalid issue number '${ISSUE_NUMBER}'"
+              exit 1
+              ;;
+          esac
+
+          # Only a bot-authored PR can be the agent's. A human/fork PR that
+          # merely says "Closes #N" must not satisfy or hijack the gate.
+          find_pr() {
+            local state="$1"
+            gh pr list --repo "$GITHUB_REPOSITORY" --state "$state" --limit 100 \
+              --json number,body,author \
+              --jq "first(.[] | select(
+                (.author.login == \"claude[bot]\" or .author.login == \"app/claude\" or
+                 .author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\") and
+                (.body | test(\"Closes #${ISSUE_NUMBER}([^0-9]|\$)\"))
+              ) | .number) // empty"
+          }
+
+          # A merged PR only counts when it was merged during this run; an old
+          # merged PR for a since-reopened issue must not fake a pass.
+          find_merged_pr() {
+            gh pr list --repo "$GITHUB_REPOSITORY" --state merged --limit 100 \
+              --json number,body,author,mergedAt \
+              --jq "first(.[] | select(
+                (.author.login == \"claude[bot]\" or .author.login == \"app/claude\" or
+                 .author.login == \"github-actions[bot]\" or .author.login == \"app/github-actions\") and
+                (.body | test(\"Closes #${ISSUE_NUMBER}([^0-9]|\$)\")) and
+                ((.mergedAt // \"\") >= \"${RUN_STARTED_AT}\")
+              ) | .number) // empty"
+          }
+
+          PR=$(find_pr open) || { echo "AGENT_PR_GATE_ERROR could not list open PRs"; exit 1; }
+          if [ -z "${PR:-}" ]; then
+            MERGED=$(find_merged_pr) || { echo "AGENT_PR_GATE_ERROR could not list merged PRs"; exit 1; }
+            if [ -n "${MERGED:-}" ]; then
+              echo "AGENT_PR_GATE_OK PR #${MERGED} is already merged; nothing to watch."
+              exit 0
+            fi
+            echo "AGENT_PR_GATE_NO_PR no open or merged bot PR closes issue #${ISSUE_NUMBER}"
+            {
+              echo "## ❌ Agent produced no PR"
+              echo ""
+              echo "No open or merged bot-authored PR with \`Closes #${ISSUE_NUMBER}\` was found after the agent step succeeded."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Agent finished without a PR for issue #${ISSUE_NUMBER}"
+            exit 1
+          fi
+
+          echo "Watching required checks on PR #${PR} for issue #${ISSUE_NUMBER}."
+
+          # `gh pr checks --required` cannot wait for a required check that has
+          # not been reported yet. Wait up to 5 minutes for every expected
+          # required check to appear before watching.
+          CHECKS_SEEN=0
+          IFS='|' read -r -a EXPECTED <<< "$REQUIRED_CHECKS" || true
+          for _ in $(seq 1 20); do
+            PRESENT=$(gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --json name \
+              --jq '.[].name' 2>/dev/null || true)
+            MISSING=0
+            for name in "${EXPECTED[@]}"; do
+              [ -n "$name" ] || continue
+              printf '%s\n' "$PRESENT" | grep -Fxq "$name" || MISSING=1
+            done
+            if [ "$MISSING" -eq 0 ]; then
+              CHECKS_SEEN=1
+              break
+            fi
+            sleep 15
+          done
+
+          if [ "$CHECKS_SEEN" -ne 1 ]; then
+            echo "AGENT_PR_GATE_NO_CHECKS PR #${PR} did not report all required checks within 5 minutes"
+            echo "Expected: ${REQUIRED_CHECKS//|/, }"
+            echo "--- reported checks ---"
+            gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" || true
+            {
+              echo "## ❌ Required checks never appeared on PR #${PR}"
+              echo ""
+              echo "Expected: \`${REQUIRED_CHECKS//|/, }\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::PR #${PR} did not report all required checks"
+            exit 1
+          fi
+
+          # Bounded wait: 30 minutes. Exit codes: 0 green, 1 failed, 8 pending,
+          # 124 timeout (from `timeout`).
+          set +e
+          timeout 1800 gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" \
+            --required --watch --interval 15 --fail-fast
+          RC=$?
+          set -e
+
+          STATE=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state --jq '.state' 2>/dev/null || true)
+          if [ "$STATE" = "MERGED" ]; then
+            echo "AGENT_PR_GATE_OK PR #${PR} is merged."
+            exit 0
+          fi
+
+          case "$STATE" in
+            CLOSED)
+              echo "AGENT_PR_GATE_CLOSED PR #${PR} was closed without merging"
+              echo "::error::PR #${PR} was closed without merging"
+              exit 1
+              ;;
+            OPEN) ;;
+            *)
+              echo "AGENT_PR_GATE_ERROR could not determine the state of PR #${PR} (got '${STATE}')"
+              echo "::error::Could not determine PR #${PR} state"
+              exit 1
+              ;;
+          esac
+
+          if [ "$RC" -eq 124 ]; then
+            echo "AGENT_PR_GATE_TIMEOUT PR #${PR} required checks did not finish within 30 minutes"
+            echo "::error::PR #${PR} checks timed out"
+            exit 1
+          fi
+
+          if [ "$RC" -eq 0 ]; then
+            echo "AGENT_PR_GATE_UNMERGED PR #${PR} has green required checks but is still open"
+            {
+              echo "## ❌ PR #${PR} is green but unmerged"
+              echo ""
+              echo "The required checks passed, but the PR is still open. Re-run the agent to merge it (after any required risk review)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::PR #${PR} is green but still open"
+            exit 1
+          fi
+
+          if [ "$RC" -ne 0 ]; then
+            echo "AGENT_PR_GATE_FAILED PR #${PR} has failing required checks (gh exit ${RC})"
+            FAILED=$(gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --required \
+              --json name,state,bucket,link \
+              --jq '.[] | select(.bucket == "fail") | "AGENT_PR_GATE_CHECK \(.name) [\(.state)](\(.link))"' 2>/dev/null || true)
+            printf '%s\n' "$FAILED"
+            {
+              echo "## ❌ Required checks failed on PR #${PR}"
+              echo ""
+              printf '%s\n' "$FAILED" | sed 's/^AGENT_PR_GATE_CHECK /- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::PR #${PR} has failing required checks"
+            exit 1
+          fi
+
   # Approve the PR's CI runs if the agent's push outlives the 1-hour GitHub
   # App token. The separate `workflow_run` approver is not reliable for
   # `action_required` conclusions, and scheduled workflows can be delayed, so
   # this job watches the ticket's PR while the agent runs.
+  #
+  # It exits as soon as the `claude` job is completed; before that fix it slept
+  # for the full 125 minutes and held the per-issue concurrency group, so a
+  # queued retry could not start.
   approve-parked:
     if: |
       (github.event_name == 'issues' && github.event.label.name == 'ready-for-agent') ||
@@ -310,9 +446,11 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - uses: actions/checkout@v7.0.1
       - name: Approve parked runs for this ticket
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.inputs.issue || github.event.issue.number }}
         run: |
           set -euo pipefail
@@ -333,12 +471,18 @@ jobs:
               | head -1)
             if [ -n "${BRANCH:-}" ]; then
               gh api "repos/${GITHUB_REPOSITORY}/actions/runs?branch=${BRANCH}&status=completed&per_page=50" \
-                --jq '.workflow_runs[] | select(.conclusion == "action_required") | .id' |
-              while IFS= read -r RUN_ID; do
+                --jq '.workflow_runs[] | select(.conclusion == "action_required") | [.id, .head_sha] | @tsv' |
+              while IFS=$'\t' read -r RUN_ID HEAD_SHA; do
                 [ -n "$RUN_ID" ] || continue
-                echo "Approving ${RUN_ID} on ${BRANCH}"
-                gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/approve" || true
+                echo "Checking ${RUN_ID} on ${BRANCH}"
+                bash scripts/ci/approve-agent-run.sh "$RUN_ID" "$HEAD_SHA" || true
               done
+            fi
+            CLAUDE_STATE=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --json jobs --jq '[.jobs[] | select(.name == "claude")] | first | .status // ""')
+            if [ "$CLAUDE_STATE" = "completed" ]; then
+              echo "claude job completed; releasing the concurrency group."
+              break
             fi
             sleep 60
           done
