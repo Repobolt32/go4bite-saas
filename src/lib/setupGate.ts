@@ -1,34 +1,16 @@
-import { createHash, timingSafeEqual } from 'crypto';
-
-const INSECURE_DEFAULT_TOKENS = new Set([
-  'change_me',
-  'changeme',
-  'setup_token',
-  'default',
-  'secret',
-  'admin',
-  'password',
-  '12345678',
-  'setup',
-]);
+/**
+ * S4-06: the setup-token gate is retired.
+ *
+ * Provisioning is platform-operator-only (`/platform` → `provisionTenant`), so
+ * there is no environment or token under which the legacy setup path is
+ * allowed. Keeping these helpers fail-closed means any stale caller cannot
+ * resurrect the old arbitrary-database-write path.
+ */
 
 export function setupEnvAllowed(): boolean {
-  const token = process.env.SETUP_TOKEN;
-  return (
-    process.env.NODE_ENV !== 'production' &&
-    !process.env.VERCEL &&
-    Boolean(token) &&
-    !INSECURE_DEFAULT_TOKENS.has(String(token).toLowerCase().trim())
-  );
+  return false;
 }
 
-export function verifySetupToken(provided: string): boolean {
-  const expected = process.env.SETUP_TOKEN;
-  if (!expected || !provided) return false;
-  if (INSECURE_DEFAULT_TOKENS.has(expected.toLowerCase().trim())) return false;
-  if (INSECURE_DEFAULT_TOKENS.has(provided.toLowerCase().trim())) return false;
-
-  const a = createHash('sha256').update(provided).digest();
-  const b = createHash('sha256').update(expected).digest();
-  return timingSafeEqual(a, b);
+export function verifySetupToken(_provided: string): boolean {
+  return false;
 }

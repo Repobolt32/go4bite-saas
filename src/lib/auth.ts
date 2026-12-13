@@ -3,7 +3,14 @@ import { jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { tenantDb } from '@/lib/tenantDb';
 import { getTenantSlugFromHeaders, requireTenant, TenantResolutionError } from '@/lib/tenant';
-import { JWT_ISSUER, ROLE_AUDIENCE, getJwtSecret, getRoleSecret, type SessionRole } from '@/lib/jwtSecrets';
+import {
+  JWT_ISSUER,
+  PLATFORM_SESSION_COOKIE,
+  ROLE_AUDIENCE,
+  getJwtSecret,
+  getRoleSecret,
+  type SessionRole,
+} from '@/lib/jwtSecrets';
 
 /**
  * Verify a token against its role key + issuer/audience. Tokens minted before
@@ -206,6 +213,106 @@ export async function verifyAdminSession(): Promise<{
 
 export async function getAdminSession(): Promise<AdminSession | null> {
   const result = await verifyAdminSession();
+  return result.success ? result.session! : null;
+}
+
+/**
+ * S4-06: platform operator identity.
+ *
+ * Platform authority is deliberately disjoint from tenant admin authority:
+ * different audience (`go4bite:platform`), different signing key
+ * (`JWT_PLATFORM_SECRET` / HKDF), different cookie (`__Host-platform_session`),
+ * and a separate revocation epoch (`platform_admins.token_version`). A token
+ * minted for one role can therefore never verify for the other.
+ */
+export interface PlatformSession {
+  role: 'platform';
+  accountId: string;
+  tokenVersion: number;
+}
+
+export async function signPlatformSession(claims: {
+  accountId: string;
+  tokenVersion: number;
+}): Promise<string> {
+  return new SignJWT({
+    role: 'platform',
+    sub: claims.accountId,
+    tv: claims.tokenVersion,
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer(JWT_ISSUER)
+    .setAudience(ROLE_AUDIENCE.platform)
+    .setIssuedAt()
+    .setExpirationTime('12h')
+    .sign(getRoleSecret('platform'));
+}
+
+export async function verifyPlatformSession(): Promise<{
+  success: boolean;
+  error?: string;
+  session?: PlatformSession;
+  unavailable?: boolean;
+}> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(PLATFORM_SESSION_COOKIE)?.value;
+  if (!token) {
+    return UNAUTHORIZED;
+  }
+
+  try {
+    // The platform audience/key means an admin (or rider/customer) token never
+    // verifies here, even if it were copied into the platform cookie.
+    const payload = await verifyRoleToken(token, 'platform');
+    if (!payload) {
+      return UNAUTHORIZED;
+    }
+
+    const accountId = typeof payload.sub === 'string' ? payload.sub : null;
+    const tokenVersion = typeof payload.tv === 'number' ? payload.tv : null;
+    if (!accountId || tokenVersion === null) {
+      return UNAUTHORIZED;
+    }
+
+    // Disabling the account revokes platform access even if the admin row
+    // survives. Read failures are transient, not an auth decision.
+    const { data: accountData, error: accountError } = await supabaseAdmin
+      .from('accounts')
+      .select('status')
+      .eq('id', accountId)
+      .maybeSingle();
+    if (accountError) {
+      return UNAVAILABLE;
+    }
+    const account = accountData as { status: string } | null;
+    if (!account || account.status !== 'active') {
+      return UNAUTHORIZED;
+    }
+
+    const { data: adminData, error: adminError } = await supabaseAdmin
+      .from('platform_admins')
+      .select('token_version')
+      .eq('account_id', accountId)
+      .maybeSingle();
+    if (adminError) {
+      return UNAVAILABLE;
+    }
+    const admin = adminData as { token_version: number } | null;
+    if (!admin || (admin.token_version ?? 0) !== tokenVersion) {
+      return UNAUTHORIZED;
+    }
+
+    return {
+      success: true,
+      session: { role: 'platform', accountId, tokenVersion },
+    };
+  } catch {
+    return UNAUTHORIZED;
+  }
+}
+
+export async function getPlatformSession(): Promise<PlatformSession | null> {
+  const result = await verifyPlatformSession();
   return result.success ? result.session! : null;
 }
 

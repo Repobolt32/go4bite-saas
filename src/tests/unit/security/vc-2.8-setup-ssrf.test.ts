@@ -1,36 +1,23 @@
 // @vitest-environment node
+/**
+ * VC-2.8 (retired by S4-06): the legacy setup action accepted a
+ * caller-supplied `supabaseUrl` and opened a client against it (SSRF and
+ * arbitrary-DB-write surface). The path is retired, so every caller-supplied
+ * URL must be refused before any client is constructed, and the setup token
+ * verifier never accepts a token again.
+ */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const fsMocks = vi.hoisted(() => ({
-  mkdir: vi.fn().mockResolvedValue(undefined),
-  writeFile: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('node:fs/promises', () => fsMocks);
-
-const mockCreateClient = vi.fn();
+const createClientMock = vi.hoisted(() => vi.fn());
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: (...args: unknown[]) => {
-    mockCreateClient(...args);
-    return {
-      from: vi.fn(() => ({
-        upsert: vi.fn().mockReturnThis(),
-        insert: vi.fn().mockReturnThis(),
-        select: vi.fn().mockReturnThis(),
-        eq: vi.fn().mockReturnThis(),
-        single: vi.fn().mockResolvedValue({ data: { id: 'cat-1' }, error: null }),
-        limit: vi.fn().mockReturnValue({ data: [] }),
-        maybeSingle: vi.fn().mockResolvedValue({ data: { id: 'global' }, error: null }),
-      })),
-    };
-  },
+  createClient: createClientMock,
 }));
-
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 
 import { provisionRestaurant } from '@/app/actions/onboardingActions';
 import { verifySetupToken } from '@/lib/setupGate';
 
-describe('VC-2.8: Setup SSRF & Timing-safe Token', () => {
+describe('VC-2.8: retired setup ignores caller-supplied URLs and tokens', () => {
   const originalEnv = { ...process.env };
 
   const baseInput = {
@@ -66,48 +53,32 @@ describe('VC-2.8: Setup SSRF & Timing-safe Token', () => {
     process.env = { ...originalEnv };
   });
 
-  it('rejects AWS/cloud metadata IP in supabaseUrl BEFORE calling createClient', async () => {
+  it.each([
+    'https://169.254.169.254/latest/meta-data',
+    'http://localhost:5432',
+    'https://attacker.evil.com',
+    'https://valid-proj.supabase.co',
+  ])('rejects %s without constructing a client', async (supabaseUrl) => {
     const res = await provisionRestaurant(
-      { ...baseInput, supabaseUrl: 'https://169.254.169.254/latest/meta-data' },
+      { ...baseInput, supabaseUrl },
       'correct-secure-token-999'
     );
+
     expect(res.success).toBe(false);
-    expect(res.error).toMatch(/supabaseUrl/i);
-    expect(mockCreateClient).not.toHaveBeenCalled();
+    expect(res.error).toMatch(/retired/i);
+    expect(createClientMock).not.toHaveBeenCalled();
   });
 
-  it('rejects localhost and non-https URLs in supabaseUrl BEFORE calling createClient', async () => {
-    const res = await provisionRestaurant(
-      { ...baseInput, supabaseUrl: 'http://localhost:5432' },
-      'correct-secure-token-999'
-    );
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/supabaseUrl/i);
-    expect(mockCreateClient).not.toHaveBeenCalled();
-  });
-
-  it('rejects arbitrary third-party domain in supabaseUrl BEFORE calling createClient', async () => {
-    const res = await provisionRestaurant(
-      { ...baseInput, supabaseUrl: 'https://attacker.evil.com' },
-      'correct-secure-token-999'
-    );
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/supabaseUrl/i);
-    expect(mockCreateClient).not.toHaveBeenCalled();
-  });
-
-  it('rejects default and insecure SETUP_TOKEN values', () => {
-    process.env.SETUP_TOKEN = 'change_me';
-    expect(verifySetupToken('change_me')).toBe(false);
-
-    process.env.SETUP_TOKEN = 'setup_token';
-    expect(verifySetupToken('setup_token')).toBe(false);
-
-    process.env.SETUP_TOKEN = 'default';
-    expect(verifySetupToken('default')).toBe(false);
-
-    process.env.SETUP_TOKEN = '12345678';
-    expect(verifySetupToken('12345678')).toBe(false);
+  it('never accepts any setup token value', () => {
+    for (const token of [
+      'change_me',
+      'setup_token',
+      'default',
+      '12345678',
+      'correct-secure-token-999',
+    ]) {
+      process.env.SETUP_TOKEN = token;
+      expect(verifySetupToken(token)).toBe(false);
+    }
   });
 });
-

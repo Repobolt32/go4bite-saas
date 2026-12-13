@@ -11,6 +11,9 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   't',
   'rider',
   'api',
+  // S4-06: the platform operator surface is an apex route and can never be a
+  // restaurant slug.
+  'platform',
   'setup',
   'privacy',
   'terms',
