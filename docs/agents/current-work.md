@@ -7,8 +7,9 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `93330fa5` (the PR #97 merge, 2026-12-13) — clean except untracked
-  local notes. `CI` and `Security Scan` are green on that commit; the `quality` job runs the
+- **Branch:** `master` at `b6806722` (the 2026-12-13 work-doc update on top of the PR #97 merge
+  `93330fa5`) — clean except untracked local notes. `CI` and `Security Scan` are green on that
+  commit; the `quality` job runs the
   full gate (migration-prefix check, lint, typecheck, static gates, unit tests, embedded-DB
   migration replay, build, build-secret scan), so the green CI run is the gate evidence for the
   merged tree. **S1 and S2 are complete and merged** (#58–#71); #44 is closed. The live
@@ -28,6 +29,17 @@ Read this before exploring or continuing implementation. It is the cached answer
   staging pass (wrong, expired, replayed, resent codes; new-device recovery; cancel from the
   recovered session) and the staging-log inspection. Those need a handset with the approved
   WhatsApp Authentication template, so the ticket stays `ready-for-human`.
+- **#81 staging pass in progress (2026-12-13):** driven on a real handset (OnePlus CPH2487,
+  Android 16) against the hosted E2E Supabase project with a local mock Graph API because Meta
+  credentials are not available yet. Verified: flag-on form; wrong code rejected (DB attempt
+  counter incremented); a valid code recovered the seeded order (`TEST-OTP-1`); the session
+  cookie was then deleted and a fresh OTP recovered again from a clean new-device session; the
+  order detail renders and reaches the cancel confirmation. **Not yet verified:** the cancel
+  confirm itself, replayed/expired-code rejection, and the staging-log scan; real WhatsApp
+  delivery is blocked on Meta credentials. The mock sender config lives only in the git-ignored
+  `.env.local` (`WHATSAPP_API_BASE_URL=http://127.0.0.1:3100`) and must be removed when real
+  credentials arrive. The hosted test DB was missing `20261210000002_cancellation_policy.sql`,
+  which was applied additively (no drops) to unblock the order detail/cancel path.
 - **No open PRs and no open `ready-for-agent` leaf tickets.** S4–S6 have no tickets yet.
 - **Known red CI job:** `Build Android APK (Capacitor)` fails on every `master` push because
   `CAPACITOR_SERVER_URL` (and the optional `ANDROID_KEYSTORE_BASE64` signing set) are not
@@ -101,8 +113,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 - **Open issues:** #81 (S3-07 final verification/staging, `ready-for-human`) and #74 (S3
   parent/spec, 6/7 sub-issues complete). No open PRs. #75–#80 and #77 are merged and closed;
   #41–#56 are merged and closed; the #44 S2 parent/spec issue is closed as completed.
-- **Next step:** run the #81 real-phone staging pass and log inspection, record the result on
-  #81, then close #81 and the #74 parent. The clean-DB acceptance run for S1/S2 remains an
+- **Next step:** finish the #81 staging pass — restart the dev server on 3001 and the mock
+  Graph API on 3100, confirm the cancel from the recovered session, run the replay/expired
+  checks and the log scan, and record the result on #81. Real WhatsApp delivery and its log
+  inspection still need Meta credentials (`WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`,
+  `WHATSAPP_OTP_TEMPLATE_NAME`, `WHATSAPP_OTP_TEMPLATE_LANG`) plus the handset number; #81 and
+  the #74 parent stay open until then. The clean-DB acceptance run for S1/S2 remains an
   operational step (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
 - **S3–S6:** S3 has only the human staging pass left; S4–S6 have no tickets yet.
 
