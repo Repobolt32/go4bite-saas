@@ -175,7 +175,7 @@ test.describe.serial('Delivery handover code end-to-end', () => {
       phone: TEST_RIDER_PHONE,
     });
     await context.addCookies([
-      { name: 'admin_session', value: adminToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
       { name: 'rider_session', value: riderToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
     ]);
 

@@ -335,12 +335,12 @@ test.describe.serial('W2-W5 manual verification', () => {
     const adminToken = await mintAdminToken();
     await page.context().addCookies([
       {
-        name: 'admin_session',
+        name: '__Host-admin_session',
         value: adminToken,
-        domain: 'localhost',
-        path: '/',
+        url: 'http://localhost:3000',
         httpOnly: true,
-        sameSite: 'Lax',
+        secure: true,
+        sameSite: 'Strict',
       },
     ]);
     const response = await page.goto(`/admin/orders?q=${TAG}`);

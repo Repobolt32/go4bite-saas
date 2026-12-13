@@ -75,7 +75,7 @@ test.describe('Settlement Feature', () => {
   test('should render admin orders page with RiderPayoutsPanel', async ({ page }) => {
     const adminToken = await mintAdminToken();
     await page.context().addCookies([
-      { name: 'admin_session', value: adminToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
     ]);
 
     const consoleErrors: string[] = [];
@@ -108,7 +108,7 @@ test.describe('Settlement Feature', () => {
   test('should render settlements page', async ({ page }) => {
     const adminToken = await mintAdminToken();
     await page.context().addCookies([
-      { name: 'admin_session', value: adminToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
     ]);
 
     const consoleErrors: string[] = [];

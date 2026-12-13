@@ -93,12 +93,12 @@ test.describe('Performance: Navigation, Caching & Script Gating (Prod)', () => {
     const token = await mintAdminToken();
     await context.addCookies([
       {
-        name: 'admin_session',
+        name: '__Host-admin_session',
         value: token,
-        domain: 'localhost',
-        path: '/',
+        url: 'http://localhost:3000',
         httpOnly: true,
-        sameSite: 'Lax',
+        secure: true,
+        sameSite: 'Strict',
       },
     ]);
 

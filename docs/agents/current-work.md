@@ -7,8 +7,15 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at the 2026-12-13 S3 closure update (on top of the PR #97 merge
-  `93330fa5`) — clean except untracked local notes. `CI` and `Security Scan` are green on that
+- **S4 accounts/auth slice is merged:** #100→#111, #101→#113, #102→#114, #103→#116,
+  #104→#119, #105→#120, #106→#115, #107→#117, #108→#112, #109→#121. #110 (S4-11
+  verification/handoff) is this PR: the live two-tenant S4 suite passed **31/31** against the
+  workflow's throwaway Supabase (7 files: admin-auth, switcher, rider session, customer
+  session, platform provisioning, webhook path isolation, payment-secret isolation), the
+  normal gate passes, and the record is `docs/agents/s4-verification.md`. **Next frontier:**
+  S5/S6 have no tickets yet — plan the next slice; the #81 real-phone recheck stays open.
+- **Branch:** `master` at the 2026-12-13 S4 closure update (on top of the PR #121 merge
+  `4e828f7`) — clean except untracked local notes. `CI` and `Security Scan` are green on that
   tree; the `quality` job runs the
   full gate (migration-prefix check, lint, typecheck, static gates, unit tests, embedded-DB
   migration replay, build, build-secret scan), so the green CI run is the gate evidence for the
@@ -42,7 +49,8 @@ Read this before exploring or continuing implementation. It is the cached answer
   which was applied additively (no drops) to unblock the order detail/cancel path. #81 was
   closed for phase tracking with this residual list in its closing comment; reopen or comment
   there when credentials arrive.
-- **No open PRs and no open `ready-for-agent` leaf tickets.** S4–S6 have no tickets yet.
+- **No open PRs other than S4-11 (#110).** No open `ready-for-agent` leaf tickets after it;
+  S5–S6 have no tickets yet.
 - **Known red CI job:** `Build Android APK (Capacitor)` fails on every `master` push because
   `CAPACITOR_SERVER_URL` (and the optional `ANDROID_KEYSTORE_BASE64` signing set) are not
   configured as repo secrets; it refuses to build without a target URL. `CI` and `Security Scan`
@@ -109,21 +117,33 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #79 S3-05 track-page recovery-state fallback | #88 | `e912f594` |
 | #80 S3-06 migration registration, types, rollout docs | #89 | `1f3b90b5` |
 | #77 S3-03 live two-tenant isolation + abuse evidence | #97 | `93330fa5` |
+| #100 S4-01 M6 schema + atomic provisioning | #111 | `e4ad33f1` |
+| #101 S4-02 account-based admin authentication | #113 | `a45b8900` |
+| #102 S4-03 restaurant switcher | #114 | `3a03faa0` |
+| #103 S4-04 tenant-bound rider session/membership gate | #116 | `30eb6ffb` |
+| #104 S4-05 customer session tenant claim | #119 | `330f7dd7` |
+| #105 S4-06 platform session + operator surface | #120 | `392dabda` |
+| #106 S4-07 encrypt tenant payment secrets | #115 | `db5074a7` |
+| #107 S4-08 webhook path cutover + per-tenant replay | #117 | `0e4ffccb` |
+| #108 S4-09 remaining M7 RPC tenantization | #112 | `36aca515` |
+| #109 S4-10 static-gate guardrails | #121 | `4e828f7c` |
 
 ## Ticket frontier
 
-- **Open issues:** none. #81 (S3-07 final verification/staging) and the #74 S3 parent were
+- **Open issues:** #110 (S4-11, this PR) once it opens; everything else in S4 is closed and
+  merged (#100–#109). #81 (S3-07 final verification/staging) and the #74 S3 parent were
   closed 2026-12-13; #81 is code-complete with the real-phone acceptance pass still
-  outstanding. No open PRs. #75–#80 and #77 are merged and closed; #41–#56 are merged and
-  closed; the #44 S2 parent/spec issue is closed as completed.
-- **Next step:** S4–S6 have no tickets yet — plan the next slice. The standing recheck is the
+  outstanding. #75–#80 and #77 are merged and closed; #41–#56 are merged and closed; the
+  #44 S2 parent/spec issue is closed as completed.
+- **Next step:** S5–S6 have no tickets yet — plan the next slice. The standing recheck is the
   #81 real-phone pass: when Meta credentials (`WHATSAPP_PHONE_NUMBER_ID`,
   `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_OTP_TEMPLATE_NAME`, `WHATSAPP_OTP_TEMPLATE_LANG`) and the
   handset number arrive, reopen #81, restart the dev server on 3001 and the mock Graph API on
   3100, confirm the cancel from the recovered session, run the replay/expired checks and the
   log scan, and record the result. The clean-DB acceptance run for S1/S2 remains an operational
   step (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
-- **S3–S6:** S3 has only the human staging pass left; S4–S6 have no tickets yet.
+- **S3–S6:** S3 has only the human staging pass left; S4 is merged and verified
+  (`docs/agents/s4-verification.md`); S5–S6 have no tickets yet.
 
 ### S2 tickets (#45–#56)
 
@@ -150,6 +170,17 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Decisions / notes
 
+- **S4 verification (2026-12-13, #110):** the live two-tenant S4 suite passed 31/31 against
+  the workflow's throwaway Supabase. Added `tenancy/payment-secrets-isolation.live.test.ts`
+  so sealed payment secrets are proven across two provisioned tenants (the legacy
+  `payments/payment-settings-live.test.ts` still needs a configured deployment tenant). E2E
+  login specs now fill email + password at `/<slug>/admin/login`; global setup seeds an owner
+  account/membership and a platform admin; `authTokens.ts` mints account/membership-epoch
+  tokens and uses the host-only `__Host-admin_session` cookie; the platform
+  login-and-provision smoke is `src/tests/e2e/platform-provisioning.smoke.spec.ts`. Playwright
+  itself is MANUAL (browser + dev servers; smoke is gated by `vars.E2E_ENABLED`); the E2E
+  bypass tenant rewrite is unit-tested in `proxy-tenant.test.ts`. Proof: `bash
+  scripts/ci/verify.sh`. Record: `docs/agents/s4-verification.md`.
 - **S3 recovery acceptance (2026-12-13):** all seven sub-issues are closed (#78→#82, #75→#84,
   #76→#85, #79→#88, #80→#89, #77→#97, #81 closed on code-complete status). #81 needs a
   real-phone recheck when Meta credentials arrive; owner approval for the `auth.ts` TTL/issued-at change is already recorded

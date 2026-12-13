@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
 import { mintAdminToken, mintRiderToken } from './authTokens';
+import { e2eAdminPath } from './e2eMenuSeed';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -149,10 +150,10 @@ test.describe('COD Happy Path', () => {
     // Inject admin cookie to bypass login form
     const adminToken = await mintAdminToken();
     await context.addCookies([
-      { name: 'admin_session', value: adminToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
+      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
     ]);
 
-    await page.goto('/admin/orders');
+    await page.goto(e2eAdminPath('/admin/orders'));
     await page.waitForSelector('text=Owner Dashboard', { timeout: 15000 });
 
     // Accept via BellNotification popup (Realtime-driven, no grace period race).
