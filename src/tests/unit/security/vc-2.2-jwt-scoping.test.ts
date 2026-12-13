@@ -169,7 +169,13 @@ describe('VC-2.2 role-scoped JWT secrets and claims', () => {
     );
     await expect(verifyRiderToken(forged)).resolves.toMatchObject({ success: false });
 
-    const genuine = await signRiderSession({ id: 'rider-1', name: 'R', phone: '9999999999' });
+    const genuine = await signRiderSession({
+      id: 'rider-1',
+      name: 'R',
+      phone: '9999999999',
+      tenantId: 'tenant-1',
+      membershipEpoch: 1,
+    });
     await expect(verifyRiderToken(genuine)).resolves.toMatchObject({ success: true });
   });
 

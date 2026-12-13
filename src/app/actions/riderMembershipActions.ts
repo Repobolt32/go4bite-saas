@@ -1,7 +1,8 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
-import { verifyAdminSession, verifyRiderToken } from '@/lib/auth';
+import { verifyAdminSession, verifyRiderToken, reissueRiderSession } from '@/lib/auth';
 import { resolveAuthTenant } from '@/lib/authTenant';
 import { logger } from '@/lib/logger';
 import { rateLimit } from '@/lib/rateLimit';
@@ -39,6 +40,35 @@ async function resolveActionTenant(): Promise<TenantResolution> {
 function firstRow<T>(value: T | T[] | null | undefined): T | null {
   if (Array.isArray(value)) return value[0] ?? null;
   return value ?? null;
+}
+
+const RIDER_SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600;
+
+/**
+ * S4-04: after a membership change, re-mint the session with the new tenant
+ * and membership epoch and persist it back into the httpOnly cookie. A failure
+ * to re-mint must not hide a successful membership change; the caller simply
+ * returns without a replacement token.
+ */
+async function reissueAndPersistRiderToken(
+  session: Parameters<typeof reissueRiderSession>[0],
+  tenantId: string,
+  membershipEpoch: number | null
+): Promise<string | undefined> {
+  try {
+    const token = await reissueRiderSession(session, tenantId, membershipEpoch);
+    (await cookies()).set('rider_session', token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+      maxAge: RIDER_SESSION_MAX_AGE_SECONDS,
+    });
+    return token;
+  } catch (err) {
+    logger.error('[riderMembership] session reissue failed:', err);
+    return undefined;
+  }
 }
 
 /**
@@ -99,6 +129,7 @@ export async function redeemRiderJoinCode(
     membershipId: string;
     membershipEpoch: number;
     status: 'joined' | 'already_member';
+    token?: string;
   }>
 > {
   const session = await verifyRiderToken(sessionToken);
@@ -113,6 +144,11 @@ export async function redeemRiderJoinCode(
 
   const tenant = await resolveActionTenant();
   if (!tenant.ok) return { success: false, error: tenant.error };
+
+  // A token minted at another restaurant cannot redeem this restaurant's code.
+  if (session.session.tenantId && session.session.tenantId !== tenant.tenantId) {
+    return { success: false, error: 'Unauthorized' };
+  }
 
   try {
     const codeHash = hashRiderJoinCode(normalized, tenant.tenantId);
@@ -141,6 +177,12 @@ export async function redeemRiderJoinCode(
         if (!row.membership_id || typeof row.epoch !== 'number') {
           return { success: false, error: 'Could not redeem the join code' };
         }
+        // Redeeming is a membership change, so the old token's `mtv` is stale.
+        const token = await reissueAndPersistRiderToken(
+          session.session,
+          tenant.tenantId,
+          row.epoch
+        );
         revalidatePath('/admin/riders');
         revalidatePath('/rider/dashboard');
         return {
@@ -150,6 +192,7 @@ export async function redeemRiderJoinCode(
             membershipId: row.membership_id,
             membershipEpoch: row.epoch,
             status: row.outcome,
+            token,
           },
         };
       }
@@ -173,7 +216,7 @@ export async function redeemRiderJoinCode(
  */
 export async function disconnectRiderMembership(
   sessionToken: string
-): Promise<ActionResult<{ membershipEpoch: number }>> {
+): Promise<ActionResult<{ membershipEpoch: number; token?: string }>> {
   const session = await verifyRiderToken(sessionToken);
   if (!session.success || !session.session?.id) {
     return { success: false, error: session.error || 'Unauthorized' };
@@ -181,6 +224,11 @@ export async function disconnectRiderMembership(
 
   const tenant = await resolveActionTenant();
   if (!tenant.ok) return { success: false, error: tenant.error };
+
+  // A token minted at another restaurant cannot disconnect this membership.
+  if (session.session.tenantId && session.session.tenantId !== tenant.tenantId) {
+    return { success: false, error: 'Unauthorized' };
+  }
 
   try {
     // tenantDb injects p_restaurant_id from the resolved tenant.
@@ -202,13 +250,20 @@ export async function disconnectRiderMembership(
     );
 
     switch (row?.outcome) {
-      case 'disconnected':
+      case 'disconnected': {
+        // Keep the rider signed in as an identity, but without a membership
+        // epoch they cannot perform delivery, location, or settlement actions.
+        const token = await reissueAndPersistRiderToken(session.session, tenant.tenantId, null);
         revalidatePath('/admin/riders');
         revalidatePath('/rider/dashboard');
         return {
           success: true,
-          data: { membershipEpoch: typeof row.epoch === 'number' ? row.epoch : 0 },
+          data: {
+            membershipEpoch: typeof row.epoch === 'number' ? row.epoch : 0,
+            token,
+          },
         };
+      }
       case 'has_active_order':
         return { success: false, error: RIDER_HAS_ACTIVE_ORDER_ERROR };
       case 'not_member':

@@ -2,7 +2,7 @@ import { cookies } from 'next/headers';
 import { jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { tenantDb } from '@/lib/tenantDb';
-import { requireTenant, TenantResolutionError } from '@/lib/tenant';
+import { getTenantSlugFromHeaders, requireTenant, TenantResolutionError } from '@/lib/tenant';
 import { JWT_ISSUER, ROLE_AUDIENCE, getJwtSecret, getRoleSecret, type SessionRole } from '@/lib/jwtSecrets';
 
 /**
@@ -73,11 +73,37 @@ export async function signAdminSession(claims: AdminSessionClaims): Promise<stri
 const UNAUTHORIZED = { success: false as const, error: 'Unauthorized' };
 const UNAVAILABLE = { success: false as const, error: 'Service Unavailable', unavailable: true };
 
+/**
+ * S4-04: a rider session is bound to the restaurant it was minted at and to the
+ * rider's membership epoch at that restaurant. `tenantId` / `membershipEpoch`
+ * are null on a pre-membership identity token (login before joining) and on
+ * legacy tokens minted before the tenant-bound cutover.
+ */
 export interface RiderSession {
   id: string;
   name: string;
   phone: string;
+  tenantId?: string | null;
+  membershipEpoch?: number | null;
+  /** The global rider identity epoch (riders.token_version). */
+  tokenVersion?: number;
 }
+
+/** The active membership a strict rider action is authorised against. */
+export interface RiderMembershipSummary {
+  id: string;
+  restaurantId: string;
+  epoch: number;
+}
+
+export type RiderMembershipResult =
+  | {
+      success: true;
+      session: RiderSession;
+      tenantId: string;
+      membership: RiderMembershipSummary;
+    }
+  | { success: false; error: string; unavailable?: boolean };
 
 export async function verifyAdminSession(): Promise<{
   success: boolean;
@@ -232,12 +258,20 @@ export async function verifyRiderToken(token: string): Promise<{ success: boolea
       return { success: false, error: 'Unauthorized' };
     }
 
+    // S4-04: the restaurant claim and membership epoch are parsed here but are
+    // not required for identity-only reads (the dashboard and join flow). The
+    // strict `requireRiderMembership()` gate below is what delivery, location,
+    // and settlement actions use.
     return {
       success: true,
       session: {
         id: payload.id as string,
         name: payload.name as string,
         phone: payload.phone as string,
+        tenantId: typeof payload.restaurant_id === 'string' ? payload.restaurant_id : null,
+        membershipEpoch:
+          typeof payload.mtv === 'number' ? (payload.mtv as number) : null,
+        tokenVersion: (payload.token_version as number | undefined) ?? 0,
       },
     };
   } catch {
@@ -245,8 +279,127 @@ export async function verifyRiderToken(token: string): Promise<{ success: boolea
   }
 }
 
+/**
+ * S4-04: the strict seam for delivery, location, and settlement actions. A
+ * rider token only authorises those actions when it is bound to the request
+ * tenant and its membership epoch still matches an active membership.
+ *
+ * A request with no slug (the apex rider location route, or the universal app)
+ * uses the token's restaurant claim as the tenant source, per decision 6. A
+ * slug-routed request must match the claim exactly.
+ */
+export async function requireRiderMembership(token: string): Promise<RiderMembershipResult> {
+  const verified = await verifyRiderToken(token);
+  if (!verified.success || !verified.session) {
+    return { success: false, error: verified.error ?? 'Unauthorized', unavailable: verified.unavailable };
+  }
+  return requireRiderMembershipForSession(verified.session);
+}
+
+/** Cookie-backed variant for rider reads that do not carry a Bearer token. */
+export async function requireRiderMembershipFromCookie(): Promise<RiderMembershipResult> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get('rider_session')?.value;
+  if (!token) return { success: false, error: 'Unauthorized' };
+  return requireRiderMembership(token);
+}
+
+async function requireRiderMembershipForSession(
+  session: RiderSession
+): Promise<RiderMembershipResult> {
+  const tenantId = session.tenantId;
+  const epoch = session.membershipEpoch;
+  if (!tenantId || typeof epoch !== 'number') {
+    // A pre-membership identity token may redeem a join code but never act.
+    return { success: false, error: 'Unauthorized' };
+  }
+
+  try {
+    const requestSlug = await getTenantSlugFromHeaders();
+    if (requestSlug) {
+      const requestTenant = await requireTenant();
+      if (requestTenant.id !== tenantId) {
+        return { success: false, error: 'Unauthorized' };
+      }
+    }
+  } catch (err) {
+    if (err instanceof TenantResolutionError) {
+      return { success: false, error: 'Unauthorized' };
+    }
+    return { success: false, error: 'Service Unavailable', unavailable: true };
+  }
+
+  // The membership row is tenant-owned, so the read goes through the gatekeeper.
+  const { data, error } = await tenantDb(tenantId)
+    .select('rider_memberships', 'id, restaurant_id, status, membership_epoch')
+    .eq('rider_id', session.id)
+    .maybeSingle();
+
+  if (error) {
+    return { success: false, error: 'Service Unavailable', unavailable: true };
+  }
+
+  const row = data as
+    | { id?: unknown; restaurant_id?: unknown; status?: unknown; membership_epoch?: unknown }
+    | null;
+
+  if (
+    !row ||
+    row.status !== 'active' ||
+    typeof row.id !== 'string' ||
+    typeof row.restaurant_id !== 'string' ||
+    typeof row.membership_epoch !== 'number' ||
+    row.membership_epoch !== epoch
+  ) {
+    return { success: false, error: 'Unauthorized' };
+  }
+
+  return {
+    success: true,
+    session,
+    tenantId,
+    membership: {
+      id: row.id,
+      restaurantId: row.restaurant_id,
+      epoch: row.membership_epoch,
+    },
+  };
+}
+
+/**
+ * Re-mint an already-verified rider token with the tenant/membership claims
+ * returned by join-code redemption or disconnect. Used by the membership
+ * actions so the client never keeps a stale `mtv`.
+ */
+export async function reissueRiderSession(
+  session: RiderSession,
+  tenantId: string | null,
+  membershipEpoch: number | null
+): Promise<string> {
+  return signRiderSession(
+    {
+      id: session.id,
+      name: session.name,
+      phone: session.phone,
+      tenantId,
+      membershipEpoch,
+    },
+    session.tokenVersion ?? 0
+  );
+}
+
 export async function signRiderSession(payload: RiderSession, tokenVersion = 0): Promise<string> {
-  const token = await new SignJWT({ ...payload, role: 'rider', token_version: tokenVersion })
+  const token = await new SignJWT({
+    id: payload.id,
+    name: payload.name,
+    phone: payload.phone,
+    role: 'rider',
+    token_version: tokenVersion,
+    // S4-04: tenant and membership-epoch claims. They are null only on a
+    // pre-membership identity token.
+    restaurant_id: payload.tenantId ?? null,
+    mtv: payload.membershipEpoch ?? null,
+  })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(JWT_ISSUER)
     .setAudience(ROLE_AUDIENCE.rider)
@@ -270,6 +423,9 @@ export async function refreshRiderToken(token: string): Promise<string | null> {
         id: payload.id as string,
         name: payload.name as string,
         phone: payload.phone as string,
+        // S4-04: a refresh must not downgrade a tenant-bound token.
+        tenantId: typeof payload.restaurant_id === 'string' ? payload.restaurant_id : null,
+        membershipEpoch: typeof payload.mtv === 'number' ? (payload.mtv as number) : null,
       },
       (payload.token_version as number | undefined) ?? 0
     );

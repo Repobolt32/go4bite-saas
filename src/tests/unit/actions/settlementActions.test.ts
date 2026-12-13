@@ -4,12 +4,16 @@ const mocks = vi.hoisted(() => ({
   mockVerifyAdminSession: vi.fn(),
   mockVerifyRiderSession: vi.fn(),
   mockVerifyRiderToken: vi.fn(),
+  mockRequireRiderMembership: vi.fn(),
+  mockRequireRiderMembershipFromCookie: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.mockVerifyAdminSession,
   verifyRiderSession: mocks.mockVerifyRiderSession,
   verifyRiderToken: mocks.mockVerifyRiderToken,
+  requireRiderMembership: mocks.mockRequireRiderMembership,
+  requireRiderMembershipFromCookie: mocks.mockRequireRiderMembershipFromCookie,
 }));
 
 const supabaseMocks = vi.hoisted(() => ({
@@ -926,6 +930,42 @@ describe('getRiderSettlementHistory', () => {
     const result = await getRiderSettlementHistory('', 'not-a-uuid');
 
     expect(result.success).toBe(false);
+    expect(supabaseMocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('S4-04: gates a tenant-bound token on a live membership epoch', async () => {
+    mocks.mockVerifyRiderToken.mockResolvedValue({
+      success: true,
+      session: { id: VALID_RIDER_ID, tenantId: TENANT_ID, membershipEpoch: 3 },
+    });
+    mocks.mockRequireRiderMembership.mockResolvedValue({
+      success: false,
+      error: 'Unauthorized',
+    });
+
+    const result = await getRiderSettlementHistory('valid_token', VALID_RIDER_ID, 8);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Unauthorized');
+    expect(mocks.mockRequireRiderMembership).toHaveBeenCalledWith('valid_token');
+    expect(supabaseMocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('S4-04: refuses a token bound to another restaurant', async () => {
+    mocks.mockVerifyRiderToken.mockResolvedValue({
+      success: true,
+      session: { id: VALID_RIDER_ID, tenantId: 'another-tenant', membershipEpoch: 3 },
+    });
+    mocks.mockRequireRiderMembership.mockResolvedValue({
+      success: true,
+      tenantId: 'another-tenant',
+      membership: { id: 'm-1', restaurantId: 'another-tenant', epoch: 3 },
+    });
+
+    const result = await getRiderSettlementHistory('valid_token', VALID_RIDER_ID, 8);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Forbidden');
     expect(supabaseMocks.mockFrom).not.toHaveBeenCalled();
   });
 });

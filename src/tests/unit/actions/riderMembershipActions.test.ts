@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   verifyAdminSession: vi.fn(),
   verifyRiderToken: vi.fn(),
+  reissueRiderSession: vi.fn(),
+  setCookie: vi.fn(),
   resolveAuthTenant: vi.fn(),
   rateLimit: vi.fn(),
   revalidatePath: vi.fn(),
@@ -12,6 +14,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.verifyAdminSession,
   verifyRiderToken: mocks.verifyRiderToken,
+  reissueRiderSession: mocks.reissueRiderSession,
+}));
+
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: () => undefined,
+    set: mocks.setCookie,
+    delete: () => {},
+  }),
 }));
 
 vi.mock('@/lib/authTenant', () => ({
@@ -60,6 +71,8 @@ describe('riderMembershipActions', () => {
     });
     mocks.rateLimit.mockReturnValue({ allowed: true, remaining: 4 });
     mocks.rpc.mockResolvedValue({ data: null, error: null });
+    mocks.reissueRiderSession.mockResolvedValue('reissued-token');
+    mocks.setCookie.mockReset();
   });
 
   describe('generateRiderJoinCode', () => {
@@ -131,6 +144,22 @@ describe('riderMembershipActions', () => {
       expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
+    it('rejects a token minted at another restaurant', async () => {
+      mocks.verifyRiderToken.mockResolvedValueOnce({
+        success: true,
+        session: {
+          id: RIDER,
+          name: 'Rider',
+          phone: '9000000000',
+          tenantId: '22222222-2222-4222-8222-222222222222',
+          membershipEpoch: null,
+        },
+      });
+      const result = await redeemRiderJoinCode(SESSION, '123456');
+      expect(result).toEqual({ success: false, error: 'Unauthorized' });
+      expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
     it('creates an active membership for the path tenant', async () => {
       mocks.rpc.mockResolvedValueOnce({
         data: [{ outcome: 'joined', membership_id: 'membership-1', epoch: 1 }],
@@ -145,7 +174,18 @@ describe('riderMembershipActions', () => {
         membershipId: 'membership-1',
         membershipEpoch: 1,
         status: 'joined',
+        token: 'reissued-token',
       });
+      expect(mocks.reissueRiderSession).toHaveBeenCalledWith(
+        expect.objectContaining({ id: RIDER }),
+        TENANT,
+        1
+      );
+      expect(mocks.setCookie).toHaveBeenCalledWith(
+        'rider_session',
+        'reissued-token',
+        expect.objectContaining({ httpOnly: true, path: '/' })
+      );
 
       const [name, args] = mocks.rpc.mock.calls[0] as [string, Record<string, unknown>];
       expect(name).toBe('redeem_rider_join_code');
@@ -217,10 +257,18 @@ describe('riderMembershipActions', () => {
 
       const result = await disconnectRiderMembership(SESSION);
 
-      expect(result).toEqual({ success: true, data: { membershipEpoch: 2 } });
+      expect(result).toEqual({
+        success: true,
+        data: { membershipEpoch: 2, token: 'reissued-token' },
+      });
       const [name, args] = mocks.rpc.mock.calls[0] as [string, Record<string, unknown>];
       expect(name).toBe('disconnect_rider_membership');
       expect(args).toEqual({ p_rider_id: RIDER });
+      expect(mocks.reissueRiderSession).toHaveBeenCalledWith(
+        expect.objectContaining({ id: RIDER }),
+        TENANT,
+        null
+      );
     });
   });
 });

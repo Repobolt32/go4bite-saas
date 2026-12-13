@@ -450,7 +450,7 @@ describe('riderActions', () => {
 
   // ─── logoutRider (BUG-011: server-side invalidation) ──────────────
   describe('logoutRider', () => {
-    it('BUG-011: bumps the rider token_version so outstanding JWTs die', async () => {
+    it('S4-04: revokes presence without bumping the global rider epoch', async () => {
       mocks.mockUpdate.mockReturnValueOnce({
         eq: () => Promise.resolve({ error: null }),
       });
@@ -458,8 +458,9 @@ describe('riderActions', () => {
       const result = await logoutRider(VALID_RIDER_ID);
 
       expect(result.success).toBe(true);
-      expect(mocks.mockUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({ token_version: expect.any(Number), is_online: false })
+      expect(mocks.mockUpdate).toHaveBeenCalledWith({ is_online: false });
+      expect(mocks.mockUpdate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ token_version: expect.any(Number) })
       );
     });
 
