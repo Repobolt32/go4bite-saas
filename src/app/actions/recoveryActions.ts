@@ -228,7 +228,8 @@ export async function verifyRecoveryOtp(
       phoneLocal,
       summaries.map((o) => o.id),
       true,
-      sessionTtl
+      sessionTtl,
+      tenantId
     );
     (await cookies()).set('customer_session', token, {
       httpOnly: true,
