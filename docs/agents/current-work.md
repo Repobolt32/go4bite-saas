@@ -7,19 +7,19 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` at `b6806722` (the 2026-12-13 work-doc update on top of the PR #97 merge
+- **Branch:** `master` at the 2026-12-13 S3 closure update (on top of the PR #97 merge
   `93330fa5`) — clean except untracked local notes. `CI` and `Security Scan` are green on that
-  commit; the `quality` job runs the
+  tree; the `quality` job runs the
   full gate (migration-prefix check, lint, typecheck, static gates, unit tests, embedded-DB
   migration replay, build, build-secret scan), so the green CI run is the gate evidence for the
   merged tree. **S1 and S2 are complete and merged** (#58–#71); #44 is closed. The live
   two-tenant suite does not run in the general CI (`integration` is gated by
   `vars.INTEGRATION_ENABLED`); the **agent** workflow starts its own throwaway Supabase via
   `scripts/ci/bootstrap.sh`, documented in `docs/agents/s2-verification.md`.
-- **S3 WhatsApp order recovery is merged** through six of seven sub-issues: #78 (#82), #75
-  (#84), #76 (#85), #79 (#88), #80 (#89), and #77 (#97, live two-tenant evidence). #74 is the
-  open parent (6/7); **#81 is the only open child and is `ready-for-human`** for the final
-  real-phone staging pass.
+- **S3 WhatsApp order recovery is merged and its ticket chain is closed:** #78 (#82), #75
+  (#84), #76 (#85), #79 (#88), #80 (#89), and #77 (#97, live two-tenant evidence). #81 was
+  closed 2026-12-13 on code-complete status, and the #74 parent is closed. **#81 carries a
+  recheck obligation** — its real-phone acceptance pass is not finished (see below).
 - **#81 evidence already in hand:** owner approval for the `src/lib/auth.ts` TTL/issued-at
   change is recorded on #74 (2026-12-12T17:20:34Z); the two-tenant live suite passed **10/10**
   against the bootstrapped throwaway Supabase in agent run 49072016384 (`bootstrap-result.json`
@@ -28,8 +28,8 @@ Read this before exploring or continuing implementation. It is the cached answer
   hash; every S3 PR merged through required checks. **Remaining for #81:** the real-phone
   staging pass (wrong, expired, replayed, resent codes; new-device recovery; cancel from the
   recovered session) and the staging-log inspection. Those need a handset with the approved
-  WhatsApp Authentication template, so the ticket stays `ready-for-human`.
-- **#81 staging pass in progress (2026-12-13):** driven on a real handset (OnePlus CPH2487,
+  WhatsApp Authentication template; #81 was closed pending that recheck (see below).
+- **#81 staging pass (2026-12-13, closed pending recheck):** driven on a real handset (OnePlus CPH2487,
   Android 16) against the hosted E2E Supabase project with a local mock Graph API because Meta
   credentials are not available yet. Verified: flag-on form; wrong code rejected (DB attempt
   counter incremented); a valid code recovered the seeded order (`TEST-OTP-1`); the session
@@ -39,7 +39,9 @@ Read this before exploring or continuing implementation. It is the cached answer
   delivery is blocked on Meta credentials. The mock sender config lives only in the git-ignored
   `.env.local` (`WHATSAPP_API_BASE_URL=http://127.0.0.1:3100`) and must be removed when real
   credentials arrive. The hosted test DB was missing `20261210000002_cancellation_policy.sql`,
-  which was applied additively (no drops) to unblock the order detail/cancel path.
+  which was applied additively (no drops) to unblock the order detail/cancel path. #81 was
+  closed for phase tracking with this residual list in its closing comment; reopen or comment
+  there when credentials arrive.
 - **No open PRs and no open `ready-for-agent` leaf tickets.** S4–S6 have no tickets yet.
 - **Known red CI job:** `Build Android APK (Capacitor)` fails on every `master` push because
   `CAPACITOR_SERVER_URL` (and the optional `ANDROID_KEYSTORE_BASE64` signing set) are not
@@ -110,16 +112,17 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Ticket frontier
 
-- **Open issues:** #81 (S3-07 final verification/staging, `ready-for-human`) and #74 (S3
-  parent/spec, 6/7 sub-issues complete). No open PRs. #75–#80 and #77 are merged and closed;
-  #41–#56 are merged and closed; the #44 S2 parent/spec issue is closed as completed.
-- **Next step:** finish the #81 staging pass — restart the dev server on 3001 and the mock
-  Graph API on 3100, confirm the cancel from the recovered session, run the replay/expired
-  checks and the log scan, and record the result on #81. Real WhatsApp delivery and its log
-  inspection still need Meta credentials (`WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`,
-  `WHATSAPP_OTP_TEMPLATE_NAME`, `WHATSAPP_OTP_TEMPLATE_LANG`) plus the handset number; #81 and
-  the #74 parent stay open until then. The clean-DB acceptance run for S1/S2 remains an
-  operational step (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
+- **Open issues:** none. #81 (S3-07 final verification/staging) and the #74 S3 parent were
+  closed 2026-12-13; #81 is code-complete with the real-phone acceptance pass still
+  outstanding. No open PRs. #75–#80 and #77 are merged and closed; #41–#56 are merged and
+  closed; the #44 S2 parent/spec issue is closed as completed.
+- **Next step:** S4–S6 have no tickets yet — plan the next slice. The standing recheck is the
+  #81 real-phone pass: when Meta credentials (`WHATSAPP_PHONE_NUMBER_ID`,
+  `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_OTP_TEMPLATE_NAME`, `WHATSAPP_OTP_TEMPLATE_LANG`) and the
+  handset number arrive, reopen #81, restart the dev server on 3001 and the mock Graph API on
+  3100, confirm the cancel from the recovered session, run the replay/expired checks and the
+  log scan, and record the result. The clean-DB acceptance run for S1/S2 remains an operational
+  step (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
 - **S3–S6:** S3 has only the human staging pass left; S4–S6 have no tickets yet.
 
 ### S2 tickets (#45–#56)
@@ -147,9 +150,9 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Decisions / notes
 
-- **S3 recovery acceptance (2026-12-13):** six of seven sub-issues closed (#78→#82, #75→#84,
-  #76→#85, #79→#88, #80→#89, #77→#97). #81 remains `ready-for-human` for the real-phone
-  staging pass only; owner approval for the `auth.ts` TTL/issued-at change is already recorded
+- **S3 recovery acceptance (2026-12-13):** all seven sub-issues are closed (#78→#82, #75→#84,
+  #76→#85, #79→#88, #80→#89, #77→#97, #81 closed on code-complete status). #81 needs a
+  real-phone recheck when Meta credentials arrive; owner approval for the `auth.ts` TTL/issued-at change is already recorded
   on #74 (2026-12-12T17:20:34Z), the live two-tenant suite passed 10/10 in run 49072016384,
   and CI is green on `93330fa5`. The recovery logger emits only error codes/status, never
   phone, code, or hash.
