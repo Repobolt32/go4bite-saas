@@ -7,30 +7,28 @@ Read this before exploring or continuing implementation. It is the cached answer
 ## Now
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
-- **Branch:** `master` (S2-01 through S2-12 plus the #41/#42 fixes and the agent-pipeline
-  commits, including the 2026-12-13 hardening) — clean except untracked local notes. **S2 is complete and merged**
-  (#58–#71); #44 is closed. Every local gate is green (395 unit files / 3545 tests, typecheck,
-  lint, 21 static gates, 3/3 DB migration tests, build, regenerated types). The live two-tenant
-  suite and the S2 demo transcript still need a clean throwaway Supabase in the general CI
-  (`integration` is gated by `vars.INTEGRATION_ENABLED`); the **agent** workflow now starts its
-  own throwaway Supabase via `scripts/ci/bootstrap.sh`, documented in
-  `docs/agents/s2-verification.md`.
-- **Uncommitted local batch (2026-12-12):** port of the source repo's WhatsApp order recovery
-  (OTP + phone-verified customer session) as a tenant-scoped feature. New:
-  `supabase/migrations/20261213000000_tenant_recovery_otps.sql`, `src/lib/phone.ts`,
-  `src/lib/recoveryOtp.ts`, `src/app/actions/recoveryActions.ts`, a full
-  `TrackRecoveryForm`, unit tests, and `recovery-isolation.live.test.ts`. Modified:
-  `tenantDb.ts`/`check-tenant-scoping.mjs` (four RPCs allow-listed), `whatsapp.ts`
-  (`sendWhatsAppOtp`), `auth.ts` (`signCustomerSession` ttl param), `track/page.tsx`,
-  `.env.example`. All gates green; the live suite **skips** when `recovery_otps` is absent, so
-  no live-DB mutation. Now tracked as issue #77; PR #97
-  (`feat/s3-03-recovery-live-evidence`) is open.
-- **Next step:** #77 (S3-03) is open with PR #97; PR #97's required `Lint, unit tests, build`
-  is red on the template-drift literal `p_phone_e164: '+919876543210'` at
-  `src/tests/unit/lib/tenantDb.test.ts:196`. The 2026-12-13 hardening commit adds the
-  post-agent PR gate; re-dispatch #77 so the agent resumes PR #97 and fixes it. S4–S6 have no
-  tickets yet; the clean-DB acceptance run for S1 and S2 remains
-  (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
+- **Branch:** `master` at `93330fa5` (the PR #97 merge, 2026-12-13) — clean except untracked
+  local notes. `CI` and `Security Scan` are green on that commit; the `quality` job runs the
+  full gate (migration-prefix check, lint, typecheck, static gates, unit tests, embedded-DB
+  migration replay, build, build-secret scan), so the green CI run is the gate evidence for the
+  merged tree. **S1 and S2 are complete and merged** (#58–#71); #44 is closed. The live
+  two-tenant suite does not run in the general CI (`integration` is gated by
+  `vars.INTEGRATION_ENABLED`); the **agent** workflow starts its own throwaway Supabase via
+  `scripts/ci/bootstrap.sh`, documented in `docs/agents/s2-verification.md`.
+- **S3 WhatsApp order recovery is merged** through six of seven sub-issues: #78 (#82), #75
+  (#84), #76 (#85), #79 (#88), #80 (#89), and #77 (#97, live two-tenant evidence). #74 is the
+  open parent (6/7); **#81 is the only open child and is `ready-for-human`** for the final
+  real-phone staging pass.
+- **#81 evidence already in hand:** owner approval for the `src/lib/auth.ts` TTL/issued-at
+  change is recorded on #74 (2026-12-12T17:20:34Z); the two-tenant live suite passed **10/10**
+  against the bootstrapped throwaway Supabase in agent run 49072016384 (`bootstrap-result.json`
+  ok in 82s); flag-off behaviour is covered by `TrackRecoveryForm` VC-S7 and the recovery-action
+  flag tests; the recovery-logger calls carry only error codes/status, never phone, code, or
+  hash; every S3 PR merged through required checks. **Remaining for #81:** the real-phone
+  staging pass (wrong, expired, replayed, resent codes; new-device recovery; cancel from the
+  recovered session) and the staging-log inspection. Those need a handset with the approved
+  WhatsApp Authentication template, so the ticket stays `ready-for-human`.
+- **No open PRs and no open `ready-for-agent` leaf tickets.** S4–S6 have no tickets yet.
 - **Known red CI job:** `Build Android APK (Capacitor)` fails on every `master` push because
   `CAPACITOR_SERVER_URL` (and the optional `ANDROID_KEYSTORE_BASE64` signing set) are not
   configured as repo secrets; it refuses to build without a target URL. `CI` and `Security Scan`
@@ -58,7 +56,11 @@ Read this before exploring or continuing implementation. It is the cached answer
   `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the gateway header is hardcoded. Live on
   `master`; connectivity verified 2026-12-11 via issue #57 on both the comment and
   `ready-for-agent` label paths. Hardening pass 2026-12-13; see the
-  `setup-github-action` skill § "Hardening applied to go4bite".
+  `setup-github-action` skill § "Hardening applied to go4bite". **Proven live on 2026-12-13:**
+  run 49072016384 (issue #77) completed success; the agent fixed PR #97's red
+  `template-drift` test, the gate logged `AGENT_PR_GATE_OK PR #97 is already merged`, and PR
+  #97 merged as `93330fa5` at 05:39:17Z. The same run bootstrapped the throwaway Supabase in
+  82s and passed the two-tenant live suite 10/10.
 
 ## Landed on master
 
@@ -87,16 +89,22 @@ Read this before exploring or continuing implementation. It is the cached answer
 | #54 S2-10 tenant-scoped owner-combined batching | #69 | `7c747618` |
 | #55 S2-11 tenant-scoped rider location/push/caches | #70 | `ff79698` |
 | #56 S2-12 verification: gate, live suite, demo/docs | #71 | `f2357d13` |
+| #78 S3-04 remove phone-only backdoor + static gates | #82 | `00ee9116` |
+| #75 S3-01 bound customer-session TTL + issued-at | #84 | `c14a8a07` |
+| #76 S3-02 tenant-scoped WhatsApp order recovery | #85 | `baddbb43` |
+| #79 S3-05 track-page recovery-state fallback | #88 | `e912f594` |
+| #80 S3-06 migration registration, types, rollout docs | #89 | `1f3b90b5` |
+| #77 S3-03 live two-tenant isolation + abuse evidence | #97 | `93330fa5` |
 
 ## Ticket frontier
 
-- **Open issues:** #77 (S3-03 recovery live evidence) is open and still labeled
-  `ready-for-agent`; PR #97 (`feat/s3-03-recovery-live-evidence`) is open. #41–#56 are merged
-  and closed, and the #44 S2 parent/spec issue is closed as completed.
-- **Next slice:** #77 (S3-03) is the only open ticket; scope bullets for S4–S6 are in the slice
-  docs. The clean-DB acceptance run for S1/S2 remains an operational step
-  (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
-- **S3–S6:** #77 is open; S4–S6 have no tickets yet.
+- **Open issues:** #81 (S3-07 final verification/staging, `ready-for-human`) and #74 (S3
+  parent/spec, 6/7 sub-issues complete). No open PRs. #75–#80 and #77 are merged and closed;
+  #41–#56 are merged and closed; the #44 S2 parent/spec issue is closed as completed.
+- **Next step:** run the #81 real-phone staging pass and log inspection, record the result on
+  #81, then close #81 and the #74 parent. The clean-DB acceptance run for S1/S2 remains an
+  operational step (`docs/agents/s1-verification.md`, `docs/agents/s2-verification.md`).
+- **S3–S6:** S3 has only the human staging pass left; S4–S6 have no tickets yet.
 
 ### S2 tickets (#45–#56)
 
@@ -123,6 +131,12 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Decisions / notes
 
+- **S3 recovery acceptance (2026-12-13):** six of seven sub-issues closed (#78→#82, #75→#84,
+  #76→#85, #79→#88, #80→#89, #77→#97). #81 remains `ready-for-human` for the real-phone
+  staging pass only; owner approval for the `auth.ts` TTL/issued-at change is already recorded
+  on #74 (2026-12-12T17:20:34Z), the live two-tenant suite passed 10/10 in run 49072016384,
+  and CI is green on `93330fa5`. The recovery logger emits only error codes/status, never
+  phone, code, or hash.
 - **Agent CI hardening (2026-12-13):** extracted the inline Supabase bootstrap to
   `scripts/ci/bootstrap.sh` (polls `supabase status -o env` until the API/keys appear; writes
   `bootstrap-result.json` on success and failure; redacts keys) and the proof gate to
