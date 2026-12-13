@@ -36,12 +36,23 @@ vi.mock('@/lib/razorpayCredentials', () => ({
 }));
 
 const tenantMocks = vi.hoisted(() => ({
-  resolveWebhookEventTenantId: vi.fn(async (): Promise<string | null> => 'tenant-1'),
+  resolveWebhookPathTenant: vi.fn(),
+  lookupWebhookOrder: vi.fn(),
 }));
 
 vi.mock('@/lib/webhookTenant', () => ({
-  resolveWebhookEventTenantId: tenantMocks.resolveWebhookEventTenantId,
+  resolveWebhookPathTenant: tenantMocks.resolveWebhookPathTenant,
+  lookupWebhookOrder: tenantMocks.lookupWebhookOrder,
 }));
+
+const PATH_TENANT = {
+  id: 'tenant-1',
+  slug: 'spice-garden',
+  name: 'Spice Garden',
+  status: 'active' as const,
+  timezone: 'UTC',
+  currency: 'INR',
+};
 
 vi.mock('@/lib/razorpay', () => ({
   getRazorpayClient: vi.fn(async () => ({
@@ -69,6 +80,8 @@ describe('razorpay webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test';
+    tenantMocks.resolveWebhookPathTenant.mockResolvedValue(PATH_TENANT);
+    tenantMocks.lookupWebhookOrder.mockResolvedValue({ kind: 'found', restaurantId: 'tenant-1' });
     mocks.mockRpc.mockImplementation(async (name: string) => {
       if (name === 'claim_webhook_event') return { data: 'claimed', error: null };
       return { data: true, error: null };
@@ -162,9 +175,10 @@ describe('razorpay webhook', () => {
     expect(mocks.mockFrom).not.toHaveBeenCalled();
   });
 
-  it('S1-03: verifies the signature with the order tenant\'s webhook secret', async () => {
+  it('S4-08: verifies the signature with the path tenant\'s webhook secret', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
-    tenantMocks.resolveWebhookEventTenantId.mockResolvedValueOnce('tenant-B');
+    tenantMocks.resolveWebhookPathTenant.mockResolvedValueOnce({ ...PATH_TENANT, id: 'tenant-B' });
+    tenantMocks.lookupWebhookOrder.mockResolvedValueOnce({ kind: 'found', restaurantId: 'tenant-B' });
     credMocks.resolveRazorpayCredentials.mockResolvedValueOnce({
       keyId: 'rzp_test_b',
       keySecret: 'secret_b',
@@ -187,28 +201,55 @@ describe('razorpay webhook', () => {
       'b-sig',
       'whsec_b'
     );
+    expect(mocks.mockRpc).toHaveBeenCalledWith(
+      'claim_webhook_event',
+      expect.objectContaining({ p_restaurant_id: 'tenant-B', p_event_id: expect.any(String) })
+    );
   });
 
-  it('S1-03: acks an unknown order without resolving credentials or touching state', async () => {
-    tenantMocks.resolveWebhookEventTenantId.mockResolvedValueOnce(null);
+  it('S4-08: rejects a webhook with no tenant in the path before parsing or touching state', async () => {
+    tenantMocks.resolveWebhookPathTenant.mockResolvedValueOnce(null);
+
+    const res = await POST(createRequest(capturedEvent(), 'sig'));
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.error).toMatch(/Unknown restaurant webhook path/);
+    expect(credMocks.resolveRazorpayCredentials).not.toHaveBeenCalled();
+    expect(tenantMocks.lookupWebhookOrder).not.toHaveBeenCalled();
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('S4-08: acks an unknown order without claiming or touching state', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    tenantMocks.lookupWebhookOrder.mockResolvedValueOnce({ kind: 'unknown' });
 
     const res = await POST(createRequest(capturedEvent(), 'sig'));
     const body = await res.json();
 
     expect(res.status).toBe(200);
     expect(body.ignored).toBe('unknown order');
-    expect(credMocks.resolveRazorpayCredentials).not.toHaveBeenCalled();
     expect(mocks.mockFrom).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
   });
 
-  it("S1-03: rejects tenant A's signature for tenant B's event and changes nothing", async () => {
+  it("S4-08: rejects another restaurant's order without claiming or changing it", async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    tenantMocks.resolveWebhookPathTenant.mockResolvedValueOnce(PATH_TENANT);
+    tenantMocks.lookupWebhookOrder.mockResolvedValueOnce({ kind: 'found', restaurantId: 'tenant-B' });
+
+    const res = await POST(createRequest(capturedEvent(), 'sig'));
+    const body = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(body.error).toMatch(/does not belong to this restaurant/);
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('S4-08: a signature from another restaurant is rejected and changes nothing', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(false);
-    tenantMocks.resolveWebhookEventTenantId.mockResolvedValueOnce('tenant-B');
-    credMocks.resolveRazorpayCredentials.mockResolvedValueOnce({
-      keyId: 'rzp_test_b',
-      keySecret: 'secret_b',
-      webhookSecret: 'whsec_b',
-    });
 
     const res = await POST(createRequest(capturedEvent(), 'a-sig'));
 
@@ -216,10 +257,56 @@ describe('razorpay webhook', () => {
     expect(mocks.mockValidateWebhookSignature).toHaveBeenCalledWith(
       JSON.stringify(capturedEvent()),
       'a-sig',
-      'whsec_b'
+      'whsec_test'
     );
+    expect(tenantMocks.lookupWebhookOrder).not.toHaveBeenCalled();
     expect(mocks.mockFrom).not.toHaveBeenCalled();
     expect(mocks.mockRpc).not.toHaveBeenCalled();
+  });
+
+  it('S4-08: the same provider event id is claimed independently per path tenant', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
+    setupSelectAndUpdateMocks({ id: 'order-a', payment_status: 'pending', total_amount: 450 });
+    setupSelectAndUpdateMocks({
+      id: 'order-b',
+      restaurant_id: 'tenant-2',
+      payment_status: 'pending',
+      total_amount: 450,
+    });
+
+    const bodyA = capturedEvent();
+    const bodyB = capturedEvent();
+    const requestA = {
+      text: () => Promise.resolve(JSON.stringify(bodyA)),
+      headers: new Map([
+        ['x-razorpay-signature', 'sig'],
+        ['x-razorpay-event-id', 'evt_shared'],
+        ['x-go4bite-tenant', 'spice-garden'],
+      ]),
+    } as unknown as NextRequest;
+    const requestB = {
+      text: () => Promise.resolve(JSON.stringify(bodyB)),
+      headers: new Map([
+        ['x-razorpay-signature', 'sig'],
+        ['x-razorpay-event-id', 'evt_shared'],
+        ['x-go4bite-tenant', 'pizza-place'],
+      ]),
+    } as unknown as NextRequest;
+
+    tenantMocks.resolveWebhookPathTenant
+      .mockResolvedValueOnce(PATH_TENANT)
+      .mockResolvedValueOnce({ ...PATH_TENANT, id: 'tenant-2', slug: 'pizza-place' });
+    tenantMocks.lookupWebhookOrder
+      .mockResolvedValueOnce({ kind: 'found', restaurantId: 'tenant-1' })
+      .mockResolvedValueOnce({ kind: 'found', restaurantId: 'tenant-2' });
+
+    expect((await POST(requestA)).status).toBe(200);
+    expect((await POST(requestB)).status).toBe(200);
+
+    const claimTenants = mocks.mockRpc.mock.calls
+      .filter(([name]) => name === 'claim_webhook_event')
+      .map(([, args]) => (args as { p_restaurant_id: string }).p_restaurant_id);
+    expect(claimTenants).toEqual(['tenant-1', 'tenant-2']);
   });
 
   it('should return 429 when rate limit exceeded', async () => {
@@ -583,6 +670,7 @@ describe('razorpay webhook', () => {
   });
 
   it('HUNT-M05: should handle malformed JSON body gracefully with 400', async () => {
+    mocks.mockValidateWebhookSignature.mockReturnValue(true);
     const badReq = {
       text: () => Promise.resolve('{invalid json'),
       headers: new Map([['x-razorpay-signature', 'some-sig']]),
@@ -668,22 +756,9 @@ describe('razorpay webhook', () => {
     expect(res.status).toBe(500);
   });
 
-  it('WEB-005: acks payment.failed for a non-existent order and records the reason', async () => {
+  it('S4-08: acks payment.failed for a non-existent order without touching the ledger or DB', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
-    const finalizeCalls: Array<{ p_event_id: string; p_status: string; p_last_error?: string | null }> = [];
-    mocks.mockRpc.mockImplementation(async (name: string, args: unknown) => {
-      if (name === 'claim_webhook_event') return { data: 'claimed', error: null };
-      if (name === 'finalize_webhook_event') {
-        finalizeCalls.push(args as { p_event_id: string; p_status: string; p_last_error?: string | null });
-        return { data: true, error: null };
-      }
-      return { data: true, error: null };
-    });
-
-    const mockSingle = vi.fn().mockResolvedValue({ data: null, error: { message: 'Not found', code: 'PGRST116' } });
-    const mockEqSelect = vi.fn().mockReturnValue({ single: mockSingle });
-    const mockSelect = vi.fn().mockReturnValue({ eq: mockEqSelect });
-    mocks.mockFrom.mockReturnValue({ select: mockSelect });
+    tenantMocks.lookupWebhookOrder.mockResolvedValueOnce({ kind: 'unknown' });
 
     const req = {
       text: () =>
@@ -696,18 +771,15 @@ describe('razorpay webhook', () => {
       headers: new Map([
         ['x-razorpay-signature', 'valid-sig'],
         ['x-razorpay-event-id', 'evt_unknown_failed'],
+        ['x-go4bite-tenant', 'spice-garden'],
       ]),
     } as unknown as NextRequest;
 
     const res = await POST(req);
     expect(res.status).toBe(200);
-    expect(finalizeCalls).toEqual([
-      {
-        p_event_id: 'evt_unknown_failed',
-        p_status: 'processed',
-        p_last_error: expect.stringContaining('rzp_orphan'),
-      },
-    ]);
+    expect((await res.json()).ignored).toBe('unknown order');
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
   });
 
   it('should return 500 when payment.captured DB update errors', async () => {
@@ -1214,19 +1286,9 @@ describe('razorpay webhook', () => {
     expect(mockUpdate).toHaveBeenCalledWith({ payment_status: 'refund_processing' }, { count: 'exact' });
   });
 
-  it('WEB-012: acks an untraceable provider refund and persists the orphan reason', async () => {
+  it('S4-08: acks an untraceable provider refund without claiming or touching state', async () => {
     mocks.mockValidateWebhookSignature.mockReturnValue(true);
-    const finalizeCalls: Array<{ p_event_id: string; p_status: string; p_last_error?: string | null }> = [];
-    mocks.mockRpc.mockImplementation(async (name: string, args: unknown) => {
-      if (name === 'claim_webhook_event') return { data: 'claimed', error: null };
-      if (name === 'finalize_webhook_event') {
-        finalizeCalls.push(args as { p_event_id: string; p_status: string; p_last_error?: string | null });
-        return { data: true, error: null };
-      }
-      return { data: true, error: null };
-    });
-    const { mockEqSelect } = refundLookup(null);
-    mocks.mockFrom.mockReturnValue({ select: vi.fn().mockReturnValue({ eq: mockEqSelect }) });
+    tenantMocks.lookupWebhookOrder.mockResolvedValueOnce({ kind: 'unknown' });
 
     const req = {
       text: () =>
@@ -1241,18 +1303,15 @@ describe('razorpay webhook', () => {
       headers: new Map([
         ['x-razorpay-signature', 'valid-sig'],
         ['x-razorpay-event-id', 'evt_orphan_refund'],
+        ['x-go4bite-tenant', 'spice-garden'],
       ]),
     } as unknown as NextRequest;
 
     const res = await POST(req);
     expect(res.status).toBe(200);
-    expect(finalizeCalls).toEqual([
-      {
-        p_event_id: 'evt_orphan_refund',
-        p_status: 'processed',
-        p_last_error: expect.stringContaining('pay_orphan'),
-      },
-    ]);
+    expect((await res.json()).ignored).toBe('unknown order');
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+    expect(mocks.mockRpc).not.toHaveBeenCalled();
   });
 
   it('I-2: retry-after-500: handler failure records failed then reclaim reruns handler to processed', async () => {
@@ -1296,6 +1355,7 @@ describe('razorpay webhook', () => {
     const firstRes = await POST(firstReq);
     expect(firstRes.status).toBe(500);
     expect(finalizeCalls[0]).toEqual({
+      p_restaurant_id: 'tenant-1',
       p_event_id: 'evt_retry_test',
       p_status: 'failed',
       p_last_error: 'handler exited 500',
@@ -1314,6 +1374,7 @@ describe('razorpay webhook', () => {
     const secondRes = await POST(secondReq);
     expect(secondRes.status).toBe(200);
     expect(finalizeCalls[1]).toEqual({
+      p_restaurant_id: 'tenant-1',
       p_event_id: 'evt_retry_test',
       p_status: 'processed',
       p_last_error: null,

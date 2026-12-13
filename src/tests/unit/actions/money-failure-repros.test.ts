@@ -90,7 +90,15 @@ vi.mock('@/lib/razorpayCredentials', () => ({
 }));
 
 vi.mock('@/lib/webhookTenant', () => ({
-  resolveWebhookEventTenantId: vi.fn(async () => 'tenant-1'),
+  resolveWebhookPathTenant: vi.fn(async () => ({
+    id: 'tenant-1',
+    slug: 'spice-garden',
+    name: 'Spice Garden',
+    status: 'active',
+    timezone: 'UTC',
+    currency: 'INR',
+  })),
+  lookupWebhookOrder: vi.fn(async () => ({ kind: 'found', restaurantId: 'tenant-1' })),
 }));
 
 import { verifyPaymentSignature } from '@/app/actions/orderActions';

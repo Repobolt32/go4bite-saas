@@ -1170,14 +1170,16 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
 
   describe('payment webhook isolation', () => {
     async function postWebhook(args: {
+      slug: string;
       body: string;
       secret: string;
       eventId: string;
     }) {
-      const req = new NextRequest('http://localhost/api/webhook/razorpay', {
+      const req = new NextRequest(`http://localhost/${args.slug}/api/webhook/razorpay`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          'x-go4bite-tenant': args.slug,
           'x-razorpay-signature': signWebhook(args.body, args.secret),
           'x-razorpay-event-id': args.eventId,
         },
@@ -1186,8 +1188,28 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       return razorpayWebhook(req);
     }
 
-    it("verifies and processes a payment with the order tenant's secret only", async () => {
-      const orderA = `pay_wh_a_${tag}`;
+    function capturedBody(args: {
+      paymentId: string;
+      rzpOrderId: string;
+      amount?: number;
+    }) {
+      return JSON.stringify({
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: args.paymentId,
+              order_id: args.rzpOrderId,
+              amount: args.amount ?? 34000,
+              status: 'captured',
+            },
+          },
+        },
+      });
+    }
+
+    it("S4-08: a path tenant's own secret marks only its order paid", async () => {
+      const paymentA = `pay_wh_a_${tag}`;
       const rzpOrderA = `order_wh_a_${tag}`;
       const idA = await seedOrder(tenantA, {
         payment_status: 'pending',
@@ -1195,7 +1217,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         razorpay_order_id: rzpOrderA,
         razorpay_payment_id: null,
       });
-      const orderB = `pay_wh_b_${tag}`;
+      const paymentB = `pay_wh_b_${tag}`;
       const rzpOrderB = `order_wh_b_${tag}`;
       const idB = await seedOrder(tenantB, {
         payment_status: 'pending',
@@ -1203,35 +1225,177 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         razorpay_order_id: rzpOrderB,
         razorpay_payment_id: null,
       });
-      provider.state.paymentAmounts.set(orderA, 34000);
-      provider.state.paymentAmounts.set(orderB, 34000);
+      provider.state.paymentAmounts.set(paymentA, 34000);
+      provider.state.paymentAmounts.set(paymentB, 34000);
 
-      const body = JSON.stringify({
-        event: 'payment.captured',
-        payload: {
-          payment: {
-            entity: { id: orderA, order_id: rzpOrderA, amount: 34000, status: 'captured' },
-          },
-        },
-      });
+      const bodyA = capturedBody({ paymentId: paymentA, rzpOrderId: rzpOrderA });
+      const bodyB = capturedBody({ paymentId: paymentB, rzpOrderId: rzpOrderB });
 
-      // Wrong tenant secret is rejected outright.
-      const wrong = await postWebhook({
-        body,
-        secret: provider.state.secrets.get(tenantB)!,
-        eventId: `evt_wrong_${tag}`,
-      });
-      expect(wrong.status).toBe(400);
-
-      // A's secret processes A's event; B stays untouched.
+      // A's order posted to A's path with A's secret is processed.
       const ok = await postWebhook({
-        body,
+        slug: slugA,
+        body: bodyA,
         secret: provider.state.secrets.get(tenantA)!,
         eventId: `evt_a_${tag}`,
       });
       expect(ok.status).toBe(200);
       expect((await readOrder(idA)).payment_status).toBe('paid');
       expect((await readOrder(idB)).payment_status).toBe('pending');
+
+      // B's order at B's path is unaffected by A's event and processes with B.
+      const okB = await postWebhook({
+        slug: slugB,
+        body: bodyB,
+        secret: provider.state.secrets.get(tenantB)!,
+        eventId: `evt_b_${tag}`,
+      });
+      expect(okB.status).toBe(200);
+      expect((await readOrder(idB)).payment_status).toBe('paid');
+    }, 30000);
+
+    it("S4-08: a signature from another restaurant is rejected and changes nothing", async () => {
+      const payment = `pay_wh_wrong_${tag}`;
+      const rzpOrder = `order_wh_wrong_${tag}`;
+      const orderId = await seedOrder(tenantA, {
+        payment_status: 'pending',
+        order_status: 'confirmed',
+        razorpay_order_id: rzpOrder,
+        razorpay_payment_id: null,
+      });
+      provider.state.paymentAmounts.set(payment, 34000);
+
+      const body = capturedBody({ paymentId: payment, rzpOrderId: rzpOrder });
+      const wrong = await postWebhook({
+        slug: slugA,
+        body,
+        secret: provider.state.secrets.get(tenantB)!,
+        eventId: `evt_wrong_${tag}`,
+      });
+
+      expect(wrong.status).toBe(400);
+      expect((await readOrder(orderId)).payment_status).toBe('pending');
+      const { data: ledger } = await admin
+        .from('webhook_events')
+        .select('event_id')
+        .eq('event_id', `evt_wrong_${tag}`);
+      expect(ledger).toEqual([]);
+    }, 30000);
+
+    it("S4-08: another restaurant's order is rejected at this path without a state change", async () => {
+      const payment = `pay_wh_cross_${tag}`;
+      const rzpOrder = `order_wh_cross_${tag}`;
+      const orderB = await seedOrder(tenantB, {
+        payment_status: 'pending',
+        order_status: 'confirmed',
+        razorpay_order_id: rzpOrder,
+        razorpay_payment_id: null,
+      });
+      provider.state.paymentAmounts.set(payment, 34000);
+
+      const body = capturedBody({ paymentId: payment, rzpOrderId: rzpOrder });
+      const cross = await postWebhook({
+        slug: slugA,
+        body,
+        secret: provider.state.secrets.get(tenantA)!,
+        eventId: `evt_cross_${tag}`,
+      });
+
+      expect(cross.status).toBe(400);
+      expect((await readOrder(orderB)).payment_status).toBe('pending');
+      const { data: ledger } = await admin
+        .from('webhook_events')
+        .select('event_id')
+        .eq('event_id', `evt_cross_${tag}`);
+      expect(ledger).toEqual([]);
+    }, 30000);
+
+    it('S4-08: an unknown order is acknowledged without changing anything', async () => {
+      const body = capturedBody({
+        paymentId: `pay_wh_unknown_${tag}`,
+        rzpOrderId: `order_wh_unknown_${tag}`,
+      });
+      const res = await postWebhook({
+        slug: slugA,
+        body,
+        secret: provider.state.secrets.get(tenantA)!,
+        eventId: `evt_unknown_${tag}`,
+      });
+
+      expect(res.status).toBe(200);
+      expect((await res.json()).ignored).toBe('unknown order');
+      const { data: ledger } = await admin
+        .from('webhook_events')
+        .select('event_id')
+        .eq('event_id', `evt_unknown_${tag}`);
+      expect(ledger).toEqual([]);
+    }, 30000);
+
+    it('S4-08: the same event id processes once per tenant and a redelivery is ignored', async () => {
+      const sharedEventId = `evt_shared_${tag}`;
+      const paymentA = `pay_shared_a_${tag}`;
+      const rzpOrderA = `order_shared_a_${tag}`;
+      const paymentB = `pay_shared_b_${tag}`;
+      const rzpOrderB = `order_shared_b_${tag}`;
+      const idA = await seedOrder(tenantA, {
+        payment_status: 'pending',
+        order_status: 'confirmed',
+        razorpay_order_id: rzpOrderA,
+        razorpay_payment_id: null,
+      });
+      const idB = await seedOrder(tenantB, {
+        payment_status: 'pending',
+        order_status: 'confirmed',
+        razorpay_order_id: rzpOrderB,
+        razorpay_payment_id: null,
+      });
+      provider.state.paymentAmounts.set(paymentA, 34000);
+      provider.state.paymentAmounts.set(paymentB, 34000);
+
+      const bodyA = capturedBody({ paymentId: paymentA, rzpOrderId: rzpOrderA });
+      const bodyB = capturedBody({ paymentId: paymentB, rzpOrderId: rzpOrderB });
+
+      expect(
+        (
+          await postWebhook({
+            slug: slugA,
+            body: bodyA,
+            secret: provider.state.secrets.get(tenantA)!,
+            eventId: sharedEventId,
+          })
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await postWebhook({
+            slug: slugB,
+            body: bodyB,
+            secret: provider.state.secrets.get(tenantB)!,
+            eventId: sharedEventId,
+          })
+        ).status
+      ).toBe(200);
+      expect((await readOrder(idA)).payment_status).toBe('paid');
+      expect((await readOrder(idB)).payment_status).toBe('paid');
+
+      // Redelivery at A is a duplicate and does not re-process.
+      const replay = await postWebhook({
+        slug: slugA,
+        body: bodyA,
+        secret: provider.state.secrets.get(tenantA)!,
+        eventId: sharedEventId,
+      });
+      expect(replay.status).toBe(200);
+      expect((await replay.json()).duplicate).toBe(true);
+
+      const { data: ledger } = await admin
+        .from('webhook_events')
+        .select('restaurant_id, event_id, status')
+        .eq('event_id', sharedEventId);
+      expect(ledger).toHaveLength(2);
+      expect(new Set(ledger?.map((row) => row.restaurant_id))).toEqual(
+        new Set([tenantA, tenantB])
+      );
+      expect(ledger?.every((row) => row.status === 'processed')).toBe(true);
     }, 30000);
   });
 

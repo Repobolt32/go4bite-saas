@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import type { Json } from '@/types/database.types';
 
@@ -9,13 +9,19 @@ export function toWebhookClaim(value: unknown): WebhookClaim {
   return 'unavailable';
 }
 
+/**
+ * S4-08: the replay claim is keyed by the path tenant. The composite ledger
+ * RPC is reached through the tenant gatekeeper so `p_restaurant_id` is always
+ * the server-resolved tenant.
+ */
 export async function claimWebhookEvent(
+  tenantId: string,
   eventId: string,
   eventType: string,
   payload?: unknown
 ): Promise<WebhookClaim> {
   try {
-    const { data, error } = await supabaseAdmin.rpc('claim_webhook_event', {
+    const { data, error } = await tenantDb(tenantId).rpc('claim_webhook_event', {
       p_event_id: eventId,
       p_event_type: eventType,
       p_payload: (payload ?? null) as Json,
@@ -32,12 +38,13 @@ export async function claimWebhookEvent(
 }
 
 export async function finalizeWebhookEvent(
+  tenantId: string,
   eventId: string,
   status: 'processed' | 'failed',
   lastError?: string
 ): Promise<boolean> {
   try {
-    const { data, error } = await supabaseAdmin.rpc('finalize_webhook_event', {
+    const { data, error } = await tenantDb(tenantId).rpc('finalize_webhook_event', {
       p_event_id: eventId,
       p_status: status,
       p_last_error: (lastError ?? null) as unknown as string | undefined,

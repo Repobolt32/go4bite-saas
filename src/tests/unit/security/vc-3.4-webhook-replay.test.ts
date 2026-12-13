@@ -29,7 +29,15 @@ vi.mock('@/lib/razorpay', () => ({
 }));
 
 vi.mock('@/lib/webhookTenant', () => ({
-  resolveWebhookEventTenantId: vi.fn(async () => 'tenant-1'),
+  resolveWebhookPathTenant: vi.fn(async () => ({
+    id: 'tenant-1',
+    slug: 'spice-garden',
+    name: 'Spice Garden',
+    status: 'active',
+    timezone: 'UTC',
+    currency: 'INR',
+  })),
+  lookupWebhookOrder: vi.fn(async () => ({ kind: 'found', restaurantId: 'tenant-1' })),
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -111,6 +119,7 @@ describe('VC-3.4: webhook events are deduplicated by x-razorpay-event-id', () =>
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     expect(mocks.mockRpc).toHaveBeenCalledWith('claim_webhook_event', {
+      p_restaurant_id: 'tenant-1',
       p_event_id: 'evt_replay_1',
       p_event_type: 'payment.captured',
       p_payload: capturedEvent,
