@@ -26,8 +26,8 @@ Read this before exploring or continuing implementation. It is the cached answer
   merged tree. **S1 and S2 are complete and merged** (#58–#71); #44 is closed. The live
   two-tenant suite does not run in the general CI or the agent gate (`integration` is
   gated by `vars.INTEGRATION_ENABLED`); it is a manual operator step against the
-  env-configured DB at slice handoff. `scripts/ci/bootstrap.sh` is retired (refuses
-  unless `ALLOW_THROWAWAY_DB=1`) and the agent workflow no longer calls it.
+  env-configured DB at slice handoff. `scripts/ci/bootstrap.sh` is removed
+  (retired 2026-12-13, deleted 2026-12-15) and the agent workflow does not call it.
 - **S3 WhatsApp order recovery is merged and its ticket chain is closed:** #78 (#82), #75
   (#84), #76 (#85), #79 (#88), #80 (#89), and #77 (#97, live two-tenant evidence). #81 was
   closed 2026-12-13 on code-complete status, and the #74 parent is closed. **#81 carries a
@@ -60,34 +60,11 @@ Read this before exploring or continuing implementation. It is the cached answer
   `CAPACITOR_SERVER_URL` (and the optional `ANDROID_KEYSTORE_BASE64` signing set) are not
   configured as repo secrets; it refuses to build without a target URL. `CI` and `Security Scan`
   are green.
-- **Agent pipeline:** `.github/workflows/claude-agent.yml` implements `ready-for-agent` tickets
-  (or trusted `@claude` follow-ups) in CI at 400 turns / 120 min, `--effort xhigh`, with no
-  token or dollar budget. It only fires from `master`; the guard skips parent/spec issues and
-  tickets with open native blockers. After CI is green it reviews at the risk-gated boundaries,
-  squash-merges its own PR, and re-fires the next frontier ticket's label so the chain continues
-  without a human. `allowed_bots: "claude,github-actions"` is required: the handoff label is
-  applied by the Claude App bot and the supervisor re-dispatches as `github-actions[bot]`.
-  A run longer than 60 minutes outlives the App installation token; its later `git push` falls
-  back to `GITHUB_TOKEN` and GitHub parks the PR's runs as `action_required`.
-  `.github/workflows/approve-agent-runs.yml` (with `scripts/ci/approve-agent-run.sh`)
-  auto-approves only same-repo PRs whose author is a bot in the agent allowlist and whose git
-  commit author is `claude[bot]` (plus a 5-minute sweep). The bootstrap is now
-  `scripts/ci/bootstrap.sh` (readiness poll, `bootstrap-result.json`, redacted failures); the
-  proof gate is `scripts/ci/verify.sh`. `.github/workflows/agent-supervisor.yml` now supervises
-  `cancelled` runs whose `claude` job failed. The `claude` job ends with a post-agent PR gate
-  that waits for the ruleset's required checks and for the merge; red, missing, timed-out,
-  no-PR, and green-but-unmerged shapes fail the job, and the supervisor retries
-  `ci-red`/`ci-timeout`/`no-checks`/`no-pr`/`unmerged` with the failed check names. The agent is
-  told to resume an existing PR instead of opening a second one. `.github/CODEOWNERS` lists the
-  approval-gated paths (not yet enforced by the ruleset). It needs the Claude GitHub App plus the existing
-  `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` secrets; the gateway header is hardcoded. Live on
-  `master`; connectivity verified 2026-12-11 via issue #57 on both the comment and
-  `ready-for-agent` label paths. Hardening pass 2026-12-13; see the
-  `setup-github-action` skill § "Hardening applied to go4bite". **Proven live on 2026-12-13:**
-  run 49072016384 (issue #77) completed success; the agent fixed PR #97's red
-  `template-drift` test, the gate logged `AGENT_PR_GATE_OK PR #97 is already merged`, and PR
-  #97 merged as `93330fa5` at 05:39:17Z. The same run bootstrapped the throwaway Supabase in
-  82s and passed the two-tenant live suite 10/10.
+- **Agent pipeline:** removed 2026-12-15. The CI agent workflow, parked-run
+  approver, supervisor/retry scripts, `scripts/ci/verify.sh`, `.github/CODEOWNERS`,
+  `docs/agents/agent-pipeline.md`, and the user-level `setup-github-action` recipe
+  are deleted. Implementation follows the Matt Pocock skills locally (`/implement`,
+  `/tdd`, `/code-review`); PRs go through normal CI and are merged by a human.
 
 ## Landed on master
 
@@ -177,13 +154,16 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Decisions / notes
 
+- **Agent pipeline removed (2026-12-15):** deleted `.github/workflows/claude-agent.yml`
+  (auto-merge), `.github/workflows/agent-supervisor.yml`,
+  `.github/workflows/approve-agent-runs.yml`, `scripts/ci/*`, `.github/CODEOWNERS`,
+  `docs/agents/agent-pipeline.md`, and the user-level `setup-github-action` skill.
+  The repo is back to the Matt Pocock skills plus normal pull-request CI.
 - **S4 database policy (standing) + close-out (2026-12-13):** no Docker, no
-  `supabase start`, no separate/throwaway Supabase anywhere in the agent path. The
-  agent gate is `bash scripts/ci/verify.sh` (`test:db` = embedded-Postgres replay);
-  the live two-tenant suite runs against the env-configured DB as a manual operator
-  step at slice handoff, deleting only its own tenant-tagged rows. `scripts/ci/
-  bootstrap.sh` is retired (refuses unless `ALLOW_THROWAWAY_DB=1`) and
-  `claude-agent.yml` no longer calls it. **Env-DB proof:** the 18 pending
+  `supabase start`, no separate/throwaway Supabase. CI's DB proof is `npm run
+  test:db` (embedded-Postgres replay); the live two-tenant suite runs against the
+  env-configured DB as a manual operator step at slice handoff, deleting only its
+  own tenant-tagged rows. **Env-DB proof:** the 18 pending
   migrations (`20261210…`–`20261213000004`) were dry-run in a rolled-back
   transaction (18/18 clean), then applied to `bgwzvaprkorvfzxdigpj` in one
   transaction (guarded `webhook_events` ledger confirmed empty); the 7-file suite
