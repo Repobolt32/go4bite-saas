@@ -1,4 +1,5 @@
-# go4bite
+# go4bite-saas
+
 
 Multi-tenant restaurant SaaS: one codebase, one Supabase database. Tenants are served at `/<slug>` (storefront), `/<slug>/admin` (owner dashboard), and `/<slug>/rider` (rider surface). Architecture spec and phase plan: `.scratch/multi-tenant-saas/spec.md`.
 
