@@ -2,10 +2,11 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import CheckoutForm from '@/components/CheckoutForm';
-import { ADDRESS_BOOK_KEY, findAddressByCoords } from '@/lib/addressBook';
+import { findAddressByCoords } from '@/lib/addressBook';
 import { quoteDeliveryFee } from '@/app/actions/distanceActions';
 import { quoteOrder, createOrder, cancelOrder } from '@/app/actions/orderActions';
 
+const ADDRESS_BOOK_KEY = 'resto_addresses_v1:tenant-a';
 const mockPush = vi.fn();
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: vi.fn(), refresh: vi.fn() }),
@@ -90,13 +91,13 @@ const seedBook = (...entries: unknown[]) => {
   localStorage.setItem(ADDRESS_BOOK_KEY, JSON.stringify(list));
 };
 const seedCustomer = (lat: number, lng: number) => localStorage.setItem(
-  'resto_customer_v1',
+  'resto_customer_v1:tenant-a',
   JSON.stringify({ name: 'John Doe', phone: '9876543210', address: 'Flat 402, Sector 15, Rohini', lat, lng, savedAt: Date.now() })
 );
 
 let view: ReturnType<typeof render> | null = null;
 const mount = async () => {
-  await act(async () => { view = render(<CheckoutForm />); });
+  await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
   return view!;
 };
 const tapCOD = async () => {
@@ -155,12 +156,12 @@ describe('business journeys (JT-1..JT-6) — goal-session verification', () => {
       fireEvent.click(screen.getByTestId('save-address-row'));
     });
     expect(quoteDeliveryFee).toHaveBeenCalledTimes(1);
-    expect(findAddressByCoords(28.5355, 77.391)!.distanceKm).toBe(5.53);
+    expect(findAddressByCoords('tenant-a', 28.5355, 77.391)!.distanceKm).toBe(5.53);
     expect(screen.getByText(/Address saved/i)).toBeInTheDocument();
 
     view!.unmount();
     await mount();
-    const radioId = findAddressByCoords(28.5355, 77.391)!.id;
+    const radioId = findAddressByCoords('tenant-a', 28.5355, 77.391)!.id;
     expect(screen.getByTestId(`address-radio-${radioId}`)).toBeChecked();
     expect(screen.getAllByText(/₹57(\.00)?/).length).toBeGreaterThan(0);   // fee from stored distance
     expect(quoteDeliveryFee).toHaveBeenCalledTimes(1);              // STILL one — remount costs nothing

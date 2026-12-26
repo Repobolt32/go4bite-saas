@@ -22,6 +22,8 @@ import { logger } from '@/lib/logger';
 import { readAddressBook, upsertAddress, removeAddress, findAddressByCoords, type SavedAddress } from '@/lib/addressBook';
 import { quoteDeliveryFee } from '@/app/actions/distanceActions';
 import AddressPicker from '@/components/AddressPicker';
+import { DELIVERY_ADDRESS_ERROR, isValidDeliveryAddress } from '@/lib/deliveryAddress';
+import { readCustomerCache, saveCustomerCache, saveSelectedDeliveryLocation } from '@/lib/customerCache';
 // BUG-055 fix: store google.maps.MapsEventListener handle and call google.maps.event.removeListener(handle) or clearInstanceListeners on cleanup
 
 const RAZORPAY_KEY_ID = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
@@ -42,25 +44,6 @@ function locationStatusClasses(type: LocationStatusType): string {
       return 'text-amber-600';
   }
 }
-
-import {
-  readCustomerCache,
-  saveCustomerCache,
-  CUSTOMER_CACHE_KEY,
-  LEGACY_PHONE_KEY,
-  isValidCustomerCache,
-  type CustomerCachePayload,
-} from '@/lib/customerCache';
-
-// Versioned customer cache key: 'resto_customer_v1'
-export {
-  CUSTOMER_CACHE_KEY,
-  LEGACY_PHONE_KEY,
-  isValidCustomerCache,
-  saveCustomerCache,
-};
-export type { CustomerCachePayload };
-
 
 declare global {
   interface Window {
@@ -85,11 +68,13 @@ interface GoogleMarkerInstance {
 }
 
 export default function CheckoutForm({
+  tenantId,
   restoCoords,
   feeConfig,
   onOffersApplied,
   onTaxConfigChange,
 }: {
+  tenantId: string | null;
   restoCoords?: { lat: number; lng: number } | null;
   feeConfig?: import('@/lib/deliveryFee').DeliveryFeeConfig | null;
   onOffersApplied?: (result: OfferResult) => void;
@@ -366,8 +351,8 @@ export default function CheckoutForm({
   useEffect(() => {
     if (typeof window !== 'undefined') {
       try {
-        setSavedAddresses(readAddressBook());
-        const cached = readCustomerCache();
+        setSavedAddresses(readAddressBook(tenantId));
+        const cached = readCustomerCache(tenantId);
         if (cached) {
           setFormData(prev => ({
             ...prev,
@@ -400,7 +385,7 @@ export default function CheckoutForm({
             // is the server-computed road distance, so displayed fee === order fee and
             // the price-changed popup never fires. Estimate only when nothing matches.
             const matched = (cached.lat !== null && cached.lng !== null)
-              ? findAddressByCoords(cached.lat, cached.lng)
+              ? findAddressByCoords(tenantId, cached.lat, cached.lng)
               : null;
             if (matched) {
               setSelectedAddressId(matched.id);
@@ -425,7 +410,7 @@ export default function CheckoutForm({
         logger.error('[CheckoutForm] Failed to hydrate customer address cache', err);
       }
     }
-  }, [fetchOffers, feeCfg]);
+  }, [fetchOffers, feeCfg, tenantId]);
 
   const offerResult = useMemo(() => applyOffers(totalPrice, deliveryFee, activeOffers), [totalPrice, deliveryFee, activeOffers]);
 
@@ -697,7 +682,7 @@ export default function CheckoutForm({
   const buildOrderPayload = (paymentMethod: 'online' | 'cod') => ({
     customer_name: formData.name,
     customer_phone: formData.phone,
-    delivery_address: formData.address,
+    delivery_address: formData.address.trim(),
     items: items,
     total_amount: payableTotal,
     payment_method: paymentMethod,
@@ -724,12 +709,13 @@ export default function CheckoutForm({
 
   const finishCOD = (orderId: string) => {
     clearCheckoutIdempotencyKey();
-    saveCustomerCache(formData);
+    saveCustomerCache(tenantId, formData);
     clearCart();
     router.push(`/checkout/success?order_id=${orderId}`);
   };
 
   const handleSelectAddress = (entry: SavedAddress) => {
+    saveSelectedDeliveryLocation(tenantId, entry);
     setSelectedAddressId(entry.id);
     setFormData(prev => ({ ...prev, address: entry.address, lat: entry.lat, lng: entry.lng }));
     setDeliveryFee(calculateDeliveryFee(entry.distanceKm, feeCfg));
@@ -741,12 +727,16 @@ export default function CheckoutForm({
   };
 
   const handleRemoveAddress = (id: string) => {
-    setSavedAddresses(removeAddress(id));
+    setSavedAddresses(removeAddress(tenantId, id));
     setSelectedAddressId(prev => (prev === id ? null : prev));
   };
 
   const handleSaveAddress = async () => {
-    if (!locationConfirmed || !formData.lat || !formData.lng || !saveLabel.trim() || savingAddress) return;
+    if (!tenantId || !locationConfirmed || !formData.lat || !formData.lng || !saveLabel.trim() || savingAddress) return;
+    if (!isValidDeliveryAddress(formData.address)) {
+      setSaveError(DELIVERY_ADDRESS_ERROR);
+      return;
+    }
     setSavingAddress(true);
     setSaveError(null);
     let distanceKm: number;
@@ -765,10 +755,11 @@ export default function CheckoutForm({
         return;
       }
     }
-    const entry = upsertAddress({ label: saveLabel.trim(), address: formData.address.trim(), lat: formData.lat!, lng: formData.lng!, distanceKm });
+    const entry = upsertAddress(tenantId, { label: saveLabel.trim(), address: formData.address.trim(), lat: formData.lat!, lng: formData.lng!, distanceKm });
     if (!entry) { setSaveError('Could not save this address.'); setSavingAddress(false); return; }
-    setSavedAddresses(readAddressBook());
+    setSavedAddresses(readAddressBook(tenantId));
     setSelectedAddressId(entry.id);
+    saveSelectedDeliveryLocation(tenantId, entry);
     setDeliveryFee(calculateDeliveryFee(entry.distanceKm, feeCfg));
     setSaveLabel('');
     setSavingAddress(false);
@@ -850,7 +841,7 @@ export default function CheckoutForm({
                 // Money was captured, but the order was already cancelled and a
                 // refund is queued. Never show the success page for this case.
                 clearCheckoutIdempotencyKey();
-                saveCustomerCache(formData);
+                saveCustomerCache(tenantId, formData);
                 pendingOrderRef.current = null;
                 clearCart();
                 setError(
@@ -859,7 +850,7 @@ export default function CheckoutForm({
               } else {
                 console.log('[CheckoutForm] SUCCESS: Payment verified, clearing cart and redirecting...');
                 clearCheckoutIdempotencyKey();
-                saveCustomerCache(formData);
+                saveCustomerCache(tenantId, formData);
                 pendingOrderRef.current = null;
                 clearCart();
                 router.push(`/checkout/success?order_id=${orderId}`);
@@ -947,6 +938,7 @@ export default function CheckoutForm({
 
   const runCODFlow = async (): Promise<void> => {
     try {
+      if (!isValidDeliveryAddress(formData.address)) throw new Error(DELIVERY_ADDRESS_ERROR);
       if (!locationConfirmed) {
         throw new Error('Please drag the map pin to your exact delivery address before ordering.');
       }
@@ -1013,6 +1005,7 @@ export default function CheckoutForm({
   const runOnlineFlow = async (): Promise<boolean> => {
     let modalOpened = false;
     try {
+      if (!isValidDeliveryAddress(formData.address)) throw new Error(DELIVERY_ADDRESS_ERROR);
       if (!paymentCfg.enabled) {
         setError('Online payments are currently unavailable. Please use Cash on Delivery.');
         return false;
@@ -1194,7 +1187,7 @@ export default function CheckoutForm({
             id="delivery-address"
             name="address"
             autoComplete="street-address"
-            required
+            aria-required="true"
             rows={3}
             placeholder="Complete Address (Flat No, Street, Landmark)"
             className="w-full px-4 py-4 bg-gray-50 border-2 border-slate-100 rounded-2xl focus:ring-4 focus:ring-primary/10 focus:border-primary transition-all outline-none resize-none font-bold text-gray-900"
@@ -1253,7 +1246,7 @@ export default function CheckoutForm({
               selectedId={null}
               onSelect={() => {}}
               onRemove={() => {}}
-              canSave={locationConfirmed && Boolean(formData.lat && formData.lng) && Boolean(formData.address.trim())}
+              canSave={locationConfirmed && Boolean(formData.lat && formData.lng) && Boolean(formData.address.trim()) && Boolean(tenantId)}
               saving={savingAddress}
               saveError={saveError}
               label={saveLabel}

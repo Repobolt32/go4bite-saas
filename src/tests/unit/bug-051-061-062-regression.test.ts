@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -8,7 +8,6 @@ const trackPagePath = join(process.cwd(), 'src/components/track/RecentOrdersList
 const cancelledPath = join(process.cwd(), 'src/components/admin/CancelledOrdersClient.tsx');
 const reportsPath = join(process.cwd(), 'src/components/admin/ReportsClient.tsx');
 const orderCardPath = join(process.cwd(), 'src/components/owner/OrderCard.tsx');
-const customerCachePath = join(process.cwd(), 'src/lib/customerCache.ts');
 
 const read = (p: string) => readFileSync(p, 'utf8');
 
@@ -100,65 +99,5 @@ describe('BUG-061: key={index} on item lists', () => {
     expect(s).not.toMatch(/key=\{i\}/);
     expect(s).not.toMatch(/key=\{index\}/);
     expect(s).toMatch(/key=\{[^}]*item\.(id|name)/);
-  });
-});
-
-describe('BUG-062: customerCache drops legacy phone before validating new cache', () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
-
-  it('keeps OLD_KEY when new cache is corrupt JSON and returns legacy phone', async () => {
-    const { readCustomerCache } = await import('@/lib/customerCache');
-    localStorage.setItem('customer_phone', '9876543210');
-    localStorage.setItem('resto_customer_v1', 'not-json:::');
-    const result = readCustomerCache();
-    expect(localStorage.getItem('customer_phone')).toBe('9876543210');
-    expect(result).not.toBeNull();
-    expect(result?.phone).toBe('9876543210');
-  });
-
-  it('keeps OLD_KEY when new cache is invalid object and returns legacy phone', async () => {
-    const { readCustomerCache } = await import('@/lib/customerCache');
-    localStorage.setItem('customer_phone', '9123456789');
-    localStorage.setItem('resto_customer_v1', JSON.stringify({ name: 123, phone: null }));
-    const result = readCustomerCache();
-    expect(localStorage.getItem('customer_phone')).toBe('9123456789');
-    expect(result?.phone).toBe('9123456789');
-    expect(localStorage.getItem('resto_customer_v1')).toBeNull();
-  });
-
-  it('removes OLD_KEY only when new cache is valid', async () => {
-    const { readCustomerCache } = await import('@/lib/customerCache');
-    const valid = { name: 'A', phone: '9999999999', address: 'Addr', lat: null, lng: null, savedAt: Date.now() };
-    localStorage.setItem('customer_phone', '1111111111');
-    localStorage.setItem('resto_customer_v1', JSON.stringify(valid));
-    const result = readCustomerCache();
-    expect(result?.phone).toBe('9999999999');
-    expect(localStorage.getItem('customer_phone')).toBeNull();
-  });
-
-  it('migrates OLD_KEY to new cache when no new cache exists', async () => {
-    const { readCustomerCache } = await import('@/lib/customerCache');
-    localStorage.setItem('customer_phone', '8888888888');
-    const result = readCustomerCache();
-    expect(result?.phone).toBe('8888888888');
-    expect(localStorage.getItem('customer_phone')).toBeNull();
-    expect(localStorage.getItem('resto_customer_v1')).not.toBeNull();
-  });
-
-  it('customerCache.ts does not remove OLD_KEY before validation (static gate)', () => {
-    const s = read(customerCachePath);
-    // The old buggy pattern was: if (oldPhone) removeItem(OLD_KEY) BEFORE checking raw validity.
-    // Fixed file should have removeItem(OLD_KEY) AFTER isValidCache check or inside valid branch.
-    const removeOldIdx = s.indexOf("removeItem(OLD_KEY)");
-    const validCheckIdx = s.indexOf('isValidCache');
-    expect(removeOldIdx).toBeGreaterThan(-1);
-    expect(validCheckIdx).toBeGreaterThan(-1);
-    // ensure there is no unconditional remove before validation
-    const beforeValidation = s.slice(0, validCheckIdx);
-    expect(beforeValidation).not.toMatch(/removeItem\(OLD_KEY\)/);
-    expect(s).toMatch(/isValidCache\(parsed\)/);
-    expect(s).not.toMatch(/if\s*\(oldPhone\)\s*localStorage\.removeItem\(OLD_KEY\);\s*\n\s*if\s*\(!raw\)/);
   });
 });

@@ -19,10 +19,11 @@ import { useDishRatings } from '@/hooks/useDishRatings';
 import { filterVegItems } from '@/lib/menuFilter';
 
 interface HomeClientProps {
+  tenantId: string;
   initial: HomeMenuData | null;
 }
 
-export default function HomeClient({ initial }: HomeClientProps) {
+export default function HomeClient({ tenantId, initial }: HomeClientProps) {
   const [activeTab, setActiveTab] = useState<CustomerTab>('home');
   const [activeCategory, setActiveCategory] = useState<Category | 'All'>('All');
   const [locked, setLocked] = useState(false);
@@ -70,7 +71,7 @@ export default function HomeClient({ initial }: HomeClientProps) {
 
   return (
     <div className="customer-type min-h-screen bg-store-bg pb-40">
-      <LiveOrderBanner />
+      <LiveOrderBanner key={tenantId} tenantId={tenantId} />
       <Header variant={activeTab === 'home' ? 'dark' : 'light'} />
       {locked && <LicenseLock variant="banner" />}
 

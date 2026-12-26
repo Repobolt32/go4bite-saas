@@ -32,29 +32,34 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe('LiveOrderBanner phone source (customer cache migration)', () => {
-  it('shows the banner when resto_customer_v1 cache exists', async () => {
-    localStorage.setItem('resto_customer_v1', JSON.stringify({
+describe('LiveOrderBanner tenant customer cache', () => {
+  it('shows the banner when the tenant has a cached phone', async () => {
+    localStorage.setItem('resto_customer_v1:tenant-a', JSON.stringify({
       name: 'A', phone: '9876500000', address: '', lat: null, lng: null, savedAt: Date.now(),
     }));
 
-    render(<LiveOrderBanner />);
+    render(<LiveOrderBanner tenantId="tenant-a" />);
 
     await waitFor(() => expect(screen.getByText(/Order in Progress/i)).toBeInTheDocument());
     expect(getOrdersByPhone).toHaveBeenCalledWith('9876500000');
   });
 
-  it('falls back to legacy customer_phone key via readCustomerCache', async () => {
+  it('ignores another tenant’s cached phone and legacy values', () => {
+    const cached = JSON.stringify({
+      name: 'A', phone: '9876500000', address: '', lat: null, lng: null, savedAt: Date.now(),
+    });
+    localStorage.setItem('resto_customer_v1:tenant-b', cached);
+    localStorage.setItem('resto_customer_v1', cached);
     localStorage.setItem('customer_phone', '919999999999');
 
-    render(<LiveOrderBanner />);
+    render(<LiveOrderBanner tenantId="tenant-a" />);
 
-    await waitFor(() => expect(screen.getByText(/Order in Progress/i)).toBeInTheDocument());
-    expect(getOrdersByPhone).toHaveBeenCalledWith('919999999999');
+    expect(getOrdersByPhone).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Order in Progress/i)).not.toBeInTheDocument();
   });
 
   it('renders nothing and does not fetch when no cache exists', () => {
-    render(<LiveOrderBanner />);
+    render(<LiveOrderBanner tenantId="tenant-a" />);
 
     expect(getOrdersByPhone).not.toHaveBeenCalled();
     expect(screen.queryByText(/Order in Progress/i)).not.toBeInTheDocument();

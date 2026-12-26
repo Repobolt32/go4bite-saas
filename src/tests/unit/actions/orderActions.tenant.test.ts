@@ -112,7 +112,7 @@ vi.mock('next/cache', () => ({
   unstable_cache: (fn: unknown) => fn,
 }));
 
-import { createOrder } from '@/app/actions/orderActions';
+import { createOrder, quoteOrder } from '@/app/actions/orderActions';
 import { TenantResolutionError } from '@/lib/tenant';
 
 type Filter = { column: string; value: unknown };
@@ -253,6 +253,32 @@ describe('S1-01: createOrder tenant ownership', () => {
       error: null,
     }));
   });
+
+  it.each(['    ', '  Lane  ', 'a'.repeat(501)])(
+    'rejects an invalid trimmed delivery address in quote and creation',
+    async (delivery_address) => {
+      const input = { ...VALID_INPUT, delivery_address };
+      const rejection = {
+        success: false,
+        error: 'Please enter your complete delivery address (5–500 characters).',
+      };
+      expect(await quoteOrder(input)).toEqual(rejection);
+      expect(await createOrder(input)).toEqual(rejection);
+    },
+  );
+
+  it.each(['a'.repeat(5), 'a'.repeat(500)])(
+    'accepts a delivery address at the trimmed length boundary',
+    async (address) => {
+      const input = { ...VALID_INPUT, delivery_address: `  ${address}  ` };
+      expect(await quoteOrder(input)).toMatchObject({ success: true });
+      expect(await createOrder(input)).toMatchObject({ success: true });
+      expect(mocks.mockRpc).toHaveBeenCalledWith(
+        'create_order_with_items',
+        expect.objectContaining({ p_order: expect.objectContaining({ delivery_address: address }) }),
+      );
+    },
+  );
 
   afterEach(() => {
     process.env = { ...prevEnv };

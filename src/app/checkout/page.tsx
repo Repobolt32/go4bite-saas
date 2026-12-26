@@ -21,5 +21,5 @@ export default async function CheckoutPage() {
       ? getCachedTenantDeliveryFeeConfig(tenantId).catch(() => null)
       : Promise.resolve(null),
   ]);
-  return <CheckoutPageClient restoCoords={restoCoords} feeConfig={feeConfig} />;
+  return <CheckoutPageClient tenantId={tenantId} restoCoords={restoCoords} feeConfig={feeConfig} />;
 }

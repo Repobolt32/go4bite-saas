@@ -34,15 +34,17 @@ describe('LiveOrderBanner Component', () => {
         localStorage.clear();
     });
 
-    it('renders nothing when customer_phone is not set in localStorage', () => {
-        const { container } = render(<LiveOrderBanner />);
+    it('renders nothing when the tenant cache has no phone', () => {
+        const { container } = render(<LiveOrderBanner tenantId="tenant-a" />);
         expect(container.firstChild).toBeNull();
         expect(getOrdersByPhone).not.toHaveBeenCalled();
     });
 
-    it('renders live order banner when active order exists for customer_phone', async () => {
+    it('renders live order banner when active order exists for the tenant’s cached phone', async () => {
         // BUG-021/030: polling interval added; under full-suite load jsdom scheduling may near 5s — allow headroom
-        localStorage.setItem('customer_phone', '9876543210');
+        localStorage.setItem('resto_customer_v1:tenant-a', JSON.stringify({
+            name: 'Asha', phone: '9876543210', address: '123 Main Street', lat: null, lng: null, savedAt: 1,
+        }));
         vi.mocked(getOrdersByPhone).mockResolvedValue([
             {
                 id: 'order-uuid-123',
@@ -69,7 +71,7 @@ describe('LiveOrderBanner Component', () => {
             },
         ]);
 
-        render(<LiveOrderBanner />);
+        render(<LiveOrderBanner tenantId="tenant-a" />);
 
         await waitFor(() => {
             expect(screen.getByText('Order in Progress')).toBeInTheDocument();
@@ -81,7 +83,9 @@ describe('LiveOrderBanner Component', () => {
     }, 10000);
 
     it('renders nothing when only delivered or cancelled orders exist', async () => {
-        localStorage.setItem('customer_phone', '9876543210');
+        localStorage.setItem('resto_customer_v1:tenant-a', JSON.stringify({
+            name: 'Asha', phone: '9876543210', address: '123 Main Street', lat: null, lng: null, savedAt: 1,
+        }));
         vi.mocked(getOrdersByPhone).mockResolvedValue([
             {
                 id: 'order-uuid-456',
@@ -108,7 +112,7 @@ describe('LiveOrderBanner Component', () => {
             },
         ]);
 
-        const { container } = render(<LiveOrderBanner />);
+        const { container } = render(<LiveOrderBanner tenantId="tenant-a" />);
 
         await waitFor(() => {
             expect(getOrdersByPhone).toHaveBeenCalledWith('9876543210');
