@@ -57,6 +57,12 @@ const statusBadge = (status: string | null) => {
   return `px-3 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border ${colors[status || 'confirmed'] || colors.confirmed}`;
 };
 
+const paymentBadgeColors = {
+  COD: 'border-blue-200 bg-blue-50 text-blue-700',
+  PAID: 'border-green-200 bg-green-50 text-green-700',
+  UNPAID: 'border-red-200 bg-red-50 text-red-700',
+};
+
 function OFDElapsedTimer({ startedAt, isRapido, overdueAfter = 60, remindPhone, orderId }: { startedAt: string | null; isRapido: boolean; overdueAfter?: number; remindPhone?: string | null; orderId?: string }) {
   const [elapsedMin, setElapsedMin] = useState(0);
 
@@ -135,6 +141,7 @@ function OrderCardInner({
   const riderOffline = riderOnline === false;
   const isBatchedTrip = !!order.batch_id;
   const isRapidoBooked = !!order.rapido_booked_at;
+  const paymentBadge = order.payment_method === 'cod' ? 'COD' : order.payment_status === 'paid' ? 'PAID' : 'UNPAID';
   // The server refuses batched-trip dispatch for offline riders (E4), so the
   // button is disabled up-front. Solo dispatch has no online check server-side,
   // so it stays enabled — the chip still warns.
@@ -176,13 +183,16 @@ function OrderCardInner({
     >
       <div className="flex flex-col gap-4">
         {/* Header */}
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="text-primary/60 font-mono font-bold text-xs bg-primary/5 px-2 py-1 rounded-lg">
               {formatFriendlyId(order.friendly_id, order.id)}
             </span>
             <span className={statusBadge(order.order_status)}>
               {order.order_status?.replace(/_/g, ' ')}
+            </span>
+            <span className={`rounded-full border px-3 py-1 text-[9px] font-semibold tracking-wide ${paymentBadgeColors[paymentBadge]}`}>
+              {paymentBadge}
             </span>
             {order.order_status === 'out_for_delivery' && order.pickup_otp_verified_at && (
               <span
@@ -212,8 +222,20 @@ function OrderCardInner({
               <PrepTimer prepDeadline={order.prep_deadline} />
             )}
           </div>
-          <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
-          <p className="text-[10px] font-bold text-slate-400">{order.customer_phone}</p>
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
+            <div className="flex flex-wrap items-center gap-x-3">
+              <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
+              <a
+                href={`tel:${order.customer_phone}`}
+                className="inline-flex min-h-8 items-center text-xs font-semibold text-primary underline underline-offset-2"
+              >
+                {order.customer_phone}
+              </a>
+            </div>
+            <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-slate-800">
+              INR {order.total_amount}
+            </span>
+          </div>
         </div>
 
         {/* Items */}
@@ -233,9 +255,6 @@ function OrderCardInner({
             <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap">
               Rider earns ₹{order.rider_earning}
             </span>
-          )}
-          {order.total_amount && (
-            <span className="font-semibold text-slate-800 ml-auto">INR {order.total_amount}</span>
           )}
         </div>
 

@@ -146,13 +146,16 @@ describe('OwnerDashboardClient', () => {
     vi.unstubAllGlobals();
   });
 
-  it('should render confirmed orders with accept button', () => {
+  it('renders payment, customer contact, total, and accept action for confirmed orders', () => {
     const order = toOrderRecord(mockConfirmedOrder);
 
     render(<OwnerDashboardClient initialOrders={[order]} initialOnlineStatus={true} />);
 
-    const elements = screen.getAllByText('Test Customer');
-    expect(elements.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Test Customer')).toBeInTheDocument();
+    expect(screen.getByText('PAID')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '9876543210' })).toHaveAttribute('href', 'tel:9876543210');
+    expect(screen.getByText('INR 500')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /accept/i })).toBeInTheDocument();
   });
 
   it('should show empty kitchen state when no active orders', () => {

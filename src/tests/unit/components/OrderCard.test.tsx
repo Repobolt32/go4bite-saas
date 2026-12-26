@@ -63,6 +63,22 @@ const baseHandlers = {
   onDispatch: vi.fn(),
 };
 
+describe('OrderCard header', () => {
+  it.each([
+    ['cod', 'pending', 'COD'],
+    ['cod', 'paid', 'COD'],
+    ['online', 'paid', 'PAID'],
+    ['online', 'pending', 'UNPAID'],
+    ['online', null, 'UNPAID'],
+  ])('shows %s / %s payment as %s', (payment_method, payment_status, badge) => {
+    const order = toOrderRecord(createMockOrderRow({ payment_method, payment_status }));
+
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+
+    expect(screen.getByText(badge)).toBeInTheDocument();
+  });
+});
+
 describe('OrderCard unified action buttons [Gap1 rev.]', () => {
   it('ready + unassigned shows Out for Delivery and fires onDispatch', () => {
     const onDispatch = vi.fn();
