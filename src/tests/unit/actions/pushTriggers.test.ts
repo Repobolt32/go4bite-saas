@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
-const notifyRidersOfOrder = vi.fn(async () => undefined);
-vi.mock('@/lib/riderPush', () => ({ notifyRidersOfOrder: (...a: unknown[]) => notifyRidersOfOrder(...(a as [])) }));
+const scheduleRiderOrderPush = vi.fn();
+vi.mock('@/lib/riderPush', () => ({ scheduleRiderOrderPush: (...a: unknown[]) => scheduleRiderOrderPush(...(a as [])) }));
 
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(async () => ({ success: true })),
@@ -60,7 +60,7 @@ function makeQuery(outcome: { data?: unknown; error?: unknown }) {
 }
 
 beforeEach(() => {
-  notifyRidersOfOrder.mockClear();
+  scheduleRiderOrderPush.mockClear();
   fromMock.mockReset();
 });
 
@@ -74,8 +74,8 @@ describe('acceptOrder triggers rider push', () => {
 
     const res = await acceptOrder(ORDER_ID);
     expect(res.success).toBe(true);
-    expect(notifyRidersOfOrder).toHaveBeenCalledWith(ORDER_ID);
-    expect(notifyRidersOfOrder).toHaveBeenCalledTimes(1);
+    expect(scheduleRiderOrderPush).toHaveBeenCalledWith(ORDER_ID);
+    expect(scheduleRiderOrderPush).toHaveBeenCalledTimes(1);
   });
 
   it('does not notify when the accept write fails', async () => {
@@ -87,7 +87,7 @@ describe('acceptOrder triggers rider push', () => {
 
     const res = await acceptOrder(ORDER_ID);
     expect(res.success).toBe(false);
-    expect(notifyRidersOfOrder).not.toHaveBeenCalled();
+    expect(scheduleRiderOrderPush).not.toHaveBeenCalled();
   });
 });
 
@@ -100,7 +100,7 @@ describe('markFoodReady triggers rider push', () => {
 
     const res = await markFoodReady(ORDER_ID);
     expect(res.success).toBe(true);
-    expect(notifyRidersOfOrder).toHaveBeenCalledWith(ORDER_ID);
+    expect(scheduleRiderOrderPush).toHaveBeenCalledWith(ORDER_ID);
   });
 
   it('does not notify when the order is not preparing', async () => {
@@ -109,7 +109,7 @@ describe('markFoodReady triggers rider push', () => {
 
     const res = await markFoodReady(ORDER_ID);
     expect(res.success).toBe(false);
-    expect(notifyRidersOfOrder).not.toHaveBeenCalled();
+    expect(scheduleRiderOrderPush).not.toHaveBeenCalled();
   });
 });
 
@@ -122,7 +122,7 @@ describe('updateOrderStatus (admin) triggers rider push', () => {
 
     const res = await updateOrderStatus(ORDER_ID, 'preparing');
     expect(res.success).toBe(true);
-    expect(notifyRidersOfOrder).toHaveBeenCalledWith(ORDER_ID);
+    expect(scheduleRiderOrderPush).toHaveBeenCalledWith(ORDER_ID);
   });
 
   it('does not notify for delivered transitions', async () => {
@@ -133,6 +133,6 @@ describe('updateOrderStatus (admin) triggers rider push', () => {
 
     const res = await updateOrderStatus(ORDER_ID, 'delivered');
     expect(res.success).toBe(true);
-    expect(notifyRidersOfOrder).not.toHaveBeenCalled();
+    expect(scheduleRiderOrderPush).not.toHaveBeenCalled();
   });
 });

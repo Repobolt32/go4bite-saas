@@ -2,6 +2,15 @@
 
 import { useEffect, useRef } from 'react';
 import { savePushSubscription } from '@/app/actions/pushSubscriptionActions';
+import { logger } from '@/lib/logger';
+
+export const RIDER_OFFER_REFRESH_EVENT = 'rider-offer-refresh';
+
+export function emitRiderOfferRefresh(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(RIDER_OFFER_REFRESH_EVENT));
+  }
+}
 
 interface WindowWithCapacitor {
   Capacitor?: {
@@ -32,6 +41,19 @@ export function usePushRegistration(enabled: boolean): void {
   useEffect(() => {
     if (!enabled || started.current) return;
     started.current = true;
+    let cancelled = false;
+    const handles: Array<{ remove: () => Promise<void> | void }> = [];
+
+    const trackListener = async (
+      registerFn: () => Promise<{ remove: () => Promise<void> | void }>,
+    ): Promise<void> => {
+      const handle = await registerFn();
+      if (cancelled) {
+        await Promise.resolve(handle.remove()).catch(() => {});
+        return;
+      }
+      handles.push(handle);
+    };
 
     void (async () => {
       try {
@@ -44,14 +66,39 @@ export function usePushRegistration(enabled: boolean): void {
           // without FirebaseApp configured (no google-services.json) crashes the app.
           if (process.env.NEXT_PUBLIC_NATIVE_PUSH_ENABLED !== 'true') return;
           const { PushNotifications } = await import('@capacitor/push-notifications');
+          if (cancelled) return;
           const permission = await PushNotifications.requestPermissions();
-          if (permission.receive !== 'granted') return;
-          await PushNotifications.addListener('registration', (t) => {
-            void savePushSubscription({ platform: 'native', token: t.value });
-          });
-          PushNotifications.addListener('registrationError', (err) => {
-            console.warn('[push] registration error', err);
-          });
+          if (cancelled) return;
+          if (permission.receive !== 'granted') {
+            logger.warn('[push] native permission not granted:', permission.receive);
+            return;
+          }
+          await trackListener(() =>
+            PushNotifications.addListener('registration', async (t) => {
+              try {
+                const res = await savePushSubscription({ platform: 'native', token: t.value });
+                if (res.success) {
+                  logger.log('[push] native subscription saved');
+                } else {
+                  logger.warn('[push] native subscription save failed:', res.error);
+                }
+              } catch (err) {
+                logger.warn('[push] native subscription save threw:', err);
+              }
+            }),
+          );
+          await trackListener(() =>
+            PushNotifications.addListener('registrationError', (err) => {
+              logger.warn('[push] registration error', err);
+            }),
+          );
+          await trackListener(() =>
+            PushNotifications.addListener('pushNotificationReceived', () => {
+              logger.log('[push] foreground notification received');
+              emitRiderOfferRefresh();
+            }),
+          );
+          if (cancelled) return;
           await PushNotifications.register();
           return;
         }
@@ -87,5 +134,13 @@ export function usePushRegistration(enabled: boolean): void {
         // Push is best-effort — the 30s offer polling remains the fallback.
       }
     })();
+
+    return () => {
+      cancelled = true;
+      started.current = false;
+      for (const handle of handles) {
+        void Promise.resolve(handle.remove()).catch(() => {});
+      }
+    };
   }, [enabled]);
 }

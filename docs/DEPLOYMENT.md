@@ -53,7 +53,7 @@ rotating one requires a new build. Server secrets must never use the
 | `RETURN_FORCE_CLOSE_MINUTES` | Server only | Retired in S2-07. The return SLA is fixed at 120 minutes; the sweep runs every minute. |
 | `CAPACITOR_APP_ID`, `CAPACITOR_SERVER_URL`, `NEXT_PUBLIC_CAPACITOR_SERVER_URL` | Build/Public | Rider APK only; see [`capacitor.config.ts`](../capacitor.config.ts). |
 | `ELECTRON_SERVER_URL` | Desktop only | Remote dashboard URL; packaged apps read owner-supplied `env.json` (see [`electron/main.js`](../electron/main.js)). |
-| `VAPID_*`, `FCM_*`, `NEXT_PUBLIC_NATIVE_PUSH_ENABLED` | Server/Public | Optional rider push notifications. |
+| `VAPID_*`, `FCM_*`, `NEXT_PUBLIC_NATIVE_PUSH_ENABLED` | Server/Public | Optional rider push notifications. Set `NEXT_PUBLIC_NATIVE_PUSH_ENABLED=true` and `FCM_*` on the **hosted Vercel build** (the APK loads the hosted app, so `NEXT_PUBLIC_*` is inlined there, not in the APK). |
 | `RECOVERY_*`, `WHATSAPP_OTP_*` | Server only | Verified WhatsApp order recovery; **off by default**. See [Verified order recovery](#verified-order-recovery-off-by-default). |
 | `SUPABASE_DB_*`, `SUPABASE_ACCESS_TOKEN`, `CLONE_*`, `SETUP_TOKEN`, `GEMINI_API_KEY` | Tooling/Server | Migration, cloning, and local `/setup` onboarding; keep `/setup` disabled in production. |
 | `E2E_MODE`, `E2E_ALLOWED`, `E2E_VERIFICATION_SECRET` | Test only | Never set in a production environment. |
@@ -109,7 +109,7 @@ The `recovery_otps` migration is additive and restaurant-neutral; it is register
    origins and rider CORS read only this list; add preview URLs or they will be blocked.
 5. Keep `.env*` out of the repository/build. CI runs lint, static gates, unit tests,
    build, and [`scripts/scan-build-secrets.mjs`](../scripts/scan-build-secrets.mjs).
-6. For optional clients, set `CAPACITOR_SERVER_URL` and rebuild the APK; set `ELECTRON_SERVER_URL` and rebuild the desktop app. Vercel does not build these.
+6. For optional clients, set `CAPACITOR_SERVER_URL` and rebuild the APK; set `ELECTRON_SERVER_URL` and rebuild the desktop app. Vercel does not build these. Because the Capacitor APK loads the hosted origin remotely (`CAPACITOR_SERVER_URL`), native push requires **both**: `android/app/google-services.json` present during the APK build, and `NEXT_PUBLIC_NATIVE_PUSH_ENABLED=true` (plus `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY`) set in the **hosted Vercel build** (redeploy Vercel after enabling `NEXT_PUBLIC_NATIVE_PUSH_ENABLED`).
 
 ## Crons
 

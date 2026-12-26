@@ -18,9 +18,7 @@ import {
 import { resolveAuthTenant } from '@/lib/authTenant';
 import { verifyRiderToken, verifyRiderSession, signRiderSession, refreshRiderToken as _refreshRiderToken, verifyAdminSession, requireRiderMembership } from '@/lib/auth';
 
-import { calculateRiderPayout, computeSettlementBreakdown, type RiderPayoutConfig } from '@/lib/riderPayout';
-import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
-import { getRestoCoordinates, isValidUUID, isValidLatLng } from '@/lib/validation';
+import { isValidUUID, isValidLatLng, getRestoCoordinates } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { estimateRoadRoute, haversineKm } from '@/lib/batch';
 import {
@@ -45,11 +43,25 @@ import { resolveCustomerUnreachable } from '@/lib/unreachableService';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
-import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
+import { readRider24HHistory } from '@/lib/riderHistoryRead';
+import {
+  readRiderEarningsHistory,
+  type RiderEarningsResponse,
+} from '@/lib/riderEarningsRead';
+import {
+  RIDER_ACTIVE_ORDER_COLUMNS,
+  RIDER_DB_TIMEOUT_MS,
+  computeRiderStats,
+  fetchActiveOrders,
+  fetchPendingReturns,
+  readRiderDashboardData,
+  riderActiveTenantId,
+  sanitizeRiderActiveOrder,
+  type RiderDashboardData,
+} from '@/lib/riderDashboardRead';
 import type { OrderRecord } from '@/types/orders';
 
 const OFFER_REJECT_COOLDOWN_SECONDS = 40;
-const RIDER_DB_TIMEOUT_MS = 6_000;
 
 // VC-5.2: a delivery is only payable when the rider is physically at the
 // delivery address (self-reported GPS is corroborated by the velocity cap in
@@ -143,19 +155,6 @@ function riderHasPendingReturnAtTenant(rider: unknown, tenantId: string): boolea
   );
 }
 
-/** The rider's active membership decides which tenant's returns are theirs. */
-async function riderActiveTenantId(riderId: string): Promise<string | null> {
-  const { data, error } = await supabaseAdmin
-    .from('riders')
-    .select('rider_memberships(id, restaurant_id, status)')
-    .eq('id', riderId)
-    .single();
-  if (error || !data) return null;
-  return pickActiveRiderMembership(
-    (data as { rider_memberships?: unknown }).rider_memberships
-  )?.restaurantId ?? null;
-}
-
 /** Part C: pending return legs assigned to the rider (for the return UI). */
 export async function getRiderPendingReturns(
   sessionToken: string
@@ -168,27 +167,6 @@ export async function getRiderPendingReturns(
     logger.error('[RiderActions] getRiderPendingReturns fallback:', err);
     return [];
   }
-}
-
-/** Post-auth read of pending returns (extracted so the dashboard verifies once). */
-async function fetchPendingReturns(
-  riderId: string
-): Promise<{ returnId: string; orderId: string; createdAt: string | null }[]> {
-  const tenantId = await riderActiveTenantId(riderId);
-  if (!tenantId) return [];
-
-  const { data, error } = await supabaseAdmin
-    .from('order_returns')
-    .select('id, order_id, created_at')
-    .eq('rider_id', riderId)
-    .eq('restaurant_id', tenantId)
-    .eq('status', 'pending');
-  if (error) {
-    logger.error('Failed to fetch rider pending returns:', error);
-    throw new Error(`rider pending returns read failed: ${error.message}`);
-  }
-  if (!data) return [];
-  return data.map((r) => ({ returnId: r.id, orderId: r.order_id, createdAt: r.created_at }));
 }
 
 export async function getRiderByPhone(sessionToken: string, phone: string) {
@@ -1619,180 +1597,6 @@ export async function getRiderStats(riderId: string, sessionToken?: string) {
   }
 }
 
-/** Post-auth stats computation (extracted so getRiderDashboardData can reuse it). */
-async function computeRiderStats(riderId: string, tenantId: string) {
-  const { data: rider, error: riderError } = await supabaseAdmin
-    .from('riders')
-    .select('total_deliveries, total_earnings')
-    .eq('id', riderId)
-    .single();
-
-  if (riderError) {
-    throw new Error(`rider stats: riders read failed: ${riderError.message}`);
-  }
-
-  // IST midnight boundary
-  const now = new Date();
-  const indiaTime = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
-  const yyyy = indiaTime.getUTCFullYear();
-  const mm = String(indiaTime.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(indiaTime.getUTCDate()).padStart(2, '0');
-  const todayIso = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`).toISOString();
-  const todayStartMs = new Date(todayIso).getTime();
-
-  const { weekStart } = getCurrentWeekRange();
-  const weekStartIso = new Date(`${weekStart}T00:00:00+05:30`).toISOString();
-
-  // One read for the current week; today is a subset of the same rows.
-  // Replaces the previous count + aggregate pair (2 reads → 1).
-  const { data: weekOrders, error: weekError } = await supabaseAdmin
-    .from('orders')
-    .select('rider_earning, distance_km, delivered_at')
-    .is('deleted_at', null)
-    .eq('rider_id', riderId)
-    .eq('restaurant_id', tenantId)
-    .eq('order_status', 'delivered')
-    .gte('delivered_at', weekStartIso);
-
-  if (weekError) {
-    throw new Error(`rider stats: week orders read failed: ${weekError.message}`);
-  }
-
-  const weekRows = weekOrders || [];
-  const needsPayoutFallback = weekRows.some(
-    (o) => o.rider_earning == null && o.distance_km != null,
-  );
-  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig() : null;
-
-  let todayDeliveries = 0;
-  let todayEarnings = 0;
-  let todayDistance = 0;
-  let weekDeliveries = 0;
-  let weekEarnings = 0;
-
-  for (const o of weekRows) {
-    const earning =
-      o.rider_earning ??
-      (o.distance_km != null && payoutConfig
-        ? calculateRiderPayout(o.distance_km, payoutConfig)
-        : 0);
-
-    weekDeliveries += 1;
-    weekEarnings += earning;
-
-    if (o.delivered_at && new Date(o.delivered_at).getTime() >= todayStartMs) {
-      todayDeliveries += 1;
-      todayEarnings += earning;
-      todayDistance += o.distance_km || 0;
-    }
-  }
-
-  return {
-    totalDeliveries: rider?.total_deliveries || 0,
-    totalEarnings: rider?.total_earnings || 0,
-    todayDeliveries,
-    todayEarnings,
-    todayDistanceKm: Math.round(todayDistance * 10) / 10,
-    weekDeliveries,
-    weekEarnings,
-  };
-}
-
-const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method';
-
-const RIDER_ACTIVE_ORDER_KEYS = [
-  'id',
-  'friendly_id',
-  'order_status',
-  'customer_name',
-  'customer_phone',
-  'delivery_address',
-  'distance_km',
-  'rider_earning',
-  'lat',
-  'lng',
-  'manual_dispatch',
-  'batch_id',
-  'batch_index',
-  'rider_accepted_at',
-  'rider_id',
-  'delivery_code_required',
-  'payment_method',
-  'unreachable_report',
-  'leave_at_door_enabled',
-] as const;
-
-function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const key of RIDER_ACTIVE_ORDER_KEYS) {
-    if (key in row && row[key] !== undefined) {
-      out[key] = row[key];
-    }
-  }
-  return out;
-}
-
-async function fetchActiveOrders(riderId: string, tenantId: string): Promise<Record<string, unknown>[]> {
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select(RIDER_ACTIVE_ORDER_COLUMNS)
-    .eq('rider_id', riderId)
-    .eq('restaurant_id', tenantId)
-    .not('order_status', 'in', '("delivered","cancelled")')
-    .order('rider_accepted_at', { ascending: true })
-    .limit(2);
-
-  if (error) {
-    logger.error('Failed to fetch rider active orders:', error);
-    throw new Error(`rider active orders read failed: ${error.message}`);
-  }
-
-  const rows = ((data || []) as unknown as Record<string, unknown>[]).map(
-    sanitizeRiderActiveOrder,
-  );
-
-  // S3: one round trip carries the open report state and the tenant
-  // leave-at-door flag so the dashboard can render the countdown and the
-  // allowed actions without a second call.
-  let leaveAtDoorEnabled = false;
-  let reportsByOrder = new Map<string, Record<string, unknown>>();
-  try {
-    const [settingsRes, reportsRes] = await Promise.all([
-      tenantDb(tenantId)
-        .select('restaurant_settings_v2', 'leave_at_door_enabled')
-        .maybeSingle(),
-      rows.length > 0
-        ? tenantDb(tenantId)
-            .select(
-              'order_unreachable_reports',
-              'id, order_id, report_kind, status, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at',
-            )
-            .in('order_id', rows.map((r) => r.id as string))
-            .eq('status', 'open')
-        : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-    ]);
-    leaveAtDoorEnabled = Boolean(
-      (settingsRes.data as { leave_at_door_enabled?: boolean | null } | null)
-        ?.leave_at_door_enabled,
-    );
-    reportsByOrder = new Map(
-      ((reportsRes.data ?? []) as unknown as Record<string, unknown>[]).map((row) => [
-        String(row.order_id),
-        row,
-      ]),
-    );
-  } catch (err) {
-    logger.warn('[RiderActions] unreachable report enrichment failed:', err);
-  }
-
-  return rows.map((row) => ({
-    ...row,
-    leave_at_door_enabled: leaveAtDoorEnabled,
-    unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
-  }));
-}
-
 export async function getRiderActiveOrders(riderId: string, sessionToken?: string): Promise<{ data: Record<string, unknown>[]; authExpired?: boolean }> {
   if (!isValidUUID(riderId) || !sessionToken) return { data: [], authExpired: false };
 
@@ -1829,15 +1633,10 @@ export async function getRiderActiveOrders(riderId: string, sessionToken?: strin
  * A timed-out section is omitted from the response. The client keeps its
  * last rendered value instead of clearing a live order card.
  */
-export async function getRiderDashboardData(sessionToken: string, riderId: string): Promise<{
-  success: boolean;
-  stats?: Awaited<ReturnType<typeof computeRiderStats>>;
-  activeOrders?: Record<string, unknown>[];
-  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
-  penaltyNotice?: { count: number; total: number } | null;
-  authExpired?: boolean;
-  error?: string;
-}> {
+export async function getRiderDashboardData(
+  sessionToken: string,
+  riderId: string,
+): Promise<RiderDashboardData> {
   if (!isValidUUID(riderId) || !sessionToken) {
     return { success: false, authExpired: true };
   }
@@ -1862,63 +1661,7 @@ export async function getRiderDashboardData(sessionToken: string, riderId: strin
     return { success: false, authExpired: true };
   }
 
-  // S2-11: dashboard stats/orders are scoped to the rider's active tenant so a
-  // switch can never count the previous restaurant's deliveries.
-  const tenantId = await riderActiveTenantId(riderId);
-  if (!tenantId) {
-    return {
-      success: true,
-      authExpired: false,
-      stats: {
-        totalDeliveries: 0, totalEarnings: 0, todayDeliveries: 0, todayEarnings: 0,
-        todayDistanceKm: 0, weekDeliveries: 0, weekEarnings: 0,
-      },
-      activeOrders: [],
-      pendingReturns: [],
-      penaltyNotice: null,
-    };
-  }
-
-  const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult] =
-    await Promise.allSettled([
-      withTimeout(computeRiderStats(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
-      withTimeout(fetchActiveOrders(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
-      withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
-      withTimeout(
-        fetchRiderWeekReturns(riderId, currentWeekStartIso()),
-        RIDER_DB_TIMEOUT_MS,
-        'rider week returns',
-      ),
-    ]);
-
-  if (weekReturnsResult.status === 'rejected') {
-    logger.error('[RiderActions] dashboard week returns timed out', weekReturnsResult.reason);
-  } else if (weekReturnsResult.value.error) {
-    logger.error('[RiderActions] dashboard week returns query failed', weekReturnsResult.value.error);
-  }
-
-  const weekReturnsOk =
-    weekReturnsResult.status === 'fulfilled' && !weekReturnsResult.value.error;
-  const returnRows = weekReturnsOk ? weekReturnsResult.value.rows : [];
-  const penalized = returnRows.filter((r) => Number(r.penalty_amount ?? 0) > 0);
-
-  return {
-    success: true,
-    authExpired: false,
-    stats: statsResult.status === 'fulfilled' ? statsResult.value : undefined,
-    activeOrders:
-      activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined,
-    pendingReturns:
-      pendingReturnsResult.status === 'fulfilled' ? pendingReturnsResult.value : undefined,
-    penaltyNotice: weekReturnsOk
-      ? penalized.length > 0
-        ? {
-            count: penalized.length,
-            total: penalized.reduce((sum, r) => sum + Number(r.penalty_amount ?? 0), 0),
-          }
-        : null
-      : undefined,
-  };
+  return readRiderDashboardData(riderId);
 }
 
 export async function getRiderActiveOrder(riderId: string, sessionToken?: string) {
@@ -2139,188 +1882,33 @@ export async function rejectOffer(sessionToken: string, orderId: string): Promis
   }
 }
 
-export interface EarningsBucket {
-  deliveredEarnings: number;
-  cancelledEarnings: number;
-  otherEarnings: number;
-  penaltyTotal: number;
-  netTotal: number;
-  deliveries: number;
-}
+export type {
+  ActivityOrder,
+  EarningsBucket,
+  EarningsDay,
+  EarningsWeek,
+  PenaltyItem,
+  RiderEarningsResponse,
+  RiderEarningsSettlement,
+  RiderEarningsSummary,
+} from '@/lib/riderEarningsRead';
 
-export interface EarningsDay extends EarningsBucket {
-  date: string;
-}
-
-export interface EarningsWeek extends EarningsBucket {
-  startDate: string;
-  endDate: string;
-  label: string;
-}
-
-export interface PenaltyItem {
-  id: string;
-  orderId: string;
-  reference: string | null;
-  at: string;
-  amount: number;
-  reason: string | null;
-}
-
-export interface ActivityOrder {
-  orderId: string;
-  reference: string | null;
-  at: string;
-  amount: number;
-}
-
-export interface RiderEarningsSettlement {
-  settledAmount: number;
-  settledAt: string | null;
-  notes: string | null;
-}
-
-export interface RiderEarningsSummary {
-  weekDays: EarningsDay[];
-  monthWeeks: EarningsWeek[];
-  penalties: PenaltyItem[];
-  recentOrders: ActivityOrder[];
-  settlement: RiderEarningsSettlement | null;
-}
-
-export type RiderEarningsResponse =
-  | { success: true; data: RiderEarningsSummary }
-  | { success: false; error: string };
-
-interface RiderDeliveredRow {
-  id: string;
-  friendly_id: string | null;
-  rider_earning: number | null;
-  distance_km: number | null;
-  delivered_at: string | null;
-}
-
-interface RiderCancelledRow {
-  id: string;
-  rider_earning: number | null;
-  updated_at: string;
-  cancellation_stage: number | null;
-  utf_at: string | null;
-}
-
-interface RiderReturnRow {
-  id: string;
-  order_id: string;
-  status: string;
-  penalty_amount: number | null;
-  penalty_reason: string | null;
-  confirmed_at: string | null;
-  orders: { friendly_id: string | null } | { friendly_id: string | null }[] | null;
-}
-
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-
-function istDateKey(iso: string): string {
-  return new Date(new Date(iso).getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
-}
-
-function eachDate(startDate: string, endDate: string): string[] {
-  const dates: string[] = [];
-  const cursor = new Date(`${startDate}T00:00:00Z`);
-  const end = new Date(`${endDate}T00:00:00Z`);
-  while (cursor <= end) {
-    dates.push(cursor.toISOString().slice(0, 10));
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
+async function resolveRiderReadTenant(
+  riderCheck: { membership?: ActiveRiderMembership | null },
+): Promise<{ success: true; tenantId: string | null } | { success: false; error: string }> {
+  try {
+    const ctx = await resolveOrderTenant();
+    if (ctx?.source === 'path') {
+      return { success: true, tenantId: ctx.tenantId };
+    }
+    return {
+      success: true,
+      tenantId: riderCheck.membership?.restaurantId ?? ctx?.tenantId ?? null,
+    };
+  } catch (err) {
+    logger.error('rider read: tenant resolution failed', err);
+    return { success: false, error: 'Unknown restaurant' };
   }
-  return dates;
-}
-
-function emptyEarningsBucket(): EarningsBucket {
-  return {
-    deliveredEarnings: 0,
-    cancelledEarnings: 0,
-    otherEarnings: 0,
-    penaltyTotal: 0,
-    netTotal: 0,
-    deliveries: 0,
-  };
-}
-
-function addBuckets(target: EarningsBucket, source: EarningsBucket): void {
-  target.deliveredEarnings += source.deliveredEarnings;
-  target.cancelledEarnings += source.cancelledEarnings;
-  target.otherEarnings += source.otherEarnings;
-  target.penaltyTotal += source.penaltyTotal;
-  target.netTotal += source.netTotal;
-  target.deliveries += source.deliveries;
-}
-
-interface EarningsDayRows {
-  delivered: RiderDeliveredRow[];
-  cancelled: RiderCancelledRow[];
-  returns: RiderReturnRow[];
-}
-
-function bucketForDay(rows: EarningsDayRows, payoutConfig: RiderPayoutConfig): EarningsBucket {
-  const breakdown = computeSettlementBreakdown(
-    rows.delivered,
-    rows.cancelled,
-    rows.returns,
-    payoutConfig,
-  );
-  return {
-    deliveredEarnings: breakdown.deliveredEarnings,
-    cancelledEarnings: breakdown.cancelledLegEarnings,
-    // Return legs are never paid (ADR-0003/0005); penalties are the only
-    // return-related line and they are deducted below.
-    otherEarnings: 0,
-    penaltyTotal: breakdown.penaltyTotal,
-    netTotal: breakdown.netTotal,
-    deliveries: rows.delivered.length,
-  };
-}
-
-interface ReturnsReadResult {
-  rows: RiderReturnRow[];
-  error: { message: string } | null;
-}
-
-async function fetchRiderReturns(
-  riderId: string,
-  windowStartIso: string,
-  tenantId: string,
-): Promise<ReturnsReadResult> {
-  const { data, error } = await tenantDb(tenantId)
-    .select('order_returns', 'id, order_id, status, penalty_amount, penalty_reason, confirmed_at, orders(friendly_id)')
-    .eq('rider_id', riderId)
-    .in('status', ['returned', 'force_closed'])
-    .gte('confirmed_at', windowStartIso)
-    .order('confirmed_at', { ascending: false });
-
-  if (error) return { rows: [], error };
-  return { rows: (data ?? []) as unknown as RiderReturnRow[], error: null };
-}
-
-function joinedFriendlyId(joined: RiderReturnRow['orders']): string | null {
-  if (Array.isArray(joined)) return joined[0]?.friendly_id ?? null;
-  return joined?.friendly_id ?? null;
-}
-
-/** Monday 00:00 IST of the current week, as an ISO instant. */
-function currentWeekStartIso(): string {
-  const { weekStart } = getCurrentWeekRange();
-  return new Date(`${weekStart}T00:00:00+05:30`).toISOString();
-}
-
-async function fetchRiderWeekReturns(
-  riderId: string,
-  weekStartIso: string,
-): Promise<ReturnsReadResult> {
-  // Dashboard penalty notice. A rider's active membership is the tenant
-  // boundary, so a penalty from a previous restaurant never appears here.
-  const tenantId = await riderActiveTenantId(riderId);
-  if (!tenantId) return { rows: [], error: null };
-  return fetchRiderReturns(riderId, weekStartIso, tenantId);
 }
 
 export async function getRiderEarningHistory(
@@ -2345,204 +1933,12 @@ export async function getRiderEarningHistory(
   // apex request uses the deployment bridge for a legacy single-tenant
   // deployment, then the rider's active membership. A rider can never see
   // another restaurant's settlement or order lines.
-  let tenantId: string | null = null;
-  try {
-    const ctx = await resolveOrderTenant();
-    if (ctx?.source === 'path') {
-      tenantId = ctx.tenantId;
-    } else {
-      tenantId = riderCheck.membership?.restaurantId ?? ctx?.tenantId ?? null;
-    }
-  } catch (err) {
-    logger.error('getRiderEarningHistory: tenant resolution failed', err);
-    return { success: false, error: 'Unknown restaurant' };
+  const tenant = await resolveRiderReadTenant(riderCheck);
+  if (!tenant.success) {
+    return { success: false, error: tenant.error };
   }
 
-  const { weekStart, weekEnd } = getCurrentWeekRange();
-  const { monthStart, monthEnd } = getCurrentMonthRange();
-  const windowStartDate = weekStart < monthStart ? weekStart : monthStart;
-  const windowStartIso = new Date(`${windowStartDate}T00:00:00+05:30`).toISOString();
-  const nowIso = new Date().toISOString();
-
-  const db = tenantId ? tenantDb(tenantId) : null;
-  let deliveredRes: { data: unknown; error: unknown };
-  let returnsRes: ReturnsReadResult;
-  let cancelledRes: { data: unknown; error: unknown };
-  let settlementRes: { data: unknown; error: unknown };
-
-  if (db && tenantId) {
-    [deliveredRes, returnsRes, cancelledRes, settlementRes] = await Promise.all([
-      db
-        .select('orders', 'id, friendly_id, rider_earning, distance_km, delivered_at')
-        .is('deleted_at', null)
-        .eq('rider_id', riderId)
-        .eq('order_status', 'delivered')
-        .gte('delivered_at', windowStartIso)
-        .order('delivered_at', { ascending: false }),
-      fetchRiderReturns(riderId, windowStartIso, tenantId),
-      db
-        .select('orders', 'id, rider_earning, updated_at, cancellation_stage, utf_at')
-        .is('deleted_at', null)
-        .eq('rider_id', riderId)
-        .eq('order_status', 'cancelled')
-        .not('cancellation_stage', 'is', null)
-        .gte('updated_at', windowStartIso)
-        .lte('updated_at', nowIso),
-      db
-        .select('rider_settlements', 'total_amount, settled_at, notes')
-        .eq('rider_id', riderId)
-        .eq('week_start', weekStart)
-        .maybeSingle(),
-    ]);
-  } else {
-    // No tenant can own this rider's money (apex with no deployment bridge and
-    // no membership): show an empty history rather than cross-tenant data.
-    deliveredRes = { data: [], error: null };
-    returnsRes = { rows: [], error: null };
-    cancelledRes = { data: [], error: null };
-    settlementRes = { data: null, error: null };
-  }
-
-  if (deliveredRes.error) {
-    logger.error('getRiderEarningHistory: delivered read failed', deliveredRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (returnsRes.error) {
-    logger.error('getRiderEarningHistory: returns read failed', returnsRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (cancelledRes.error) {
-    logger.error('getRiderEarningHistory: cancelled read failed', cancelledRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-  if (settlementRes.error) {
-    logger.error('getRiderEarningHistory: settlement read failed', settlementRes.error);
-    return { success: false, error: 'Could not load earnings' };
-  }
-
-  const delivered = (deliveredRes.data ?? []) as unknown as RiderDeliveredRow[];
-  const cancelled = (cancelledRes.data ?? []) as unknown as RiderCancelledRow[];
-  const returns = returnsRes.rows;
-  const settlementRow = settlementRes.data as {
-    total_amount: number | null;
-    settled_at: string | null;
-    notes: string | null;
-  } | null;
-
-  const payoutConfig = await getRiderPayoutConfig();
-
-  const deliveredByDate = new Map<string, RiderDeliveredRow[]>();
-  for (const row of delivered) {
-    if (!row.delivered_at) continue;
-    const key = istDateKey(row.delivered_at);
-    const list = deliveredByDate.get(key);
-    if (list) list.push(row);
-    else deliveredByDate.set(key, [row]);
-  }
-
-  const cancelledByDate = new Map<string, RiderCancelledRow[]>();
-  for (const row of cancelled) {
-    const key = istDateKey(row.updated_at);
-    const list = cancelledByDate.get(key);
-    if (list) list.push(row);
-    else cancelledByDate.set(key, [row]);
-  }
-
-  const returnsByDate = new Map<string, RiderReturnRow[]>();
-  for (const row of returns) {
-    if (!row.confirmed_at) continue;
-    const key = istDateKey(row.confirmed_at);
-    const list = returnsByDate.get(key);
-    if (list) list.push(row);
-    else returnsByDate.set(key, [row]);
-  }
-
-  const dayBuckets = new Map<string, EarningsBucket>();
-  for (const date of eachDate(windowStartDate, monthEnd)) {
-    dayBuckets.set(
-      date,
-      bucketForDay(
-        {
-          delivered: deliveredByDate.get(date) ?? [],
-          cancelled: cancelledByDate.get(date) ?? [],
-          returns: returnsByDate.get(date) ?? [],
-        },
-        payoutConfig,
-      ),
-    );
-  }
-
-  const weekDays: EarningsDay[] = eachDate(weekStart, weekEnd).map((date) => ({
-    date,
-    ...(dayBuckets.get(date) ?? emptyEarningsBucket()),
-  }));
-
-  const monthWeekMap = new Map<string, EarningsWeek>();
-  for (const date of eachDate(monthStart, monthEnd)) {
-    const day = new Date(`${date}T00:00:00Z`);
-    const dayOfWeek = day.getUTCDay();
-    const mondayOffset = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-    const monday = new Date(day);
-    monday.setUTCDate(day.getUTCDate() - mondayOffset);
-    const weekKey = monday.toISOString().slice(0, 10);
-    const bucket = dayBuckets.get(date) ?? emptyEarningsBucket();
-    const existing = monthWeekMap.get(weekKey);
-
-    if (existing) {
-      existing.endDate = date;
-      addBuckets(existing, bucket);
-    } else {
-      monthWeekMap.set(weekKey, {
-        startDate: date,
-        endDate: date,
-        label: '',
-        ...bucket,
-      });
-    }
-  }
-
-  const monthWeeks: EarningsWeek[] = Array.from(monthWeekMap.values())
-    .sort((a, b) => a.startDate.localeCompare(b.startDate))
-    .map((week, index) => ({ ...week, label: `W${index + 1}` }));
-
-  const penalties: PenaltyItem[] = returns
-    .filter((row) => row.confirmed_at != null && Number(row.penalty_amount ?? 0) > 0)
-    .sort((a, b) => (b.confirmed_at ?? '').localeCompare(a.confirmed_at ?? ''))
-    .slice(0, 50)
-    .map((row) => ({
-      id: row.id,
-      orderId: row.order_id,
-      reference: joinedFriendlyId(row.orders),
-      at: row.confirmed_at as string,
-      amount: Number(row.penalty_amount ?? 0),
-      reason: row.penalty_reason,
-    }));
-
-  const recentOrders: ActivityOrder[] = delivered
-    .filter((row) => row.delivered_at != null)
-    .sort((a, b) => (b.delivered_at ?? '').localeCompare(a.delivered_at ?? ''))
-    .slice(0, 20)
-    .map((row) => ({
-      orderId: row.id,
-      reference: row.friendly_id,
-      at: row.delivered_at as string,
-      amount:
-        row.rider_earning ??
-        (row.distance_km != null ? calculateRiderPayout(row.distance_km, payoutConfig) : 0),
-    }));
-
-  const settlement: RiderEarningsSettlement | null = settlementRow
-    ? {
-        settledAmount: Number(settlementRow.total_amount ?? 0),
-        settledAt: settlementRow.settled_at,
-        notes: settlementRow.notes,
-      }
-    : null;
-
-  return {
-    success: true,
-    data: { weekDays, monthWeeks, penalties, recentOrders, settlement },
-  };
+  return readRiderEarningsHistory(riderId, tenant.tenantId);
 }
 
 export async function getRider24HHistory(sessionToken: string, riderId: string) {
@@ -2572,20 +1968,17 @@ async function loadRider24HHistory(sessionToken: string, riderId: string) {
   const riderCheck = await verifyRiderExists(riderId, sessionToken);
   if (!riderCheck.success) return { success: false, error: riderCheck.error, data: [] };
 
-  const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at')
-    .eq('rider_id', riderId)
-    .eq('order_status', 'delivered')
-    .gte('delivered_at', twentyFourHoursAgo)
-    .order('delivered_at', { ascending: false })
-    .limit(20);
-
-  if (error) {
-    return { success: false, error: error.message, data: [] };
+  const tenant = await resolveRiderReadTenant(riderCheck);
+  if (!tenant.success) return { success: false, error: tenant.error, data: [] };
+  if (!tenant.tenantId) {
+    return { success: false, error: 'No active restaurant membership', data: [] };
   }
 
-  return { success: true, data: data || [] };
+  try {
+    const rows = await readRider24HHistory(riderId, tenant.tenantId);
+    return { success: true, data: rows };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to fetch history';
+    return { success: false, error: message, data: [] };
+  }
 }

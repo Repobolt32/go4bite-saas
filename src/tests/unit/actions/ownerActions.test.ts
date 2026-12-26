@@ -1231,6 +1231,13 @@ describe('ownerActions', () => {
   });
 
   describe('getBatchRecommendations', () => {
+    beforeEach(() => {
+      // Slug-routed dashboard: path tenant scopes every advisory read.
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active', timezone: 'Asia/Kolkata', currency: 'INR' },
+      });
+    });
     const ORDER_A_ID = '11111111-2222-3333-4444-555555555555';
     const ORDER_B_ID = '22222222-3333-4444-5555-666666666666';
     const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -1799,6 +1806,12 @@ describe('ownerActions', () => {
   });
 
   describe('getLostBatchAlerts', () => {
+    beforeEach(() => {
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValue({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active', timezone: 'Asia/Kolkata', currency: 'INR' },
+      });
+    });
     it('should return empty array when no held orders exist', async () => {
       mocks.mockIs.mockReturnValueOnce(mocks.mockFrom()).mockReturnValueOnce(mocks.mockFrom()).mockResolvedValueOnce({ data: [], error: null });
 

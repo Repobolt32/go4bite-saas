@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Bike, User } from 'lucide-react';
-import { getRiderInfoById } from '@/app/actions/ownerActions';
+
+const RIDER_FETCH_TIMEOUT_MS = 10_000;
 
 interface RiderPanelProps {
   orderId: string;
@@ -26,24 +27,47 @@ export default function RiderPanel({ orderStatus, riderId: initialRiderId, rider
   });
 
   useEffect(() => {
-    if (riderId && !riderName) {
-      // Fail open: presence stays null (no chip, actions enabled) when the
-      // lookup fails — including unit tests where the server action rejects.
-      getRiderInfoById(riderId)
-        .then((data) => {
-          if (data) {
-            setRiderName(data.name);
-            if (data.phone) setRiderPhone(data.phone);
-            const online = data.is_online ?? null;
-            setRiderOnline(online);
-            presenceRef.current?.(online);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [riderId, riderName]);
+    if (!riderId) return;
+    let active = true;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), RIDER_FETCH_TIMEOUT_MS);
 
-  // Rider assignment is refreshed via parent polling (OwnerDashboardClient 5s poll); no realtime (view never emits).
+    // Fail open: presence stays null (no chip, actions enabled) when the
+    // lookup fails, returns 404/null, or aborts on timeout.
+    fetch(`/api/admin/riders/${encodeURIComponent(riderId)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const body = (await res.json()) as {
+          success?: boolean;
+          data?: { name: string; phone: string; is_online: boolean | null } | null;
+        };
+        if (!body?.success || !body.data) return null;
+        return body.data;
+      })
+      .then((data) => {
+        if (!active || controller.signal.aborted || !data) return;
+        setRiderName(data.name);
+        if (data.phone) setRiderPhone(data.phone);
+        const online = data.is_online ?? null;
+        setRiderOnline(online);
+        presenceRef.current?.(online);
+      })
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timeoutId);
+      });
+
+    return () => {
+      active = false;
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [riderId]);
+
+  // Rider assignment is refreshed via parent polling (OwnerDashboardClient 15s poll); no realtime (view never emits).
   useEffect(() => {
     if (initialRiderId !== riderId) {
       setRiderId(initialRiderId);

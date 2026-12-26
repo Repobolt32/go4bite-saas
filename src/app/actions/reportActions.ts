@@ -2,6 +2,7 @@
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
+import { getRequestTenant } from '@/lib/requestTenant';
 
 export interface DailyReport {
   today: {
@@ -26,6 +27,12 @@ export async function getDailyReport(): Promise<{ success: boolean; data?: Daily
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { success: false, error: 'Unknown restaurant' };
+  }
+  const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
+
   try {
     const now = new Date();
     // India is UTC + 5.5 hours
@@ -38,26 +45,38 @@ export async function getDailyReport(): Promise<{ success: boolean; data?: Daily
     const startOfToday = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`).toISOString();
     const sevenDaysAgo = new Date(new Date(startOfToday).getTime() - 6 * 24 * 60 * 60 * 1000).toISOString();
 
-    // Fetch today's orders
-    const { data: todayOrders, error: todayError } = await supabaseAdmin
+    // Fetch today's orders and last 7 days orders concurrently after auth.
+    // Owner reports are per tenant: slug routes only ever read their tenant.
+    let todayQuery = supabaseAdmin
       .from('orders')
       .select('id, order_status, payment_status, total_amount, delivery_fee, created_at')
       .gte('created_at', startOfToday)
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
+    if (tenantId) todayQuery = todayQuery.eq('restaurant_id', tenantId);
 
-    if (todayError) {
-      return { success: false, error: todayError.message };
-    }
-
-    // Fetch last 7 days orders
-    const { data: weekOrders, error: weekError } = await supabaseAdmin
+    let weekQuery = supabaseAdmin
       .from('orders')
       .select('id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning, batch_id, distance_km')
       .gte('created_at', sevenDaysAgo)
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
+    if (tenantId) weekQuery = weekQuery.eq('restaurant_id', tenantId);
 
+    const todayPromise = Promise.resolve(todayQuery);
+    const weekPromise = Promise.resolve(weekQuery);
+    // The week query is already in flight; swallow its rejection only if we
+    // return early on a today-query error so it never becomes unhandled.
+    weekPromise.catch(() => undefined);
+
+    const todayResult = await todayPromise;
+    const { data: todayOrders, error: todayError } = todayResult;
+    if (todayError) {
+      return { success: false, error: todayError.message };
+    }
+
+    const weekResult = await weekPromise;
+    const { data: weekOrders, error: weekError } = weekResult;
     if (weekError) {
       return { success: false, error: weekError.message };
     }

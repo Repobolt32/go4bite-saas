@@ -103,6 +103,7 @@ let currentAppSettings: Row | null = null;
 let rpcOrderData: Row[] = [];
 let rpcNextId = 0;
 const eqCalls: { table: string; col: string; val: unknown }[] = [];
+const notCalls: { table: string; col: string; op: string; val: unknown }[] = [];
 
 type Chain = {
   select: ReturnType<typeof vi.fn>;
@@ -134,7 +135,10 @@ function tableChain(table: string): Chain {
     return q;
   });
   q.neq = vi.fn().mockReturnValue(q);
-  q.not = vi.fn().mockReturnValue(q);
+  q.not = vi.fn().mockImplementation((col: string, op: string, val: unknown) => {
+    notCalls.push({ table, col, op, val });
+    return q;
+  });
   q.is = vi.fn().mockReturnValue(q);
   q.gte = vi.fn().mockReturnValue(q);
   q.lt = vi.fn().mockReturnValue(q);
@@ -210,6 +214,7 @@ beforeEach(() => {
   rpcOrderData = [];
   rpcNextId = 0;
   eqCalls.length = 0;
+  notCalls.length = 0;
   db.from.mockReset();
   db.rpc.mockReset();
   razorpayPkg.fetch.mockReset();
@@ -371,13 +376,54 @@ describe('6.4 rider session expiry mid-shift', () => {
 });
 
 describe('6.5 rider earnings on cancelled orders', () => {
-  it('stats queries filter to delivered only', async () => {
+  it('stats queries exclude pre-pickup cancellations and count paid after-pickup cancels in earnings only', async () => {
     currentRider = { id: VALID_RIDER_ID, total_deliveries: 5, total_earnings: 200 };
     eqCalls.length = 0;
-    await getRiderStats(VALID_RIDER_ID, 'valid-token');
+    notCalls.length = 0;
+    const nowIso = new Date().toISOString();
+    const baseImpl = db.from.getMockImplementation()!;
+    db.from.mockImplementation((table: string) => {
+      const q = tableChain(table);
+      if (table === 'orders') {
+        let orderStatus: unknown;
+        const origEq = q.eq;
+        q.eq = vi.fn().mockImplementation((col: string, val: unknown) => {
+          if (col === 'order_status') orderStatus = val;
+          return origEq(col, val);
+        });
+        q.then = (resolve: (v: unknown) => void) => {
+          if (orderStatus === 'cancelled') {
+            resolve({
+              data: [
+                { rider_earning: 48, cancellation_stage: 3, utf_at: null, updated_at: nowIso },
+                { rider_earning: 0, cancellation_stage: 3, utf_at: null, updated_at: nowIso },
+                { rider_earning: 35, cancellation_stage: 2, utf_at: null, updated_at: nowIso },
+              ],
+              error: null,
+            });
+            return;
+          }
+          resolve({ data: [], error: null });
+        };
+      }
+      return q;
+    });
+    const stats = await getRiderStats(VALID_RIDER_ID, 'valid-token');
+    db.from.mockImplementation(baseImpl);
+
     const statusFilters = eqCalls.filter((c) => c.table === 'orders' && c.col === 'order_status');
-    expect(statusFilters.length).toBeGreaterThan(0);
-    for (const f of statusFilters) expect(f.val).toBe('delivered');
+    expect(statusFilters.map((f) => f.val)).toEqual(['delivered', 'cancelled']);
+    expect(notCalls).toContainEqual({
+      table: 'orders',
+      col: 'cancellation_stage',
+      op: 'is',
+      val: null,
+    });
+    expect(stats.todayEarnings).toBe(48);
+    expect(stats.weekEarnings).toBe(48);
+    expect(stats.todayDeliveries).toBe(0);
+    expect(stats.weekDeliveries).toBe(0);
+    expect(stats.todayDistanceKm).toBe(0);
   });
 });
 

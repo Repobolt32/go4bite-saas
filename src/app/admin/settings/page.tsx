@@ -1,13 +1,6 @@
 import { requireAdminSession } from '@/lib/adminGuard';
-import ChangePasswordForm from '@/components/admin/ChangePasswordForm';
-import PaymentsSettingsForm from '@/components/admin/PaymentsSettingsForm';
-import RestaurantInfoForm from '@/components/admin/RestaurantInfoForm';
-import LocationSettingsForm from '@/components/admin/LocationSettingsForm';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
-import PrinterSettingsTab from '@/components/admin/PrinterSettingsTab';
-import OrderSettingsForm from '@/components/admin/OrderSettingsForm';
-import DeliverySettingsForm from '@/components/admin/DeliverySettingsForm';
-import TotpSettings from '@/components/admin/TotpSettings';
+import SettingsTabForms, { type SettingsTab } from './SettingsTabForms';
 import Link from 'next/link';
 import { Info, CreditCard, Lock, Printer, Timer, IndianRupee, Truck, Shield } from 'lucide-react';
 
@@ -23,15 +16,7 @@ export default async function AdminSettingsPage({
   const coords = await getRestoCoordinatesFromDb().catch(() => null);
   const params = await searchParams;
   const raw = params.tab;
-  const activeTab = (['info', 'orders', 'payments', 'password', 'printer', 'payout', 'delivery', 'security'].includes(raw as string) ? raw : 'info') as
-    | 'info'
-    | 'orders'
-    | 'payments'
-    | 'password'
-    | 'printer'
-    | 'payout'
-    | 'delivery'
-    | 'security';
+  const activeTab = (['info', 'orders', 'payments', 'password', 'printer', 'payout', 'delivery', 'security'].includes(raw as string) ? raw : 'info') as SettingsTab;
 
   return (
     <div className="space-y-8">
@@ -141,14 +126,7 @@ export default async function AdminSettingsPage({
 
       <div className="h-px bg-slate-200" />
 
-      {activeTab === 'info' && (
-        <>
-          <RestaurantInfoForm />
-          <LocationSettingsForm initial={coords} apiKey={process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY} />
-        </>
-      )}
-      {activeTab === 'orders' && <OrderSettingsForm />}
-      {activeTab === 'payout' && (
+      {activeTab === 'payout' ? (
         <div className="max-w-xl space-y-3 bg-white p-6 rounded-2xl border border-slate-200">
           <h2 className="font-heading text-xl font-bold tracking-tight text-slate-900">Rider payout</h2>
           <p className="text-sm text-slate-500">
@@ -156,12 +134,13 @@ export default async function AdminSettingsPage({
             payout formula. Set it under <Link href="/admin/settings?tab=delivery" className="font-bold text-primary">Delivery &amp; fees</Link>.
           </p>
         </div>
+      ) : (
+        <SettingsTabForms
+          activeTab={activeTab}
+          coords={coords}
+          mapsApiKey={process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY}
+        />
       )}
-      {activeTab === 'delivery' && <DeliverySettingsForm />}
-      {activeTab === 'printer' && <PrinterSettingsTab />}
-      {activeTab === 'payments' && <PaymentsSettingsForm />}
-      {activeTab === 'password' && <ChangePasswordForm />}
-      {activeTab === 'security' && <TotpSettings />}
     </div>
   );
 }

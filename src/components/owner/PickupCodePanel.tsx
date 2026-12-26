@@ -1,38 +1,80 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { getOrderPickupCode } from '@/app/actions/ownerActions';
+import { useEffect, useRef, useState } from 'react';
+
+const PICKUP_CODE_FETCH_TIMEOUT_MS = 10_000;
 
 interface PickupCodePanelProps {
   orderId: string;
+  orderStatus?: string;
 }
 
 /**
  * Owner-side visual pickup code display.
- * Polls the stable pickup code from order_pickup_codes while the order is
- * in preparing or ready state. Renders nothing when no code is active.
+ * Loads the stable pickup code via GET on mount/status transitions and
+ * recovers on tab visibility changes without polling every 5 seconds.
+ * Renders nothing when no code is active.
  */
-export default function PickupCodePanel({ orderId }: PickupCodePanelProps) {
+export default function PickupCodePanel({ orderId, orderStatus }: PickupCodePanelProps) {
   const [code, setCode] = useState<string | null>(null);
+  const lastOrderIdRef = useRef(orderId);
 
   useEffect(() => {
+    if (lastOrderIdRef.current !== orderId) {
+      lastOrderIdRef.current = orderId;
+      setCode(null);
+    }
+
     let active = true;
+    let inFlight = false;
+    let activeController: AbortController | null = null;
+
     const load = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
+      const timeoutId = setTimeout(() => controller.abort(), PICKUP_CODE_FETCH_TIMEOUT_MS);
       try {
-        const res = await getOrderPickupCode(orderId);
-        if (!active || !res.success) return;
-        setCode(res.data?.code ?? null);
+        const res = await fetch(
+          `/api/admin/orders/${encodeURIComponent(orderId)}/pickup-code`,
+          {
+            cache: 'no-store',
+            signal: controller.signal,
+          },
+        );
+        if (!active || controller.signal.aborted || !res.ok) return;
+        const body = (await res.json()) as {
+          success?: boolean;
+          data?: { code?: string | null };
+        };
+        if (!active || controller.signal.aborted || !body?.success) return;
+        setCode(body.data?.code ?? null);
       } catch {
-        /* transient — retry next poll */
+        /* transient — visibilitychange or status transition will recover */
+      } finally {
+        clearTimeout(timeoutId);
+        if (activeController === controller) {
+          activeController = null;
+        }
+        inFlight = false;
       }
     };
-    load();
-    const poll = setInterval(load, 5000);
+
+    void load();
+
+    const onVisible = () => {
+      if (document.hidden) return;
+      void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
     return () => {
       active = false;
-      clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+      activeController?.abort();
     };
-  }, [orderId]);
+  }, [orderId, orderStatus]);
 
   if (!code) return null;
 

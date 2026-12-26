@@ -4,22 +4,18 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
 import { getGoogleMapsRouteData, getGoogleMapsTripRouteData } from '@/lib/distanceRoutes';
 import { calculateETA } from '@/lib/distance';
-import { resolveBatchGate, estimateOnlyMatrixFetch, type GatePair } from '@/lib/batchMatrix';
 import {
   estimateRoadRoute,
-  findLostBatchPairs,
   isDelayBatchable,
   prepRemainingMinutes,
   PROMISE_BUFFER_MIN,
   suggestStops,
-  type BatchableOrder,
   type LatLng,
 } from '@/lib/batch';
 import { randomUUID } from 'crypto';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { priceTrip } from '@/lib/batchPricing';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
-import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { logger } from '@/lib/logger';
 import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, type CancellationFeeType } from '@/lib/cancellation';
 import {
@@ -32,11 +28,11 @@ import {
 import { envInt } from '@/lib/envNumber';
 import { executeRefund } from '@/lib/refundExecution';
 import { runRefundRecovery } from '@/lib/refundRecovery';
-import { notifyRidersOfOrder } from '@/lib/riderPush';
+import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { fetchTripRouteCached, tripRouteKey } from '@/lib/tripRouteCache';
 import { closePickupCode, mintPickupCode } from '@/lib/pickupCode';
-import { decryptPickupOtp } from '@/lib/pickupOtp';
+import { readOrderPickupCode, readRiderInfoById } from '@/lib/ownerOrderDetailsRead';
 import { pickActiveRiderMembership } from '@/lib/riderMembership';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
@@ -50,6 +46,44 @@ import {
   type UnreachableReportKind,
 } from '@/lib/unreachable';
 import { resolveCustomerUnreachable } from '@/lib/unreachableService';
+import {
+  readConfirmedOrders,
+  readAutoCompletedOrders,
+  readAdminLayoutSnapshot,
+  type AdminLayoutSnapshotData,
+  type AdminLayoutSnapshotOptions,
+  type AutoCompletedOrderRow,
+} from '@/lib/adminLayoutRead';
+import { readOwnerOrders } from '@/lib/ownerOrdersRead';
+import {
+  readOwnerDashboardSnapshot,
+  type OwnerDashboardSnapshotData,
+  type OwnerDashboardSnapshotOptions,
+  type OwnerDashboardSnapshotResult,
+} from '@/lib/ownerDashboardRead';
+import {
+  readBatchRecommendations,
+  readLostBatchAlerts,
+  readPendingReturnOrderIds,
+  readReturnPenaltyCandidates,
+  BATCH_ORDER_COLS,
+  toBatchableOrder,
+  type BatchRecommendationResult,
+  type LostBatchAlert,
+  type ReturnPenaltyCandidate,
+} from '@/lib/ownerAdvisoriesRead';
+
+export type {
+  AdminLayoutSnapshotData,
+  AdminLayoutSnapshotOptions,
+  AutoCompletedOrderRow,
+  BatchRecommendationResult,
+  LostBatchAlert,
+  OwnerDashboardSnapshotData,
+  OwnerDashboardSnapshotOptions,
+  OwnerDashboardSnapshotResult,
+  ReturnPenaltyCandidate,
+};
 
 /**
  * Path-tenant filter for owner reads: the slug tenant when the request is
@@ -292,7 +326,7 @@ export async function acceptOrder(orderId: string) {
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
-  void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+  scheduleRiderOrderPush(orderId);
   return { success: true, data: updated };
 }
 
@@ -582,7 +616,7 @@ export async function markFoodReady(orderId: string) {
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
-  void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+  scheduleRiderOrderPush(orderId);
   return { success: true, data: updated };
 }
 
@@ -980,49 +1014,6 @@ export async function unbookRapido(orderId: string) {
   return { success: true, data };
 }
 
-export interface BatchRecommendationResult {
-  kind: 'combine';
-  orderBId: string;
-  riderId: string;
-  riderName: string;
-  orderAId: string;
-  tripKm: number;
-}
-
-interface BatchOrderRow {
-  id: string;
-  order_status: string | null;
-  rider_id: string | null;
-  batch_id: string | null;
-  lat: number | null;
-  lng: number | null;
-  distance_km: number | null;
-  duration_seconds: number | null;
-  prep_deadline: string | null;
-  rider_accepted_at: string | null;
-  food_ready_at: string | null;
-  delivery_fee: number | null;
-  eta_minutes: number | null;
-  restaurant_id?: string | null;
-}
-
-const BATCH_ORDER_COLS =
-  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, delivery_fee, eta_minutes, restaurant_id';
-
-function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
-  return {
-    id: row.id,
-    order_status: row.order_status,
-    rider_id: row.rider_id,
-    batch_id: row.batch_id,
-    lat: row.lat,
-    lng: row.lng,
-    distance_km: row.distance_km,
-    rider_accepted_at: row.rider_accepted_at,
-    food_ready_at: row.food_ready_at,
-  };
-}
-
 /**
  * Phase 2 (batch delivery): suggest owner-confirmed combines.
  * For every `ready` + unassigned order (B-candidate), finds the best rider-held
@@ -1038,149 +1029,9 @@ export async function getBatchRecommendations(): Promise<{
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
-    const tenantRes = await resolveOptionalBatchTenant();
-    if (!tenantRes.ok) return { success: false, error: tenantRes.error };
-    const activeTenantId = tenantRes.tenant?.id ?? null;
-
-    let resto: LatLng;
-    try {
-      resto = getRestoCoordinates();
-    } catch {
-      return { success: false, error: 'Restaurant location is not configured' };
-    }
-
-    let candidatesQuery = supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS);
-    if (activeTenantId) {
-      candidatesQuery = candidatesQuery.eq('restaurant_id', activeTenantId);
-    }
-    const { data: candidates, error: candError } = await candidatesQuery
-      .eq('order_status', 'ready')
-      .is('rider_id', null)
-      .is('rapido_booked_at', null)
-      .is('batch_id', null)
-      .is('deleted_at', null);
-
-    if (candError) return { success: false, error: candError.message };
-    if (!candidates || candidates.length === 0) return { success: true, data: [] };
-
-    let anchorQuery = supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS);
-    if (activeTenantId) {
-      anchorQuery = anchorQuery.eq('restaurant_id', activeTenantId);
-    }
-    const { data: anchorRows, error: anchorError } = await anchorQuery
-      .in('order_status', ['preparing', 'ready'])
-      .not('rider_id', 'is', null)
-      .is('batch_id', null)
-      .is('deleted_at', null);
-
-    if (anchorError) return { success: false, error: anchorError.message };
-    if (!anchorRows || anchorRows.length === 0) return { success: true, data: [] };
-
-    const riderIds = Array.from(
-      new Set(
-        anchorRows
-          .map((a) => a.rider_id)
-          .filter((id): id is string => id !== null)
-      )
-    );
-
-    const { data: riderRows, error: riderError } = await supabaseAdmin
-      .from('riders')
-      .select('id, name, current_location, is_online, is_active')
-      .in('id', riderIds);
-
-    if (riderError) return { success: false, error: riderError.message };
-
-    // Only online + active riders can anchor a batch (E4: offline rider ⇒ no offer).
-    const riderLookup = new Map(
-      (riderRows || [])
-        .filter((r) => r.is_online === true && r.is_active !== false)
-        .map((r) => [r.id, r.name || ''] as const)
-    );
-
-    const anchors = anchorRows.map(toBatchableOrder);
-
-    // Only riders with exactly one active solo order can anchor a batch.
-    const byRider = new Map<string, BatchableOrder[]>();
-    for (const anchor of anchors) {
-      if (anchor.rider_id === null) continue;
-      const group = byRider.get(anchor.rider_id) ?? [];
-      group.push(anchor);
-      byRider.set(anchor.rider_id, group);
-    }
-    const singleAnchors: Array<{ riderId: string; orderA: BatchableOrder; orderARow: BatchOrderRow }> = [];
-    const anchorRowById = new Map(anchorRows.map((r) => [r.id, r] as const));
-    for (const [riderId, orders] of byRider) {
-      if (orders.length !== 1) continue;
-      if (!riderLookup.has(riderId)) continue;
-      singleAnchors.push({ riderId, orderA: orders[0], orderARow: anchorRowById.get(orders[0].id)! });
-    }
-
-    // BUG-061 Option A: pre-filter haversine, ONE matrix call, debounced snapshot.
-    const pairs: GatePair[] = [];
-    const riderByPairKey = new Map<string, string>();
-    for (const candidate of candidates) {
-      const orderB = toBatchableOrder(candidate);
-      if (orderB.lat == null || orderB.lng == null) continue;
-      for (const anchor of singleAnchors) {
-        if (anchor.orderA.lat == null || anchor.orderA.lng == null) continue;
-        const anchorRow = anchorRowById.get(anchor.orderA.id);
-        if (!anchorRow) continue;
-        if ((anchorRow.restaurant_id ?? null) !== (candidate.restaurant_id ?? null)) continue;
-        if (activeTenantId && candidate.restaurant_id !== activeTenantId) continue;
-        const key = `${anchor.orderA.id}:${orderB.id}`;
-        pairs.push({
-          key,
-          orderA: {
-            id: anchor.orderA.id,
-            lat: anchor.orderA.lat,
-            lng: anchor.orderA.lng,
-            distance_km: anchor.orderA.distance_km,
-            duration_seconds: anchorRow.duration_seconds,
-            prep_deadline: anchorRow.prep_deadline,
-            order_status: anchorRow.order_status,
-          },
-          orderB: {
-            id: orderB.id,
-            lat: orderB.lat,
-            lng: orderB.lng,
-            distance_km: orderB.distance_km,
-            duration_seconds: candidate.duration_seconds,
-            prep_deadline: candidate.prep_deadline,
-            order_status: candidate.order_status,
-          },
-        });
-        riderByPairKey.set(key, anchor.riderId);
-      }
-    }
-
-    const verdicts = await resolveBatchGate(
-      'owner:recommendations',
-      resto,
-      pairs,
-      estimateOnlyMatrixFetch,
-      { includeFirstPrep: true }
-    );
-
-    const results: BatchRecommendationResult[] = [];
-    for (const p of pairs) {
-      const verdict = verdicts.get(p.key);
-      if (!verdict || !verdict.feasible) continue;
-      const riderId = riderByPairKey.get(p.key)!;
-      results.push({
-        kind: 'combine',
-        orderBId: p.orderB.id,
-        riderId,
-        riderName: riderLookup.get(riderId) || '',
-        orderAId: p.orderA.id,
-        tripKm: Math.round(verdict.tripKm * 100) / 100,
-      });
-    }
-    return { success: true, data: results };
+    const scope = await ownerReadTenant();
+    if (!scope.ok) return { success: false, error: scope.error };
+    return await readBatchRecommendations(scope.tenantId);
   } catch (err) {
     logger.error('[getBatchRecommendations] failed:', err);
     return { success: false, error: 'Failed to load batch recommendations' };
@@ -1450,18 +1301,6 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
   }
 }
 
-export interface LostBatchAlert {
-  kind: 'merge';
-  riderId: string;
-  riderName: string;
-  orderAId: string;
-  orderBId: string;
-  tripKm: number;
-  soloA: number;
-  soloB: number;
-  tripEarning: number;
-}
-
 /**
  * Post-hoc merge (B4): surface same-rider solo pairs that SHOULD be one trip.
  * Read-only advisory — polled on the existing 5 s dashboard cycle. Only
@@ -1478,135 +1317,16 @@ export async function getLostBatchAlerts(): Promise<{
     const auth = await verifyAdminSession();
     if (!auth.success) return { success: false, error: auth.error };
 
-    const tenantRes = await resolveOptionalBatchTenant();
-    if (!tenantRes.ok) return { success: false, error: tenantRes.error };
-    const activeTenantId = tenantRes.tenant?.id ?? null;
-
-    let resto: LatLng;
-    try {
-      resto = getRestoCoordinates();
-    } catch {
-      return { success: false, error: 'Restaurant location is not configured' };
-    }
-
-    let heldQuery = supabaseAdmin
-      .from('orders')
-      .select(BATCH_ORDER_COLS);
-    if (activeTenantId) {
-      heldQuery = heldQuery.eq('restaurant_id', activeTenantId);
-    }
-    const { data: heldRows, error: heldError } = await heldQuery
-      .in('order_status', ['preparing', 'ready'])
-      .not('rider_id', 'is', null)
-      .is('rapido_booked_at', null)
-      .is('batch_id', null)
-      .is('deleted_at', null);
-
-    if (heldError) return { success: false, error: heldError.message };
-    if (!heldRows || heldRows.length === 0) return { success: true, data: [] };
-
-    const riderIds = Array.from(
-      new Set(
-        heldRows
-          .map((o) => o.rider_id)
-          .filter((id): id is string => id !== null)
-      )
-    );
-
-    const { data: riderRows, error: riderError } = await supabaseAdmin
-      .from('riders')
-      .select('id, name, is_active')
-      .in('id', riderIds);
-
-    if (riderError) return { success: false, error: riderError.message };
-
-    // Inactive riders excluded; online ignored per G1 (stops already held).
-    const riderLookup = new Map(
-      (riderRows || [])
-        .filter((r) => r.is_active !== false)
-        .map((r) => [r.id, r.name || ''])
-    );
-
-    const held = heldRows
-      .map(toBatchableOrder)
-      .filter((o) => o.rider_id !== null && riderLookup.has(o.rider_id));
-    const heldRowById = new Map(heldRows.map((r) => [r.id, r] as const));
-    const pairsFromFindLostBatchPairs = findLostBatchPairs(held);
-
-    const pairs: GatePair[] = [];
-    const riderByPairKey = new Map<string, string>();
-    for (const lostPair of pairsFromFindLostBatchPairs) {
-      const rowA = heldRowById.get(lostPair.orderA.id);
-      const rowB = heldRowById.get(lostPair.orderB.id);
-      if (!rowA || !rowB) continue;
-      if ((rowA.restaurant_id ?? null) !== (rowB.restaurant_id ?? null)) continue;
-      if (activeTenantId && rowA.restaurant_id !== activeTenantId) continue;
-      const key = `${lostPair.orderA.id}:${lostPair.orderB.id}`;
-      pairs.push({
-        key,
-        orderA: {
-          id: lostPair.orderA.id,
-          lat: lostPair.orderA.lat,
-          lng: lostPair.orderA.lng,
-          distance_km: lostPair.orderA.distance_km,
-          duration_seconds: rowA.duration_seconds,
-          prep_deadline: rowA.prep_deadline,
-          order_status: rowA.order_status,
-        },
-        orderB: {
-          id: lostPair.orderB.id,
-          lat: lostPair.orderB.lat,
-          lng: lostPair.orderB.lng,
-          distance_km: lostPair.orderB.distance_km,
-          duration_seconds: rowB.duration_seconds,
-          prep_deadline: rowB.prep_deadline,
-          order_status: rowB.order_status,
-        },
-      });
-      riderByPairKey.set(key, lostPair.riderId);
-    }
-
-    const verdicts = await resolveBatchGate(
-      'owner:alerts',
-      resto,
-      pairs,
-      estimateOnlyMatrixFetch,
-      { includeFirstPrep: true }
-    );
-
-    const alerts: LostBatchAlert[] = [];
-    for (const p of pairs) {
-      const verdict = verdicts.get(p.key);
-      if (!verdict || !verdict.feasible) continue;
-      const riderId = riderByPairKey.get(p.key)!;
-      const rowA = heldRowById.get(p.orderA.id) as BatchOrderRow | undefined;
-      const rowB = heldRowById.get(p.orderB.id) as BatchOrderRow | undefined;
-      // S2-10: each stop pays its own stored delivery fee — no slab formula.
-      const feeA = Number(rowA?.delivery_fee ?? 0);
-      const feeB = Number(rowB?.delivery_fee ?? 0);
-      alerts.push({
-        kind: 'merge',
-        riderId,
-        riderName: riderLookup.get(riderId) || '',
-        orderAId: p.orderA.id,
-        orderBId: p.orderB.id,
-        tripKm: Math.round(verdict.tripKm * 100) / 100,
-        soloA: Number.isFinite(feeA) ? feeA : 0,
-        soloB: Number.isFinite(feeB) ? feeB : 0,
-        tripEarning: (Number.isFinite(feeA) ? feeA : 0) + (Number.isFinite(feeB) ? feeB : 0),
-      });
-    }
-    return { success: true, data: alerts };
+    const scope = await ownerReadTenant();
+    if (!scope.ok) return { success: false, error: scope.error };
+    return await readLostBatchAlerts(scope.tenantId);
   } catch (err) {
     logger.error('[getLostBatchAlerts] failed:', err);
     return { success: false, error: 'Failed to load lost-batch alerts' };
   }
 }
 
-export interface AutoCompletedOrder {
-  id: string;
-  auto_completed_at: string;
-}
+export type AutoCompletedOrder = AutoCompletedOrderRow;
 
 export async function getAutoCompletedOrders(): Promise<AutoCompletedOrder[]> {
   try {
@@ -1614,23 +1334,8 @@ export async function getAutoCompletedOrders(): Promise<AutoCompletedOrder[]> {
     if (!auth.success) return [];
     const scope = await ownerReadTenant();
     if (!scope.ok) return [];
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    let queryBuilder = supabaseAdmin
-      .from('orders')
-      .select('id, auto_completed_at')
-      .not('auto_completed_at', 'is', null)
-      .gte('auto_completed_at', since);
-
-    if (scope.tenantId) {
-      queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
-    }
-
-    const { data, error } = await queryBuilder
-      .order('auto_completed_at', { ascending: false })
-      .limit(10);
-
-    if (error) return [];
-    return (data as AutoCompletedOrder[]) ?? [];
+    const res = await readAutoCompletedOrders(scope.tenantId);
+    return res.success ? (res.data ?? []) : [];
   } catch {
     return [];
   }
@@ -2151,6 +1856,50 @@ export async function updatePrepTime(minutes: number) {
   return { success: true };
 }
 
+/**
+ * Consolidated orders-dashboard read: one admin session check, then all
+ * independent reads (orders, recommendations, lost-batch alerts, pending
+ * returns, penalty candidates, plan usage) run in parallel.
+ */
+export async function getOwnerDashboardSnapshot(
+  options: OwnerDashboardSnapshotOptions = {},
+): Promise<OwnerDashboardSnapshotResult> {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.success) return { success: false, error: auth.error ?? 'Unauthorized' };
+
+    const scope = await ownerReadTenant();
+    if (!scope.ok) return { success: false, error: scope.error };
+
+    return await readOwnerDashboardSnapshot(scope.tenantId, options);
+  } catch (err) {
+    logger.error('[getOwnerDashboardSnapshot] failed:', err);
+    return { success: false, error: 'Failed to load dashboard snapshot' };
+  }
+}
+
+/**
+ * Consolidated admin-layout read: one admin session check, then delivery
+ * setting, confirmed orders, today's cancelled orders, and auto-completed
+ * orders run in parallel.
+ */
+export async function getAdminLayoutSnapshot(
+  options: AdminLayoutSnapshotOptions = {},
+): Promise<{ success: boolean; data?: AdminLayoutSnapshotData; error?: string }> {
+  try {
+    const auth = await verifyAdminSession();
+    if (!auth.success) return { success: false, error: auth.error ?? 'Unauthorized' };
+
+    const scope = await ownerReadTenant();
+    if (!scope.ok) return { success: false, error: scope.error };
+
+    return await readAdminLayoutSnapshot(scope.tenantId, options);
+  } catch (err) {
+    logger.error('[getAdminLayoutSnapshot] failed:', err);
+    return { success: false, error: 'Failed to load admin layout snapshot' };
+  }
+}
+
 export async function getOrdersForOwner(statusFilter?: string, query?: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
@@ -2158,38 +1907,7 @@ export async function getOrdersForOwner(statusFilter?: string, query?: string) {
   const scope = await ownerReadTenant();
   if (!scope.ok) return { success: false, error: scope.error };
 
-  let queryBuilder = supabaseAdmin
-    .from('orders')
-    .select('*')
-    .is('deleted_at', null)
-    .order('created_at', { ascending: false })
-    .limit(50);
-
-  // Owner lists are per tenant: B's orders never appear in A's dashboard.
-  if (scope.tenantId) {
-    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
-  }
-
-  if (statusFilter) {
-    queryBuilder = queryBuilder.eq('order_status', statusFilter);
-  }
-
-  // Owner-dashboard search (?q=): same filter the page applies to
-  // initialOrders, so the 15s poll no longer clobbers a filtered view.
-  const cleanQuery = sanitizeOrderSearchQuery(query);
-  if (cleanQuery) {
-    queryBuilder = queryBuilder.or(buildOrderSearchOrClause(cleanQuery));
-  }
-
-  // Demo: 30-second grace period filter for confirmed orders (can be changed to 15s/30s later)
-  if (statusFilter === 'confirmed') {
-    const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString();
-    queryBuilder = queryBuilder.lte('created_at', thirtySecondsAgo);
-  }
-
-  const { data, error } = await queryBuilder;
-  if (error) return { success: false, error: error.message };
-  return { success: true, data: data || [] };
+  return readOwnerOrders(scope.tenantId, { statusFilter, query });
 }
 
 export async function getConfirmedOrders() {
@@ -2199,43 +1917,7 @@ export async function getConfirmedOrders() {
   const scope = await ownerReadTenant();
   if (!scope.ok) return { success: false, error: scope.error };
 
-  let queryBuilder = supabaseAdmin
-    .from('orders')
-    .select('*')
-    .is('deleted_at', null)
-    .eq('order_status', 'confirmed');
-
-  if (scope.tenantId) {
-    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
-  }
-
-  const { data } = await queryBuilder.order('created_at', { ascending: true });
-
-  // S1-04: only released orders ring, anchored on COALESCE(paid_at, created_at)
-  // for online orders and created_at for COD. Expired orders are left to
-  // auto-cancel and stop ringing.
-  const now = Date.now();
-  const ringing = (data ?? []).filter((order) => {
-    const row = order as {
-      payment_method?: string | null;
-      payment_status?: string | null;
-      paid_at?: string | null;
-      created_at?: string | null;
-    };
-    return (
-      resolveBellState(
-        {
-          payment_method: row.payment_method ?? null,
-          payment_status: row.payment_status ?? null,
-          paid_at: row.paid_at ?? null,
-          created_at: row.created_at ?? null,
-        },
-        now
-      ).phase === 'released'
-    );
-  });
-
-  return { success: true, data: ringing };
+  return readConfirmedOrders(scope.tenantId);
 }
 
 export async function getWeeklyRiderPayouts() {
@@ -2469,64 +2151,17 @@ export async function getWeeklyRiderPayouts() {
 export async function getRiderInfoById(riderId: string): Promise<{ name: string; phone: string; is_online: boolean | null } | null> {
   const auth = await verifyAdminSession();
   if (!auth.success) return null;
-  if (!isValidUUID(riderId)) return null;
-
-  const { data, error } = await supabaseAdmin
-    .from('riders')
-    .select('name, phone, is_online')
-    .eq('id', riderId)
-    .single();
-
-  if (error || !data) return null;
-  return { name: data.name || '', phone: data.phone || '', is_online: data.is_online ?? null };
+  return readRiderInfoById(riderId);
 }
 
 export async function getOrderPickupCode(orderId: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
-  if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
-  try {
-    const { data: order, error: orderErr } = await supabaseAdmin
-      .from('orders')
-      .select('order_status, restaurant_id')
-      .eq('id', orderId)
-      .single();
 
-    if (orderErr || !order) return { success: false, error: 'Order not found' };
+  const scope = await ownerReadTenant();
+  if (!scope.ok) return { success: false, error: scope.error };
 
-    if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
-      return { success: true, data: { code: null } };
-    }
-
-    const readCode = async () => {
-      const { data, error } = await supabaseAdmin
-        .from('order_pickup_codes')
-        .select('code_enc, closed_at')
-        .eq('order_id', orderId)
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      return data;
-    };
-
-    let codeRow = await readCode();
-
-    // Pre-deploy orders may not have a row; mint lazily so the owner can show it.
-    if (!codeRow) {
-      const minted = await mintPickupCode(orderId, order.restaurant_id ?? null);
-      if (!minted.success) return { success: false, error: minted.error };
-      codeRow = await readCode();
-    }
-
-    if (!codeRow || codeRow.closed_at) {
-      return { success: true, data: { code: null } };
-    }
-
-    const code = decryptPickupOtp(codeRow.code_enc);
-    return { success: true, data: { code } };
-  } catch (err) {
-    logger.error('[getOrderPickupCode] failed:', err);
-    return { success: false, error: 'Failed to load pickup code' };
-  }
+  return readOrderPickupCode(orderId, scope.tenantId);
 }
 
 interface OwnerReturnOrderRow {
@@ -2611,28 +2246,7 @@ export async function getPendingReturnOrderIds(): Promise<{ success: boolean; da
   const scope = await ownerReadTenant();
   if (!scope.ok) return { success: false, error: scope.error };
 
-  try {
-    let query = supabaseAdmin
-      .from('order_returns')
-      .select('order_id')
-      .eq('status', 'pending');
-    if (scope.tenantId) {
-      query = query.eq('restaurant_id', scope.tenantId);
-    }
-    const { data, error } = await query;
-    if (error) return { success: false, error: error.message };
-    return { success: true, data: (data ?? []).map((r) => r.order_id) };
-  } catch (err) {
-    logger.error('[getPendingReturnOrderIds] failed:', err);
-    return { success: false, error: 'Failed to load returns' };
-  }
-}
-
-export interface ReturnPenaltyCandidate {
-  orderId: string;
-  status: 'returned' | 'force_closed';
-  createdAt: string;
-  maxPenalty: number;
+  return readPendingReturnOrderIds(scope.tenantId);
 }
 
 /**
@@ -2650,52 +2264,7 @@ export async function getReturnPenaltyCandidates(): Promise<{
   const scope = await ownerReadTenant();
   if (!scope.ok) return { success: false, error: scope.error };
 
-  const sevenDaysAgo = new Date(
-    Date.now() - RETURN_PENALTY_WINDOW_DAYS * 24 * 60 * 60 * 1000,
-  ).toISOString();
-
-  try {
-    let query = supabaseAdmin
-      .from('order_returns')
-      .select('order_id, status, created_at, orders(cancellation_refund_amount)')
-      .in('status', ['returned', 'force_closed'])
-      .eq('penalty_amount', 0)
-      .gte('created_at', sevenDaysAgo);
-    if (scope.tenantId) {
-      query = query.eq('restaurant_id', scope.tenantId);
-    }
-
-    const { data, error } = await query;
-    if (error) return { success: false, error: error.message };
-
-    const rows = (data ?? []) as unknown as Array<{
-      order_id: string;
-      status: string;
-      created_at: string;
-      orders:
-        | { cancellation_refund_amount: number | null }
-        | Array<{ cancellation_refund_amount: number | null }>
-        | null;
-    }>;
-
-    const candidates = rows
-      .map((row) => {
-        const joined = Array.isArray(row.orders) ? row.orders[0] : row.orders;
-        const cap = Number(joined?.cancellation_refund_amount);
-        return {
-          orderId: row.order_id,
-          status: row.status as ReturnPenaltyCandidate['status'],
-          createdAt: row.created_at,
-          maxPenalty: Number.isFinite(cap) ? Math.max(0, cap) : 0,
-        };
-      })
-      .filter((row) => row.maxPenalty > 0);
-
-    return { success: true, data: candidates };
-  } catch (err) {
-    logger.error('[getReturnPenaltyCandidates] failed:', err);
-    return { success: false, error: 'Failed to load return penalties' };
-  }
+  return readReturnPenaltyCandidates(scope.tenantId);
 }
 
 /**

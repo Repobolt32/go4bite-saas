@@ -320,21 +320,21 @@ export default function TerminalView({
             <TrendingUp size={16} className="text-[#3AB757]" />
           </div>
           <p className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">Earnings</p>
-          <p className="text-xl font-bold mt-0.5">₹{todayEarnings}</p>
+          <p data-testid="today-earnings" className="text-xl font-bold mt-0.5">₹{todayEarnings}</p>
         </div>
         <div className="bg-[#252525] border border-[#363636] rounded-2xl p-4">
           <div className="w-8 h-8 bg-blue-500/10 rounded-lg flex items-center justify-center mb-3">
             <ShoppingBag size={16} className="text-blue-500" />
           </div>
           <p className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">Orders</p>
-          <p className="text-xl font-bold mt-0.5">{todayOrders}</p>
+          <p data-testid="today-orders" className="text-xl font-bold mt-0.5">{todayOrders}</p>
         </div>
         <div className="bg-[#252525] border border-[#363636] rounded-2xl p-4">
           <div className="w-8 h-8 bg-amber-500/10 rounded-lg flex items-center justify-center mb-3">
             <Route size={16} className="text-amber-500" />
           </div>
           <p className="text-xs font-medium text-[#9C9C9C] normal-case tracking-wide">Distance</p>
-          <p className="text-xl font-bold mt-0.5">{todayDistance} km</p>
+          <p data-testid="today-distance" className="text-xl font-bold mt-0.5">{todayDistance} km</p>
         </div>
       </div>
 

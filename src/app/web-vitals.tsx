@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import { useReportWebVitals } from 'next/web-vitals';
 import { measureNavTransition } from '@/lib/perf';
+import { reportMetric } from '@/lib/metricReporter';
 
 export interface WebVitalMetric {
   id: string;
@@ -21,9 +22,21 @@ export function formatWebVital(metric: WebVitalMetric): string {
   return `[web-vitals] ${metric.name}: ${formattedVal} (${metric.rating})`;
 }
 
-export function handleWebVital(metric: WebVitalMetric): void {
+export function handleWebVital(metric: WebVitalMetric, route?: string): void {
   const line = formatWebVital(metric);
   console.log(line);
+  if (route !== undefined) {
+    reportMetric(
+      {
+        route,
+        metric: metric.name,
+        value: metric.value,
+        rating: metric.rating,
+        navigationType: metric.navigationType,
+      },
+      metric.id,
+    );
+  }
 }
 
 export function WebVitals() {
@@ -39,7 +52,7 @@ export function WebVitals() {
   }, [pathname]);
 
   useReportWebVitals((metric) => {
-    handleWebVital(metric as WebVitalMetric);
+    handleWebVital(metric as WebVitalMetric, pathname);
   });
 
   return null;

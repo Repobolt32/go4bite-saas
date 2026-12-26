@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { usePushRegistration } from '@/hooks/usePushRegistration';
+import { usePushRegistration, RIDER_OFFER_REFRESH_EVENT } from '@/hooks/usePushRegistration';
+
+const loggerMock = vi.hoisted(() => ({
+  log: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+}));
+vi.mock('@/lib/logger', () => ({ logger: loggerMock }));
 
 const saveMock = vi.fn(async () => ({ success: true }));
 vi.mock('@/app/actions/pushSubscriptionActions', () => ({
@@ -20,6 +27,10 @@ vi.mock('@capacitor/push-notifications', () => ({
 
 beforeEach(() => {
   saveMock.mockClear();
+  saveMock.mockResolvedValue({ success: true });
+  loggerMock.log.mockClear();
+  loggerMock.warn.mockClear();
+  loggerMock.error.mockClear();
 });
 
 describe('usePushRegistration', () => {
@@ -118,7 +129,8 @@ describe('usePushRegistration (native)', () => {
       configurable: true,
     });
     registerMock.mockClear();
-    addListenerMock.mockClear();
+    addListenerMock.mockReset();
+    addListenerMock.mockResolvedValue({ remove: vi.fn() });
     requestPermissionsMock.mockClear();
   });
 
@@ -141,5 +153,68 @@ describe('usePushRegistration (native)', () => {
     await vi.waitFor(() => expect(registerMock).toHaveBeenCalled());
     expect(requestPermissionsMock).toHaveBeenCalled();
     expect(addListenerMock).toHaveBeenCalledWith('registration', expect.any(Function));
+    expect(addListenerMock).toHaveBeenCalledWith('registrationError', expect.any(Function));
+    expect(addListenerMock).toHaveBeenCalledWith('pushNotificationReceived', expect.any(Function));
+  });
+
+  it('emits the offer-refresh signal when a foreground push arrives', async () => {
+    process.env.NEXT_PUBLIC_NATIVE_PUSH_ENABLED = 'true';
+    const listeners = new Map<string, (arg: unknown) => void>();
+    addListenerMock.mockImplementation(async (event: string, cb: (arg: unknown) => void) => {
+      listeners.set(event, cb);
+      return { remove: vi.fn() };
+    });
+    const onRefresh = vi.fn();
+    window.addEventListener(RIDER_OFFER_REFRESH_EVENT, onRefresh);
+
+    try {
+      renderHook(() => usePushRegistration(true));
+      await vi.waitFor(() => expect(listeners.has('pushNotificationReceived')).toBe(true));
+
+      listeners.get('pushNotificationReceived')?.({ id: 'notif-1', data: { orderId: 'o1' } });
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(RIDER_OFFER_REFRESH_EVENT, onRefresh);
+    }
+  });
+
+  it('logs native save outcomes without logging the device token', async () => {
+    process.env.NEXT_PUBLIC_NATIVE_PUSH_ENABLED = 'true';
+    const listeners = new Map<string, (arg: unknown) => void>();
+    addListenerMock.mockImplementation(async (event: string, cb: (arg: unknown) => void) => {
+      listeners.set(event, cb);
+      return { remove: vi.fn() };
+    });
+
+    renderHook(() => usePushRegistration(true));
+    await vi.waitFor(() => expect(listeners.has('registration')).toBe(true));
+
+    const secretToken = 'fcm-secret-device-token-12345';
+    listeners.get('registration')?.({ value: secretToken });
+
+    await vi.waitFor(() => expect(loggerMock.log).toHaveBeenCalledWith('[push] native subscription saved'));
+    expect(JSON.stringify(loggerMock.log.mock.calls)).not.toContain(secretToken);
+
+    saveMock.mockResolvedValueOnce({ success: false, error: 'db down' } as never);
+    listeners.get('registration')?.({ value: secretToken });
+    await vi.waitFor(() =>
+      expect(loggerMock.warn).toHaveBeenCalledWith('[push] native subscription save failed:', 'db down'),
+    );
+    expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain(secretToken);
+  });
+
+  it('removes native listener handles on unmount so re-login does not leak listeners', async () => {
+    process.env.NEXT_PUBLIC_NATIVE_PUSH_ENABLED = 'true';
+    const removeMocks = [vi.fn(), vi.fn(), vi.fn()];
+    let idx = 0;
+    addListenerMock.mockImplementation(async () => ({ remove: removeMocks[idx++] ?? vi.fn() }));
+
+    const { unmount } = renderHook(() => usePushRegistration(true));
+    await vi.waitFor(() => expect(registerMock).toHaveBeenCalled());
+
+    unmount();
+    for (const remove of removeMocks) {
+      expect(remove).toHaveBeenCalledTimes(1);
+    }
   });
 });

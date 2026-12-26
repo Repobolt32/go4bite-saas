@@ -1,28 +1,21 @@
 'use client';
 
 import { motion } from 'framer-motion';
-import { Clock, User, MapPin, Route, Calendar } from 'lucide-react';
+import { Clock, User, MapPin, Route, Calendar, AlertCircle, RefreshCw } from 'lucide-react';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
-
-interface HistoryOrder {
-  id: string;
-  friendly_id: string | null;
-  customer_name: string;
-  delivery_address: string;
-  distance_km: number | null;
-  rider_earning: number | null;
-  delivered_at: string | null;
-}
+import type { RiderHistoryRow } from '@/lib/riderHistoryRead';
 
 interface HistoryViewProps {
-  orders: HistoryOrder[];
+  orders: RiderHistoryRow[];
   loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
-function formatDeliveredTime(deliveredAtStr: string | null): string {
-  if (!deliveredAtStr) return 'Unknown';
+function formatTripTime(timestamp: string | null): string {
+  if (!timestamp) return 'Unknown';
   try {
-    const deliveredAt = new Date(deliveredAtStr);
+    const deliveredAt = new Date(timestamp);
     const now = new Date();
     const diffMs = now.getTime() - deliveredAt.getTime();
     const diffMins = Math.floor(diffMs / 60000);
@@ -47,7 +40,7 @@ function formatDeliveredTime(deliveredAtStr: string | null): string {
   }
 }
 
-export default function HistoryView({ orders, loading }: HistoryViewProps) {
+export default function HistoryView({ orders, loading, error, onRetry }: HistoryViewProps) {
   if (loading) {
     return (
       <div className="space-y-4 animate-pulse">
@@ -66,13 +59,36 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
         <div>
           <h2 className="font-heading text-lg font-bold text-white tracking-wide">Last 24 Hours</h2>
           <p className="text-xs text-[#9C9C9C] font-medium tracking-wide mt-0.5">
-            Your recent completed deliveries
+            Your recent trips
           </p>
         </div>
         <span className="text-xs bg-[#252525] border border-[#363636] text-[#9C9C9C] font-bold px-3 py-1.5 rounded-full">
-          {orders.length} {orders.length === 1 ? 'delivery' : 'deliveries'}
+          {orders.length} {orders.length === 1 ? 'trip' : 'trips'}
         </span>
       </div>
+
+      {/* Error banner when previous orders remain visible */}
+      {error && orders.length > 0 && (
+        <div
+          data-testid="history-error"
+          role="alert"
+          className="bg-[#252525] border border-[#E23744]/50 border-l-4 border-l-[#E23744] rounded-2xl p-4 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle size={18} className="text-[#E23744] shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="text-xs text-white font-medium">{error}</p>
+          </div>
+          <button
+            type="button"
+            data-testid="history-retry"
+            onClick={() => onRetry?.()}
+            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E23744] text-white text-xs font-semibold hover:bg-[#c82d39] transition-colors"
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Orders List */}
       <div className="space-y-4">
@@ -82,7 +98,9 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
           const address = order.delivery_address || 'No address';
           const distance = order.distance_km != null ? `${order.distance_km} km` : '—';
           const earning = order.rider_earning != null ? `₹${order.rider_earning}` : '₹0';
-          const timeLabel = formatDeliveredTime(order.delivered_at);
+          // A cancelled trip has no delivered_at — its paid timestamp is updated_at.
+          const timeLabel = formatTripTime(order.delivered_at ?? order.updated_at);
+          const isCancelled = order.order_status === 'cancelled';
 
           return (
             <motion.div
@@ -97,6 +115,11 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
                   <span className="text-xs font-black text-white bg-[#1C1C1C] px-2.5 py-1 rounded-lg border border-[#363636]">
                     {orderNum}
                   </span>
+                  {isCancelled && (
+                    <span className="text-[10px] font-black uppercase tracking-wider text-[#E23744] bg-[#E23744]/10 border border-[#E23744]/40 px-2 py-0.5 rounded-full">
+                      Cancelled
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-[#9C9C9C] font-semibold">
                   <Clock size={13} className="text-[#9C9C9C]" />
@@ -114,7 +137,7 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
                   <MapPin size={13} className="text-[#9C9C9C] shrink-0 mt-0.5" />
                   <span>{address}</span>
                 </div>
-                
+
                 <div className="flex justify-between items-center pt-2 mt-2 border-t border-[#363636]/30">
                   <div className="flex items-center gap-1.5 text-xs text-[#9C9C9C] font-medium">
                     <Route size={13} className="text-[#696969]" />
@@ -129,8 +152,31 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
           );
         })}
 
+        {/* Error State (no prior orders) */}
+        {orders.length === 0 && error && (
+          <div
+            data-testid="history-error"
+            role="alert"
+            className="flex flex-col items-center justify-center py-12 px-4 bg-[#252525] border border-[#E23744]/40 rounded-2xl text-center space-y-4"
+          >
+            <div className="w-12 h-12 bg-[#E23744]/15 rounded-full flex items-center justify-center text-[#E23744]">
+              <AlertCircle size={24} aria-hidden="true" />
+            </div>
+            <p className="text-xs text-white font-semibold max-w-xs">{error}</p>
+            <button
+              type="button"
+              data-testid="history-retry"
+              onClick={() => onRetry?.()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#E23744] text-white text-xs font-semibold hover:bg-[#c82d39] transition-colors"
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              Retry
+            </button>
+          </div>
+        )}
+
         {/* Empty State */}
-        {orders.length === 0 && (
+        {orders.length === 0 && !error && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -140,7 +186,7 @@ export default function HistoryView({ orders, loading }: HistoryViewProps) {
               <Calendar size={24} />
             </div>
             <p className="text-xs text-[#9C9C9C] font-bold text-center">
-              No deliveries in the last 24 hours
+              No trips in the last 24 hours
             </p>
           </motion.div>
         )}

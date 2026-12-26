@@ -1956,6 +1956,78 @@ describe('riderActions', () => {
       expect(result).not.toHaveProperty('todayPickupPay');
     });
 
+    it('includes paid cancelled-after-pickup legs in earnings without counting them as deliveries', async () => {
+      mockRiderExists();
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { total_deliveries: 10, total_earnings: 500 },
+        error: null,
+      });
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-16T14:00:00+05:30'));
+        mocks.mockGte
+          .mockResolvedValueOnce({
+            data: [
+              { rider_earning: 60, distance_km: 4.5, delivered_at: '2026-12-16T10:00:00+05:30' },
+              { rider_earning: 40, distance_km: 2.0, delivered_at: '2026-12-15T18:00:00+05:30' },
+            ],
+            error: null,
+          })
+          .mockResolvedValueOnce({
+            data: [
+              { rider_earning: 48, cancellation_stage: 3, utf_at: null, updated_at: '2026-12-16T11:00:00+05:30' },
+              {
+                rider_earning: 35,
+                cancellation_stage: 2,
+                utf_at: '2026-12-16T10:30:00+05:30',
+                updated_at: '2026-12-15T19:00:00+05:30',
+              },
+              { rider_earning: 50, cancellation_stage: 2, utf_at: null, updated_at: '2026-12-16T09:00:00+05:30' },
+              { rider_earning: 0, cancellation_stage: 3, utf_at: null, updated_at: '2026-12-16T09:30:00+05:30' },
+            ],
+            error: null,
+          });
+
+        const result = await getRiderStats(VALID_RIDER_ID, 'valid_token');
+
+        expect(result.todayDeliveries).toBe(1);
+        expect(result.weekDeliveries).toBe(2);
+        expect(result.todayEarnings).toBe(108);
+        expect(result.weekEarnings).toBe(60 + 40 + 48 + 35);
+        expect(result.todayDistanceKm).toBe(4.5);
+        expect(mocks.mockNot).toHaveBeenCalledWith('cancellation_stage', 'is', null);
+        expect(mocks.mockSelect).toHaveBeenCalledWith(
+          'rider_earning, updated_at, cancellation_stage, utf_at',
+        );
+        const tenantFilters = mocks.mockEq.mock.calls.filter(
+          ([col, val]) => col === 'restaurant_id' && val === TENANT_A,
+        );
+        expect(tenantFilters).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('returns zero stats when the cancelled orders read rejects', async () => {
+      mockRiderExists();
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { total_deliveries: 1, total_earnings: 40 },
+        error: null,
+      });
+      mocks.mockGte
+        .mockResolvedValueOnce({
+          data: [{ rider_earning: 550, distance_km: 5, delivered_at: new Date().toISOString() }],
+          error: null,
+        })
+        .mockRejectedValueOnce(new Error('network down'));
+
+      const result = await getRiderStats(VALID_RIDER_ID, 'valid_token');
+
+      expect(result.totalDeliveries).toBe(0);
+      expect(result.todayDeliveries).toBe(0);
+      expect(result.weekEarnings).toBe(0);
+    });
+
     it('returns zero stats when the week read rejects', async () => {
       mockRiderExists();
       mocks.mockSingle.mockResolvedValueOnce({
@@ -2858,6 +2930,7 @@ describe('riderActions', () => {
           selectArgs.push(cols);
           const chain: Record<string, unknown> = {};
           chain.eq = () => chain;
+          chain.in = () => chain;
           chain.gte = () => chain;
           chain.order = () => chain;
           chain.limit = () => Promise.resolve({ data: [], error: null });
