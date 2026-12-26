@@ -1305,6 +1305,103 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
       );
       expect(returnBAfter.rows[0]?.status).toBe('force_closed');
 
+      // D1: Invoice serials are isolated by tenant and Indian financial year.
+      const invoiceOrder = async (tenantId: string, status = 'confirmed') => (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount,
+              payment_method, payment_status, order_status, restaurant_id)
+           VALUES ('Invoice Test', '9000000137', 'Invoice Lane', '[]'::jsonb, 100,
+                   'cod', 'pending', $2, $1)
+           RETURNING id`,
+          [tenantId, status],
+        )
+      ).rows[0].id;
+
+      const invoiceA = await invoiceOrder(tA);
+      const invoiceB = await invoiceOrder(tB);
+      const cancelledInvoice = await invoiceOrder(tA, 'cancelled');
+      const allocateSql = 'SELECT * FROM public.allocate_order_invoice_number($1, $2)';
+
+      for (const role of ['anon', 'authenticated']) {
+        await client.query(`SET ROLE ${role}`);
+        try {
+          await expect(client.query(allocateSql, [tA, invoiceA])).rejects.toThrow(/permission denied/i);
+          await expect(client.query('SELECT * FROM public.invoice_fy_counters')).rejects.toThrow(/permission denied/i);
+        } finally {
+          await client.query('RESET ROLE');
+        }
+      }
+
+      await client.query('SET ROLE service_role');
+      try {
+        await expect(client.query(allocateSql, [tA, invoiceB])).rejects.toThrow(/order not found/i);
+        await expect(client.query(allocateSql, [tA, cancelledInvoice])).rejects.toThrow(/cancelled/i);
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      // Freeze now() in the disposable replay database so the allocator itself
+      // runs across midnight IST while UTC is still March 31.
+      await client.query(`
+        CREATE SCHEMA invoice_test_clock;
+        CREATE FUNCTION invoice_test_clock.now() RETURNS timestamptz LANGUAGE sql STABLE
+          AS $$ SELECT current_setting('invoice_test.now')::timestamptz $$;
+        ALTER FUNCTION public.allocate_order_invoice_number(uuid, uuid)
+          SET search_path = invoice_test_clock, public, pg_catalog, pg_temp;
+      `);
+      const concurrent = new Client({ host: '127.0.0.1', port, user: 'postgres', password: 'postgres', database: 'postgres' });
+      await concurrent.connect();
+      try {
+        const setInvoiceTime = (connection: InstanceType<typeof Client>, time: string) =>
+          connection.query("SELECT set_config('invoice_test.now', $1, false)", [time]);
+        await setInvoiceTime(client, '2027-03-31T18:29:59Z');
+        await setInvoiceTime(concurrent, '2027-03-31T18:29:59Z');
+
+        const issued = { invoice_number: 'INV/26-27/0001', invoice_fy: '26-27' };
+        const first = await Promise.all([
+          client.query(allocateSql, [tA, invoiceA]),
+          concurrent.query(allocateSql, [tA, invoiceA]),
+        ]);
+        expect(first.map((result) => result.rows[0])).toEqual([issued, issued]);
+        expect((await client.query(allocateSql, [tB, invoiceB])).rows).toEqual([issued]);
+
+        const invoiceA2 = await invoiceOrder(tA);
+        const invoiceA3 = await invoiceOrder(tA);
+        const distinct = await Promise.all([
+          client.query(allocateSql, [tA, invoiceA2]),
+          concurrent.query(allocateSql, [tA, invoiceA3]),
+        ]);
+        expect(distinct.map((result) => result.rows[0].invoice_number).sort())
+          .toEqual(['INV/26-27/0002', 'INV/26-27/0003']);
+
+        await setInvoiceTime(client, '2027-03-31T18:30:00Z');
+        const aprilInvoice = await invoiceOrder(tA);
+        expect((await client.query(allocateSql, [tA, aprilInvoice])).rows).toEqual([
+          { invoice_number: 'INV/27-28/0001', invoice_fy: '27-28' },
+        ]);
+        expect((await client.query(allocateSql, [tA, invoiceA])).rows).toEqual([issued]);
+        const original = await client.query(
+          'SELECT invoice_issued_at FROM public.orders WHERE id = $1',
+          [invoiceA],
+        );
+        expect(original.rows[0].invoice_issued_at.toISOString()).toBe('2027-03-31T18:29:59.000Z');
+
+        await client.query(
+          "UPDATE public.invoice_fy_counters SET last_serial = 9999 WHERE restaurant_id = $1 AND invoice_fy = '27-28'",
+          [tA],
+        );
+        expect((await client.query(allocateSql, [tA, await invoiceOrder(tA)])).rows).toEqual([
+          { invoice_number: 'INV/27-28/10000', invoice_fy: '27-28' },
+        ]);
+      } finally {
+        await concurrent.end();
+        await client.query(`
+          ALTER FUNCTION public.allocate_order_invoice_number(uuid, uuid) SET search_path = public, pg_temp;
+          DROP SCHEMA invoice_test_clock CASCADE;
+        `);
+      }
+
       // The legacy settlement increment is documented as legacy-only.
       const settlementDescription = await client.query<{ description: string | null }>(
         `SELECT obj_description(p.oid, 'pg_proc') AS description

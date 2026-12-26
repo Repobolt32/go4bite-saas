@@ -168,6 +168,13 @@ describe('buildBill pickup code', () => {
 });
 
 describe('buildBill', () => {
+  it('prints the allocated invoice number in the bill header', () => {
+    const p = makePrinterStub();
+    buildBill(p, { ...dto, invoiceNo: 'INV/26-27/0001' });
+    expect(p.calls).toContain('println:Invoice No: INV/26-27/0001');
+    expect(p.calls.some((c) => c.startsWith('println:Bill No:'))).toBe(false);
+  });
+
   it('prints a TAX INVOICE with FSSAI, GSTIN, GST split and grand total', () => {
     const p = makePrinterStub();
     buildBill(p, dto);
@@ -205,6 +212,7 @@ describe('buildBill', () => {
   it('prints a plain RECEIPT with no tax rows when taxEnabled is false', () => {
     const p = makePrinterStub();
     buildBill(p, { ...dto, taxAmount: undefined, restaurant: { ...dto.restaurant, taxEnabled: false } });
+    expect(p.calls.some((c) => c.startsWith('println:Bill No: #142   Date: '))).toBe(true);
     expect(p.calls).toContain('println:RECEIPT');
     expect(p.calls.some((c) => c.includes('CGST'))).toBe(false);
     expect(p.calls.some((c) => c.includes('Taxable Value'))).toBe(false);

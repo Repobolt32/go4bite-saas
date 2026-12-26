@@ -8,13 +8,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // @ts-ignore CJS module outside src
 const { buildBill } = require('../../../electron/printer/bill.js');
 
-const db = vi.hoisted(() => ({ from: vi.fn() }));
+const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 const authMocks = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
-const credsMocks = vi.hoisted(() => ({ getDeploymentTenantId: vi.fn() }));
 
-vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
+vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: db }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
-vi.mock('@/lib/razorpayCredentials', () => ({ getDeploymentTenantId: credsMocks.getDeploymentTenantId }));
 vi.mock('@/lib/logger', () => ({
   logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
 }));
@@ -83,18 +81,18 @@ const profileRow = {
 };
 
 function mockTables(order: Partial<typeof orderRow> | null) {
-  db.from.mockImplementation((table: string) => ({
-    select: () => ({
-      eq: () => ({
-        maybeSingle: async () => ({ data: table === 'orders' ? (order ?? null) : profileRow, error: null }),
-      }),
-    }),
-  }));
+  db.from.mockImplementation((table: string) => {
+    const query = {
+      eq: () => query,
+      maybeSingle: async () => ({ data: table === 'orders' ? order : profileRow, error: null }),
+    };
+    return { select: () => query };
+  });
 }
 
 beforeEach(() => {
-  authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true });
-  credsMocks.getDeploymentTenantId.mockReset().mockResolvedValue(TENANT);
+  authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true, session: { tenantId: TENANT } });
+  db.rpc.mockReset().mockResolvedValue({ data: [{ invoice_number: 'INV/26-27/0001' }], error: null });
   db.from.mockReset();
 });
 

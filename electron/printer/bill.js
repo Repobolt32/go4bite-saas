@@ -52,7 +52,12 @@ function buildBill(printer, dto, width = 48) {
   printer.println(taxed ? 'TAX INVOICE' : 'RECEIPT');
   printer.drawLine();
 
-  printer.println(`Bill No: ${dto.orderNo}   Date: ${formatDateTime(dto.createdAt)}`);
+  if (dto.invoiceNo) {
+    printer.println(`Invoice No: ${dto.invoiceNo}`);
+    printer.println(`Order No: ${dto.orderNo}   Date: ${formatDateTime(dto.createdAt)}`);
+  } else {
+    printer.println(`Bill No: ${dto.orderNo}   Date: ${formatDateTime(dto.createdAt)}`);
+  }
   if (dto.customerName) printer.println(`Customer: ${dto.customerName}`);
   if (dto.customerAddress) printer.println(`Addr: ${dto.customerAddress}`);
   printer.drawLine();

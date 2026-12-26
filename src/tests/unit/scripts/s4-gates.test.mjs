@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -250,5 +251,33 @@ describe('S4-10 reserved-slug gate', () => {
     ]) {
       expect(script).toContain(name);
     }
+  });
+});
+
+describe('D1 invoice tenant gates', () => {
+  it('accepts scoped counter reads and allocator calls and rejects unscoped ones', () => {
+    const root = fixture({});
+    const repo = process.cwd();
+    cpSync(join(repo, 'src'), join(root, 'src'), { recursive: true });
+    cpSync(join(repo, 'supabase/migrations'), join(root, 'supabase/migrations'), { recursive: true });
+
+    const source = join(root, 'src/invoiceGateFixture.ts');
+    const gate = join(repo, 'scripts/check-tenant-scoping.mjs');
+    const runGate = () => spawnSync(process.execPath, [gate], { cwd: root, encoding: 'utf8' });
+    writeFileSync(source, `
+      supabaseAdmin.from('invoice_fy_counters').select('*').eq('restaurant_id', tenantId);
+      supabaseAdmin.rpc('allocate_order_invoice_number', { p_order_id: orderId, p_restaurant_id: tenantId });
+    `);
+    const scoped = runGate();
+    expect(scoped.status, scoped.stderr).toBe(0);
+
+    writeFileSync(source, `
+      supabaseAdmin.from('invoice_fy_counters').select('*');
+      supabaseAdmin.rpc('allocate_order_invoice_number', { p_order_id: orderId });
+    `);
+    const unscoped = runGate();
+    expect(unscoped.status).toBe(1);
+    expect(unscoped.stderr).toContain('invoiceGateFixture.ts:2 (invoice_fy_counters)');
+    expect(unscoped.stderr).toContain('invoiceGateFixture.ts:3 (allocate_order_invoice_number)');
   });
 });
