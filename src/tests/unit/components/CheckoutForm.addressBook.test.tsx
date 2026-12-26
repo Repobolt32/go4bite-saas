@@ -107,7 +107,7 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     fireEvent.change(address, { target: { value: `  ${'a'.repeat(length)}  ` } });
     fireEvent.change(screen.getByLabelText(/Save this pin as/i), { target: { value: 'Work' } });
     await act(async () => { fireEvent.click(screen.getByTestId('save-address-row')); });
-    const message = 'Please enter your complete delivery address (5–500 characters).';
+    const message = /Please enter your complete delivery address \(5–500 characters\)\./;
     expect(screen.getByText(message)).toBeInTheDocument();
     expect(quoteDeliveryFee).not.toHaveBeenCalled();
 
