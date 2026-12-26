@@ -8,13 +8,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // @ts-ignore CJS module outside src
 const { buildBill } = require('../../../electron/printer/bill.js');
 
-const db = vi.hoisted(() => ({ from: vi.fn() }));
+const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 const authMocks = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
-const credsMocks = vi.hoisted(() => ({ getDeploymentTenantId: vi.fn() }));
 
-vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
+vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: db }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
-vi.mock('@/lib/razorpayCredentials', () => ({ getDeploymentTenantId: credsMocks.getDeploymentTenantId }));
 vi.mock('@/lib/logger', () => ({
   logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
 }));
@@ -62,7 +60,9 @@ function paymentLines(d: object): string[] {
       c === 'println:Pay on Delivery' ||
       c === 'println:Paid Online' ||
       c === 'println:Payment Pending' ||
-      c === 'println:PAID'
+      c === 'println:COD - COLLECT CASH' ||
+      c === 'println:PAID' ||
+      c === 'println:PAYMENT PENDING'
   );
 }
 
@@ -83,46 +83,46 @@ const profileRow = {
 };
 
 function mockTables(order: Partial<typeof orderRow> | null) {
-  db.from.mockImplementation((table: string) => ({
-    select: () => ({
-      eq: () => ({
-        maybeSingle: async () => ({ data: table === 'orders' ? (order ?? null) : profileRow, error: null }),
-      }),
-    }),
-  }));
+  db.from.mockImplementation((table: string) => {
+    const query = {
+      eq: () => query,
+      maybeSingle: async () => ({ data: table === 'orders' ? order : profileRow, error: null }),
+    };
+    return { select: () => query };
+  });
 }
 
 beforeEach(() => {
-  authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true });
-  credsMocks.getDeploymentTenantId.mockReset().mockResolvedValue(TENANT);
+  authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true, session: { tenantId: TENANT } });
+  db.rpc.mockReset().mockResolvedValue({ data: [{ invoice_number: 'INV/26-27/0001' }], error: null });
   db.from.mockReset();
 });
 
 describe('A. Razorpay payment line', () => {
   it('VC-1 COD always reads Pay on Delivery', () => {
-    expect(paymentLines({ ...dto, paymentMethod: 'cod', paymentStatus: 'pending' })).toEqual(['println:Pay on Delivery']);
+    expect(paymentLines({ ...dto, paymentMethod: 'cod', paymentStatus: 'pending' })).toEqual(['println:COD - COLLECT CASH', 'println:Pay on Delivery']);
   });
 
   it('VC-2 captured online payment reads Paid Online', () => {
-    expect(paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: 'paid' })).toEqual(['println:Paid Online']);
+    expect(paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: 'paid' })).toEqual(['println:PAID', 'println:Paid Online']);
   });
 
   it('VC-3 unconfirmed online payment reads Payment Pending (core bug)', () => {
     const lines = paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: 'pending' });
-    expect(lines).toEqual(['println:Payment Pending']);
+    expect(lines).toEqual(['println:PAYMENT PENDING', 'println:Payment Pending']);
     expect(lines).not.toContain('println:Paid Online');
   });
 
   it('VC-4 failed online payment reads Payment Pending', () => {
     const lines = paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: 'failed' });
-    expect(lines).toEqual(['println:Payment Pending']);
+    expect(lines).toEqual(['println:PAYMENT PENDING', 'println:Payment Pending']);
     expect(lines).not.toContain('println:Paid Online');
   });
 
   it('VC-5 refunded / requires-refund never read Paid Online', () => {
     for (const s of ['requires_refund', 'refunded']) {
       const lines = paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: s });
-      expect(lines).toEqual(['println:Payment Pending']);
+      expect(lines).toEqual(['println:PAYMENT PENDING', 'println:Payment Pending']);
       expect(lines).not.toContain('println:Paid Online');
     }
   });
@@ -130,7 +130,7 @@ describe('A. Razorpay payment line', () => {
   it('VC-6 missing / null / empty status fails safe to Payment Pending', () => {
     for (const s of [undefined, null, '']) {
       const lines = paymentLines({ ...dto, paymentMethod: 'online', paymentStatus: s });
-      expect(lines).toEqual(['println:Payment Pending']);
+      expect(lines).toEqual(['println:PAYMENT PENDING', 'println:Payment Pending']);
       expect(lines).not.toContain('println:Paid Online');
     }
   });
@@ -146,12 +146,12 @@ describe('A. Razorpay payment line', () => {
     mockTables({ ...orderRow, payment_status: 'pending' });
     const pendingRes = await getOrderForPrint(ORDER_ID);
     expect(pendingRes.success).toBe(true);
-    expect(paymentLines(pendingRes.data)).toEqual(['println:Payment Pending']);
+    expect(paymentLines(pendingRes.data)).toEqual(['println:PAYMENT PENDING', 'println:Payment Pending']);
 
     mockTables({ ...orderRow, payment_status: 'paid' });
     const paidRes = await getOrderForPrint(ORDER_ID);
     expect(paidRes.success).toBe(true);
-    expect(paymentLines(paidRes.data)).toEqual(['println:Paid Online']);
+    expect(paymentLines(paidRes.data)).toEqual(['println:PAID', 'println:Paid Online']);
   });
 
   it('VC-9 no overstating artifacts', () => {

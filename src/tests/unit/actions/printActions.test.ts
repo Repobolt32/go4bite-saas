@@ -1,13 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const db = vi.hoisted(() => ({ from: vi.fn() }));
+const db = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
 const authMocks = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
-const credsMocks = vi.hoisted(() => ({ getDeploymentTenantId: vi.fn() }));
 const otpMocks = vi.hoisted(() => ({ decryptPickupOtp: vi.fn() }));
 
-vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
+vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: db }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
-vi.mock('@/lib/razorpayCredentials', () => ({ getDeploymentTenantId: credsMocks.getDeploymentTenantId }));
 vi.mock('@/lib/pickupOtp', () => ({ decryptPickupOtp: otpMocks.decryptPickupOtp }));
 vi.mock('@/lib/logger', () => ({
   logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
@@ -20,6 +18,7 @@ const TENANT = '00000000-0000-0000-0000-0000000000aa';
 
 const orderRow = {
   id: ORDER_ID,
+  tax_amount: null as number | null,
   friendly_id: '142',
   customer_name: 'Shubh Kumar',
   customer_phone: '9876543210',
@@ -45,29 +44,39 @@ function mockTables(
   order: Partial<typeof orderRow> | null,
   profile: typeof profileRow | null,
   codeRow: { code_enc: string; closed_at: string | null } | null = null,
+  rowTenant = TENANT,
+  pickupError: { message: string } | null = null,
 ) {
-  db.from.mockImplementation((table: string) => ({
-    select: () => ({
-      eq: () => ({
-        maybeSingle: async () => ({
-          data:
-            table === 'orders'
-              ? (order ?? null)
-              : table === 'order_pickup_codes'
-                ? codeRow
-                : profile,
-          error: null,
-        }),
-      }),
-    }),
-  }));
+  db.from.mockImplementation((table: string) => {
+    const filters = new Map<string, string>();
+    const query = {
+      eq: (column: string, value: string) => {
+        filters.set(column, value);
+        return query;
+      },
+      maybeSingle: async () => {
+        const matchesTenant = filters.get('restaurant_id') === rowTenant;
+        const matchesOrder = filters.get(table === 'orders' ? 'id' : 'order_id') === ORDER_ID;
+        if (!matchesTenant) return { data: null, error: null };
+        if (table === 'orders') return { data: matchesOrder ? order : null, error: null };
+        if (table === 'order_pickup_codes') {
+          return { data: matchesOrder ? codeRow : null, error: pickupError };
+        }
+        return { data: profile, error: null };
+      },
+    };
+    return { select: () => query };
+  });
 }
 
 beforeEach(() => {
-  authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true });
-  credsMocks.getDeploymentTenantId.mockReset().mockResolvedValue(TENANT);
+  authMocks.verifyAdminSession.mockReset().mockResolvedValue({ success: true, session: { tenantId: TENANT } });
   otpMocks.decryptPickupOtp.mockReset().mockReturnValue('482913');
   db.from.mockReset();
+  db.rpc.mockReset().mockResolvedValue({
+    data: [{ invoice_number: 'INV/26-27/0001', invoice_fy: '26-27' }],
+    error: null,
+  });
 });
 
 describe('getOrderForPrint', () => {
@@ -88,6 +97,45 @@ describe('getOrderForPrint', () => {
     const res = await getOrderForPrint(ORDER_ID);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/cancelled/i);
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it('refuses another tenant’s order', async () => {
+    mockTables(orderRow, profileRow, null, '00000000-0000-0000-0000-0000000000bb');
+    expect(await getOrderForPrint(ORDER_ID)).toEqual({ success: false, error: 'Order not found' });
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it('allocates an invoice for a default bill using the session tenant', async () => {
+    mockTables(orderRow, profileRow);
+    const res = await getOrderForPrint(ORDER_ID);
+    expect(res.data?.invoiceNo).toBe('INV/26-27/0001');
+    expect(db.rpc).toHaveBeenCalledWith('allocate_order_invoice_number', {
+      p_restaurant_id: TENANT, p_order_id: ORDER_ID,
+    });
+  });
+
+  it.each([
+    { kind: 'bill', tax: 12, enabled: false, expected: 'INV/26-27/0001' },
+    { kind: 'bill', tax: 0, enabled: true, expected: undefined },
+    { kind: 'bill', tax: null, enabled: false, expected: undefined },
+    { kind: 'kot', tax: 12, enabled: true, expected: undefined },
+  ] as const)('returns invoice $expected for $kind with tax $tax and profile tax $enabled',
+    async ({ kind, tax, enabled, expected }) => {
+      mockTables({ ...orderRow, tax_amount: tax }, { ...profileRow, tax_enabled: enabled });
+      const res = await getOrderForPrint(ORDER_ID, kind);
+      expect(res.success).toBe(true);
+      expect(res.data?.invoiceNo).toBe(expected);
+      expect(db.rpc).toHaveBeenCalledTimes(expected ? 1 : 0);
+    },
+  );
+
+  it('refuses to print a tax bill when allocation fails', async () => {
+    mockTables(orderRow, profileRow);
+    db.rpc.mockResolvedValue({ data: null, error: { message: 'allocation failed' } });
+    expect(await getOrderForPrint(ORDER_ID)).toEqual({
+      success: false, error: 'Failed to allocate invoice number',
+    });
   });
 
   it('returns full DTO with parsed items and inclusive subtotal', async () => {
@@ -189,18 +237,7 @@ describe('getOrderForPrint', () => {
   });
 
   it('still prints when the pickup code read fails', async () => {
-    db.from.mockImplementation((table: string) => ({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () =>
-            table === 'orders'
-              ? { data: orderRow, error: null }
-              : table === 'order_pickup_codes'
-                ? { data: null, error: { message: 'boom' } }
-                : { data: profileRow, error: null },
-        }),
-      }),
-    }));
+    mockTables(orderRow, profileRow, null, TENANT, { message: 'boom' });
     const res = await getOrderForPrint(ORDER_ID);
     expect(res.success).toBe(true);
     expect(res.data?.pickupCode).toBeUndefined();
