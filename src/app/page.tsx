@@ -30,7 +30,7 @@ async function resolvePageTenant(): Promise<Tenant> {
 
 async function HomeData({ tenant }: { tenant: Tenant }) {
   const initial = await getHomeMenuData(tenant.id);
-  return <HomeClient initial={initial} />;
+  return <HomeClient tenantId={tenant.id} initial={initial} />;
 }
 
 export default async function Page() {

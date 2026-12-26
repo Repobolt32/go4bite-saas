@@ -20,7 +20,7 @@ const { computeBillMath } = billMath;
 const { buildKOT } = kot;
 const { buildBill } = bill;
 const { testPrint, validateIp } = printService;
-const { row } = format;
+const { formatDateTime, row } = format;
 
 function makePrinterStub() {
   const calls: string[] = [];
@@ -104,7 +104,10 @@ describe('buildKOT', () => {
   it('prints order number, delivery type, items with qty, no prices, and cuts', () => {
     const p = makePrinterStub();
     buildKOT(p, dto);
-    expect(p.calls.some((c) => c.includes('KOT #142'))).toBe(true);
+    expect(p.calls.slice(0, 7)).toEqual([
+      'alignCenter', `println:${formatDateTime(dto.createdAt)}`, 'bold:true', 'doubleHeight',
+      'println:KOT #142', 'normal', 'bold:false',
+    ]);
     expect(p.calls).toContain('println:Delivery');
     expect(p.calls.some((c) => c.includes('Chicken Chilli Dry'))).toBe(true);
     expect(p.calls.some((c) => c.includes('Butter Naan'))).toBe(true);
@@ -115,49 +118,34 @@ describe('buildKOT', () => {
 });
 
 describe('buildKOT pickup code', () => {
-  it('prints the pickup code prominently before the cut', () => {
+  it('prints one double-height pickup code directly below the KOT number', () => {
     const p = makePrinterStub();
     buildKOT(p, { ...dto, pickupCode: '482913' });
-    expect(p.calls).toContain('println:PICKUP CODE: 482913');
-    const code = p.calls.indexOf('println:PICKUP CODE: 482913');
-    const before = p.calls.slice(0, code);
-    expect(before.lastIndexOf('alignCenter')).toBeGreaterThan(before.lastIndexOf('alignLeft'));
-    expect(before).toContain('bold:true');
-    expect(before).toContain('doubleHeight');
-    expect(p.calls.indexOf('normal')).toBeGreaterThan(code);
-    expect(p.calls.indexOf('bold:false')).toBeGreaterThan(code);
-    expect(p.calls.indexOf('cut')).toBeGreaterThan(code);
-    expect(p.calls.filter((c) => c === 'drawLine').length).toBe(2);
+    expect(p.calls.slice(2, 8)).toEqual([
+      'bold:true', 'doubleHeight', 'println:KOT #142', 'println:PICKUP CODE: 482913',
+      'normal', 'bold:false',
+    ]);
+    expect(p.calls.filter((call) => call.startsWith('println:PICKUP CODE:'))).toHaveLength(1);
   });
 
   it('prints no code line when the order has no active code', () => {
     const p = makePrinterStub();
     buildKOT(p, dto);
     expect(p.calls.some((c) => c.includes('PICKUP CODE'))).toBe(false);
-    expect(p.calls.some((c) => c === 'bold:true')).toBe(false);
   });
 });
 
 describe('buildBill pickup code', () => {
-  it('prints the pickup code between the payment line and the footer', () => {
+  it('prints one double-height pickup code in the header before the customer and items', () => {
     const p = makePrinterStub();
     buildBill(p, { ...dto, pickupCode: '482913' });
-    expect(p.calls).toContain('println:PICKUP CODE: 482913');
-    const pay = p.calls.indexOf('println:Paid Online');
     const code = p.calls.indexOf('println:PICKUP CODE: 482913');
-    const before = p.calls.slice(0, code);
-    expect(before.lastIndexOf('alignCenter')).toBeGreaterThan(before.lastIndexOf('alignLeft'));
-    expect(before.lastIndexOf('bold:true')).toBeGreaterThan(before.lastIndexOf('bold:false'));
-    expect(before.lastIndexOf('doubleHeight')).toBeGreaterThan(before.lastIndexOf('normal'));
-    const backLeft = p.calls.indexOf('alignLeft', code);
-    const footer = p.calls.findIndex((c) => c.includes('Thanks & Visit Again'));
-    expect(pay).toBeGreaterThan(-1);
-    expect(code).toBeGreaterThan(pay);
-    expect(p.calls.indexOf('normal', code)).toBeGreaterThan(code);
-    expect(p.calls.indexOf('bold:false', code)).toBeGreaterThan(code);
-    expect(backLeft).toBeGreaterThan(code);
-    expect(footer).toBeGreaterThan(backLeft);
-    expect(p.calls).toContain('cut');
+    expect(code).toBeGreaterThan(1);
+    expect(p.calls.slice(code - 2, code + 3)).toEqual([
+      'bold:true', 'doubleHeight', 'println:PICKUP CODE: 482913', 'normal', 'bold:false',
+    ]);
+    expect(code).toBeLessThan(p.calls.indexOf('println:Customer: Shubh Kumar'));
+    expect(p.calls.filter((call) => call.startsWith('println:PICKUP CODE:'))).toHaveLength(1);
   });
 
   it('prints no code line when the order has no active code', () => {
@@ -168,6 +156,17 @@ describe('buildBill pickup code', () => {
 });
 
 describe('buildBill', () => {
+  it('prints the allocated invoice number in the bill header', () => {
+    const p = makePrinterStub();
+    buildBill(p, { ...dto, invoiceNo: 'INV/26-27/0001' });
+    const invoice = p.calls.indexOf('println:Invoice No: INV/26-27/0001');
+    expect(invoice).toBeGreaterThan(-1);
+    expect(p.calls.slice(invoice + 1, invoice + 4)).toEqual([
+      'bold:true', `println:Order: #142   Date: ${formatDateTime(dto.createdAt)}`, 'bold:false',
+    ]);
+    expect(p.calls.some((c) => c.startsWith('println:Bill No:'))).toBe(false);
+  });
+
   it('prints a TAX INVOICE with FSSAI, GSTIN, GST split and grand total', () => {
     const p = makePrinterStub();
     buildBill(p, dto);
@@ -180,31 +179,29 @@ describe('buildBill', () => {
     expect(p.calls.some((c) => c.includes('CGST 2.5%') && c.includes('11.98'))).toBe(true);
     expect(p.calls.some((c) => c.includes('SGST 2.5%') && c.includes('11.97'))).toBe(true);
     expect(p.calls.some((c) => c.includes('GRAND TOTAL') && c.includes('Rs. 522.95'))).toBe(true);
+    expect(p.calls).toContain(`println:${row('Total Qty', '3')}`);
     expect(p.calls).toContain('println:Paid Online');
     expect(p.calls.some((c) => c.includes('Thanks & Visit Again'))).toBe(true);
     expect(p.calls).toContain('cut');
   });
 
-  it('prints Pay on Delivery for cod and Paid Online only when paid; never a standalone PAID stamp', () => {
-    const cod = makePrinterStub();
-    buildBill(cod, { ...dto, paymentMethod: 'cod' });
-    expect(cod.calls).toContain('println:Pay on Delivery');
-    expect(cod.calls).not.toContain('println:Paid Online');
-    expect(cod.calls.some((c) => c === 'println:PAID')).toBe(false);
-
-    const online = makePrinterStub();
-    buildBill(online, { ...dto, paymentMethod: 'online', paymentStatus: 'paid' });
-    expect(online.calls).toContain('println:Paid Online');
-
-    const pending = makePrinterStub();
-    buildBill(pending, { ...dto, paymentMethod: 'online', paymentStatus: 'pending' });
-    expect(pending.calls).toContain('println:Payment Pending');
-    expect(pending.calls).not.toContain('println:Paid Online');
+  it.each([
+    ['cod', 'pending', 'COD - COLLECT CASH'],
+    ['online', 'paid', 'PAID'],
+    ['online', 'pending', 'PAYMENT PENDING'],
+  ])('prints a bold first-line stamp for %s / %s', (paymentMethod, paymentStatus, stamp) => {
+    const p = makePrinterStub();
+    buildBill(p, { ...dto, paymentMethod, paymentStatus });
+    expect(p.calls.slice(0, 4)).toEqual(['alignCenter', 'bold:true', `println:${stamp}`, 'bold:false']);
   });
 
   it('prints a plain RECEIPT with no tax rows when taxEnabled is false', () => {
     const p = makePrinterStub();
     buildBill(p, { ...dto, taxAmount: undefined, restaurant: { ...dto.restaurant, taxEnabled: false } });
+    const header = `println:Bill No: #142   Date: ${formatDateTime(dto.createdAt)}`;
+    const position = p.calls.indexOf(header);
+    expect(position).toBeGreaterThan(0);
+    expect(p.calls.slice(position - 1, position + 2)).toEqual(['bold:true', header, 'bold:false']);
     expect(p.calls).toContain('println:RECEIPT');
     expect(p.calls.some((c) => c.includes('CGST'))).toBe(false);
     expect(p.calls.some((c) => c.includes('Taxable Value'))).toBe(false);

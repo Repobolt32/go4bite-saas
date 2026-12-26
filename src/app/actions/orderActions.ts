@@ -21,11 +21,11 @@ import { customerSessionAllowsOrder } from '@/lib/customerSession';
 import {
   isValidUUID,
   isValidPhone,
-  isValidAddress,
   isValidQuantity,
   isValidLatLng,
   isWithinOperatingHours,
 } from '@/lib/validation';
+import { DELIVERY_ADDRESS_ERROR, isValidDeliveryAddress } from '@/lib/deliveryAddress';
 import { logger } from '@/lib/logger';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
 import { applyOffers } from '@/lib/offers';
@@ -162,9 +162,9 @@ function validateOrderInput(input: OrderInput): OrderValidationResult {
     logger.warn('[orderValidation] FAILURE: Invalid phone number');
     return { ok: false, error: 'Invalid phone number. Must be a 10-digit number.' };
   }
-  if (!input.delivery_address || !isValidAddress(input.delivery_address)) {
+  if (!isValidDeliveryAddress(input.delivery_address)) {
     logger.warn('[orderValidation] FAILURE: Invalid delivery address');
-    return { ok: false, error: 'Invalid delivery address. Must be between 5 and 500 characters.' };
+    return { ok: false, error: DELIVERY_ADDRESS_ERROR };
   }
   if (!input.items || input.items.length === 0) {
     logger.warn('[orderValidation] FAILURE: Invalid menu items');

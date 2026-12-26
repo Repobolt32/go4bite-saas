@@ -2,12 +2,11 @@
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
-import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 import { isValidUUID } from '@/lib/validation';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { logger } from '@/lib/logger';
 import { decryptPickupOtp } from '@/lib/pickupOtp';
-import type { PrintDTO, PrintItem } from '@/types/print';
+import type { PrintDTO, PrintItem, PrintKind } from '@/types/print';
 
 function parseItems(raw: unknown): PrintItem[] {
   let arr: unknown = raw;
@@ -25,9 +24,10 @@ function parseItems(raw: unknown): PrintItem[] {
   });
 }
 
-export async function getOrderForPrint(orderId: string) {
+export async function getOrderForPrint(orderId: string, kind: PrintKind = 'bill') {
   const auth = await verifyAdminSession();
-  if (!auth.success) return { success: false, error: auth.error };
+  const tenantId = auth.session?.tenantId;
+  if (!auth.success || !tenantId) return { success: false, error: auth.error ?? 'Unauthorized' };
 
   if (!isValidUUID(orderId)) {
     return { success: false, error: 'Invalid order ID' };
@@ -37,6 +37,7 @@ export async function getOrderForPrint(orderId: string) {
     const { data: order, error } = await supabaseAdmin
       .from('orders')
       .select('id, friendly_id, customer_name, customer_phone, delivery_address, items, total_amount, discount_amount, delivery_fee, payment_method, payment_status, order_status, created_at, tax_amount, tax_rate')
+      .eq('restaurant_id', tenantId)
       .eq('id', orderId)
       .maybeSingle();
 
@@ -45,27 +46,31 @@ export async function getOrderForPrint(orderId: string) {
       return { success: false, error: 'Cannot print a cancelled order' };
     }
 
-    let tenantId: string | null = null;
-    try {
-      tenantId = await getDeploymentTenantId();
-    } catch {
-      tenantId = null;
-    }
+    const { data: profile, error: profileError } = await supabaseAdmin
+      .from('restaurant_profile')
+      .select('name, phone, address, city, state, pincode, gstin, tax_enabled, fssai_license, gst_rate, bill_footer')
+      .eq('restaurant_id', tenantId)
+      .maybeSingle();
 
-    let profile: {
-      name: string | null; phone: string | null; address: string | null;
-      city: string | null; state: string | null; pincode: string | null;
-      gstin: string | null; tax_enabled: boolean | null;
-      fssai_license: string | null; gst_rate: number | null; bill_footer: string | null;
-    } | null = null;
-
-    if (tenantId) {
-      const { data } = await supabaseAdmin
-        .from('restaurant_profile')
-        .select('name, phone, address, city, state, pincode, gstin, tax_enabled, fssai_license, gst_rate, bill_footer')
-        .eq('restaurant_id', tenantId)
-        .maybeSingle();
-      profile = data;
+    const taxAmount = order.tax_amount != null ? Number(order.tax_amount) : undefined;
+    const isTaxInvoice = taxAmount !== undefined ? taxAmount > 0 : Boolean(profile?.tax_enabled);
+    let invoiceNo: string | undefined;
+    if (kind === 'bill') {
+      if (taxAmount === undefined && profileError) {
+        logger.error('[getOrderForPrint] failed to read tax settings:', profileError);
+        return { success: false, error: 'Failed to load restaurant tax settings' };
+      }
+      if (isTaxInvoice) {
+        const { data, error: invoiceError } = await supabaseAdmin.rpc('allocate_order_invoice_number', {
+          p_restaurant_id: tenantId,
+          p_order_id: orderId,
+        });
+        invoiceNo = data?.[0]?.invoice_number;
+        if (invoiceError || !invoiceNo) {
+          logger.error('[getOrderForPrint] failed to allocate invoice:', invoiceError);
+          return { success: false, error: 'Failed to allocate invoice number' };
+        }
+      }
     }
 
     const items = parseItems(order.items);
@@ -77,6 +82,7 @@ export async function getOrderForPrint(orderId: string) {
         const { data: codeRow, error: codeErr } = await supabaseAdmin
           .from('order_pickup_codes')
           .select('code_enc, closed_at')
+          .eq('restaurant_id', tenantId)
           .eq('order_id', orderId)
           .maybeSingle();
         if (codeErr) throw new Error(codeErr.message);
@@ -92,6 +98,7 @@ export async function getOrderForPrint(orderId: string) {
 
     const dto: PrintDTO = {
       orderNo: formatFriendlyId(order.friendly_id, order.id),
+      invoiceNo,
       createdAt: order.created_at ?? '',
       customerName: order.customer_name ?? '',
       customerPhone: order.customer_phone ?? '',
@@ -101,7 +108,7 @@ export async function getOrderForPrint(orderId: string) {
       discountAmount: Number(order.discount_amount ?? 0),
       deliveryFee: Number(order.delivery_fee ?? 0),
       totalAmount: Number(order.total_amount ?? 0),
-      taxAmount: order.tax_amount != null ? Number(order.tax_amount) : undefined,
+      taxAmount,
       taxRate: order.tax_rate != null ? Number(order.tax_rate) : undefined,
       paymentMethod: order.payment_method ?? 'online',
       paymentStatus: order.payment_status ?? 'pending',

@@ -21,15 +21,16 @@ describe('printReceipt bridge', () => {
     expect(canPrint()).toBe(false);
   });
 
-  it('forwards kind + DTO to electronAPI.printReceipt', async () => {
+  it.each(['bill', 'kot'] as const)('loads a %s DTO and forwards it to Electron', async (kind) => {
     const api = { printReceipt: vi.fn().mockResolvedValue({ ok: true }) };
     // @ts-expect-error test injection
     window.electronAPI = api;
     mocks.getOrderForPrint.mockResolvedValue({ success: true, data: dto });
 
-    const res = await printReceipt('bill', 'order-1');
+    const res = await printReceipt(kind, 'order-1');
     expect(res).toEqual({ ok: true });
-    expect(api.printReceipt).toHaveBeenCalledWith('bill', dto);
+    expect(mocks.getOrderForPrint).toHaveBeenCalledWith('order-1', kind);
+    expect(api.printReceipt).toHaveBeenCalledWith(kind, dto);
     expect(canPrint()).toBe(true);
   });
 

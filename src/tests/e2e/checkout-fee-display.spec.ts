@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
+import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 import { ensureE2EMenu, SEED_CATEGORIES, SEED_MENU_ITEMS } from './e2eMenuSeed';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -46,13 +47,15 @@ const SAVED_ADDRESS = {
 };
 
 async function seedCheckoutStorage(page: Page) {
+  const tenantId = await getDeploymentTenantId();
+  if (!tenantId) throw new Error('Configure NEXT_PUBLIC_RESTO_ID for checkout fee display tests');
   await page.goto('/');
   await page.evaluate(
-    ({ items, address }) => {
+    ({ items, address, tenantId }) => {
       localStorage.setItem('resto_cart_v2', JSON.stringify(items));
-      localStorage.setItem('resto_addresses_v1', JSON.stringify([address]));
+      localStorage.setItem(`resto_addresses_v1:${tenantId}`, JSON.stringify([address]));
     },
-    { items: FAKE_CART, address: SAVED_ADDRESS },
+    { items: FAKE_CART, address: SAVED_ADDRESS, tenantId },
   );
   await page.goto('/checkout');
   await page.waitForSelector('#customer-name', { timeout: 15000 });

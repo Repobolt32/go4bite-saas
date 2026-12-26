@@ -1,19 +1,25 @@
 import { test, expect } from '@playwright/test';
 import { createE2EClient, ensureE2EMenu } from '../src/tests/e2e/e2eMenuSeed';
+import { getDeploymentTenantId } from '../src/lib/razorpayCredentials';
 
 const BASE_URL = 'http://localhost:3000';
 
+let tenantId: string;
+
 test.beforeAll(async () => {
   await ensureE2EMenu(createE2EClient());
+  const deploymentTenantId = await getDeploymentTenantId();
+  if (!deploymentTenantId) throw new Error('Configure NEXT_PUBLIC_RESTO_ID for checkout address book tests');
+  tenantId = deploymentTenantId;
 });
 
 test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', () => {
   test.beforeEach(async ({ page }) => {
     // Navigate to root, ensure cart has an item, and clear address book before each test
     await page.goto(BASE_URL);
-    await page.evaluate(() => {
-      localStorage.removeItem('resto_addresses_v1');
-      localStorage.removeItem('resto_customer_v1');
+    await page.evaluate((tenantId) => {
+      localStorage.removeItem(`resto_addresses_v1:${tenantId}`);
+      localStorage.removeItem(`resto_customer_v1:${tenantId}`);
       localStorage.setItem(
         'resto_cart_v2',
         JSON.stringify([
@@ -25,16 +31,16 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
           },
         ])
       );
-    });
+    }, tenantId);
   });
 
   // V1: Saved-address book stays consistent with storage (covers #1, #5)
   // Saving the same physical pin twice with two different labels yields exactly ONE card,
   // and survives full reload.
   test('V1: saving twice at the same pin updates label and renders exactly one card surviving reload', async ({ page }) => {
-    await page.evaluate(() => {
+    await page.evaluate((tenantId) => {
       localStorage.setItem(
-        'resto_customer_v1',
+        `resto_customer_v1:${tenantId}`,
         JSON.stringify({
           name: 'Ankit Sharma',
           phone: '9876543210',
@@ -44,7 +50,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
           savedAt: Date.now(),
         })
       );
-    });
+    }, tenantId);
 
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
@@ -70,10 +76,10 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     await expect(cards).toHaveCount(1);
     await expect(cardLabel).toHaveText('Gym');
 
-    // Verify localStorage key resto_addresses_v1 has exactly 1 entry
-    const storedAddresses = await page.evaluate(() => {
-      return JSON.parse(localStorage.getItem('resto_addresses_v1') || '[]');
-    });
+    // Verify the tenant’s saved address book has exactly 1 entry
+    const storedAddresses = await page.evaluate((tenantId) => {
+      return JSON.parse(localStorage.getItem(`resto_addresses_v1:${tenantId}`) || '[]');
+    }, tenantId);
     expect(storedAddresses).toHaveLength(1);
     expect(storedAddresses[0].label).toBe('Gym');
 
@@ -88,9 +94,9 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
   // Confirmed pin but empty address: no save affordance offered.
   // Once typed, affordance appears.
   test('V2: save affordance is hidden when address text is empty and appears once typed', async ({ page }) => {
-    await page.evaluate(() => {
+    await page.evaluate((tenantId) => {
       localStorage.setItem(
-        'resto_customer_v1',
+        `resto_customer_v1:${tenantId}`,
         JSON.stringify({
           name: 'Ankit Sharma',
           phone: '9876543210',
@@ -100,7 +106,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
           savedAt: Date.now(),
         })
       );
-    });
+    }, tenantId);
 
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
@@ -134,9 +140,9 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
   // V3: No conflicting delivery price on one screen (covers #2)
   // Saved address card badge explicitly indicates base fee.
   test('V3: address card badge explicitly labels base fee to avoid conflict with offers', async ({ page }) => {
-    await page.evaluate(() => {
+    await page.evaluate((tenantId) => {
       localStorage.setItem(
-        'resto_addresses_v1',
+        `resto_addresses_v1:${tenantId}`,
         JSON.stringify([
           {
             id: 'addr-cyber',
@@ -149,7 +155,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
           },
         ])
       );
-    });
+    }, tenantId);
 
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
@@ -162,9 +168,9 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
   // V4: Address cards are operable without a mouse (covers #3)
   // Tab to card, select with Enter or Space, visible focus indicator, proper label association
   test('V4: address cards are keyboard operable with proper label htmlFor association', async ({ page }) => {
-    await page.evaluate(() => {
+    await page.evaluate((tenantId) => {
       localStorage.setItem(
-        'resto_addresses_v1',
+        `resto_addresses_v1:${tenantId}`,
         JSON.stringify([
           {
             id: 'addr-k1',
@@ -186,7 +192,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
           },
         ])
       );
-    });
+    }, tenantId);
 
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
@@ -215,9 +221,9 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
 
   // V6: Cross-cutting resilience: corrupt storage does not crash checkout
   test('V6: corrupt localStorage addresses entry does not crash checkout page', async ({ page }) => {
-    await page.evaluate(() => {
-      localStorage.setItem('resto_addresses_v1', '{"malformed": true, broken');
-    });
+    await page.evaluate((tenantId) => {
+      localStorage.setItem(`resto_addresses_v1:${tenantId}`, '{"malformed": true, broken');
+    }, tenantId);
 
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');

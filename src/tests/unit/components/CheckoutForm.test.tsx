@@ -129,7 +129,7 @@ describe('CheckoutForm offers badge (BUG-029)', () => {
       ],
     });
 
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     await screen.findByText(/1 offer applied/);
     expect(screen.queryByText(/2 offers applied/)).toBeNull();
@@ -142,7 +142,7 @@ describe('price-rise consent (F3)', () => {
     localStorage.clear();
     // preset customer cache so formData has lat/lng and fields prefilled
     localStorage.setItem(
-      'resto_customer_v1',
+      'resto_customer_v1:tenant-a',
       JSON.stringify({ name: 'John Doe', phone: '9876543210', address: '123 Test St', lat: 24.79, lng: 85.01, savedAt: Date.now() })
     );
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) } as unknown as Response));
@@ -192,7 +192,7 @@ describe('price-rise consent (F3)', () => {
     }
     (window as unknown as { Razorpay: unknown }).Razorpay = vi.fn(RazorpayMock2) as unknown as typeof window.Razorpay;
 
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     // wait for form to hydrate customer cache
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
@@ -232,7 +232,7 @@ describe('price-rise consent (F3)', () => {
     }
     (window as unknown as { Razorpay: unknown }).Razorpay = vi.fn(RazorpayMock) as unknown as typeof window.Razorpay;
 
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
     const nameInput = screen.getByLabelText(/Full Name/i);
     const phoneInput = screen.getByLabelText(/Phone Number/i);
@@ -271,7 +271,7 @@ describe('price-rise consent (F3)', () => {
     }
     (window as unknown as { Razorpay: unknown }).Razorpay = vi.fn(RazorpayMock2) as unknown as typeof window.Razorpay;
 
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
     const nameInput = screen.getByLabelText(/Full Name/i);
     const phoneInput = screen.getByLabelText(/Phone Number/i);
@@ -294,7 +294,7 @@ describe('price-rise consent (F3)', () => {
     mockGetActiveOffers.mockResolvedValue({ success: true, data: [] });
     (quoteOrder as ReturnType<typeof vi.fn>).mockClear();
     (quoteOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { total_amount: 600, delivery_fee: 0, distance_km: 0, discount_amount: 0 } });
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: /Cash on Delivery/i }));
@@ -310,7 +310,7 @@ describe('price-rise consent (F3)', () => {
     mockGetActiveOffers.mockResolvedValue({ success: true, data: [] });
     (quoteOrder as ReturnType<typeof vi.fn>).mockClear();
     (quoteOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { total_amount: 600, delivery_fee: 0, distance_km: 0, discount_amount: 0 } });
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: /Cash on Delivery/i }));
@@ -330,7 +330,7 @@ describe('price-rise consent (F3)', () => {
     // …but creation-level check finds a different total → modal with real id
     (createOrder as ReturnType<typeof vi.fn>).mockClear();
     (createOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { id: 'order-1', total_amount: 600 } });
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: /Cash on Delivery/i }));

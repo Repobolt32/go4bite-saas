@@ -2,7 +2,15 @@ const { formatDateTime } = require('./format');
 
 function buildKOT(printer, dto, width = 48) {
   printer.alignCenter();
-  printer.println(`${formatDateTime(dto.createdAt)}  KOT ${dto.orderNo}`);
+  printer.println(formatDateTime(dto.createdAt));
+  printer.bold(true);
+  printer.setTextDoubleHeight();
+  printer.println(`KOT ${dto.orderNo}`);
+  if (dto.pickupCode) {
+    printer.println(`PICKUP CODE: ${dto.pickupCode}`);
+  }
+  printer.setTextNormal();
+  printer.bold(false);
   printer.println('Delivery');
   printer.drawLine();
   printer.alignLeft();
@@ -14,14 +22,6 @@ function buildKOT(printer, dto, width = 48) {
     printer.println(`${name.padEnd(nameWidth)}${qty}`);
   }
   printer.drawLine();
-  if (dto.pickupCode) {
-    printer.alignCenter();
-    printer.bold(true);
-    printer.setTextDoubleHeight();
-    printer.println(`PICKUP CODE: ${dto.pickupCode}`);
-    printer.setTextNormal();
-    printer.bold(false);
-  }
   printer.cut();
 }
 

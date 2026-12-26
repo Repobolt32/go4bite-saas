@@ -1,10 +1,10 @@
+import { isValidDeliveryAddress } from '@/lib/deliveryAddress';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   isValidUUID,
   getRestoCoordinates,
   isValidMenuItemId,
   isValidPhone,
-  isValidAddress,
   isValidQuantity,
   isValidLatLng,
 } from '@/lib/validation';
@@ -173,20 +173,20 @@ describe('HUNT-H01: isValidPhone', () => {
   });
 });
 
-describe('HUNT-H02: isValidAddress', () => {
+describe('HUNT-H02: isValidDeliveryAddress', () => {
   it('should return true for valid addresses (5 to 500 chars)', () => {
-    expect(isValidAddress('123 Main St, Apt 4B')).toBe(true);
+    expect(isValidDeliveryAddress('123 Main St, Apt 4B')).toBe(true);
   });
 
   it('should return false for blank or whitespace-only addresses', () => {
-    expect(isValidAddress('')).toBe(false);
-    expect(isValidAddress('    ')).toBe(false);
-    expect(isValidAddress('ab')).toBe(false);
-    expect(isValidAddress(null as unknown as string)).toBe(false);
+    expect(isValidDeliveryAddress('')).toBe(false);
+    expect(isValidDeliveryAddress('    ')).toBe(false);
+    expect(isValidDeliveryAddress('ab')).toBe(false);
+    expect(isValidDeliveryAddress(null as unknown as string)).toBe(false);
   });
 
   it('should return false for overly long addresses (> 500 chars)', () => {
-    expect(isValidAddress('a'.repeat(501))).toBe(false);
+    expect(isValidDeliveryAddress('a'.repeat(501))).toBe(false);
   });
 });
 

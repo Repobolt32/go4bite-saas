@@ -1,3 +1,5 @@
+export type PrintKind = 'kot' | 'bill';
+
 export interface PrintItem {
   name: string;
   price: number;
@@ -20,6 +22,7 @@ export interface PrintRestaurant {
 
 export interface PrintDTO {
   orderNo: string;
+  invoiceNo?: string;
   createdAt: string;
   customerName: string;
   customerPhone: string;

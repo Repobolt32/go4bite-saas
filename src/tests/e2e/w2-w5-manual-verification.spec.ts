@@ -1,3 +1,4 @@
+import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 import { test, expect, type Browser } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
@@ -216,9 +217,11 @@ test.afterAll(async () => {
 test.describe.serial('W2-W5 manual verification', () => {
   test('W2: home banner appears off the customer cache after checkout', async ({ page }) => {
     await setCustomerSession(page, PHONE_BANNER, [orderIds.BANNER]);
-    await page.addInitScript((phone: string) => {
+    const tenantId = await getDeploymentTenantId();
+    if (!tenantId) throw new Error('Configure NEXT_PUBLIC_RESTO_ID for the home banner test');
+    await page.addInitScript(({ phone, tenantId }) => {
       window.localStorage.setItem(
-        'resto_customer_v1',
+        `resto_customer_v1:${tenantId}`,
         JSON.stringify({
           name: 'E2E Checkout',
           phone,
@@ -228,7 +231,7 @@ test.describe.serial('W2-W5 manual verification', () => {
           savedAt: 1700000000000,
         })
       );
-    }, PHONE_BANNER);
+    }, { phone: PHONE_BANNER, tenantId });
 
     await page.goto('/');
     const banner = page.locator('text=Order in Progress');

@@ -19,6 +19,7 @@ const TENANT_TABLES = [
   'batches',
   'categories',
   'customers',
+  'invoice_fy_counters',
   'items',
   'menu_items',
   'offers',
@@ -64,6 +65,7 @@ const RIDER_RPC_SURFACE = /rider|membership|pickup|deliver|dispatch|settle|locat
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
 // later S1/S2 ticket adds its tenant-aware RPC here.
 const TENANT_RPCS = [
+  'allocate_order_invoice_number',
   // S4-08: webhook replay ledger keyed (restaurant_id, event_id).
   'claim_webhook_event',
   'finalize_webhook_event',

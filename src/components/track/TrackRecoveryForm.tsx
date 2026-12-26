@@ -6,6 +6,7 @@ import { requestRecoveryOtp, verifyRecoveryOtp } from '@/app/actions/recoveryAct
 import { readCustomerCache } from '@/lib/customerCache';
 
 export interface TrackRecoveryFormProps {
+  tenantId: string | null;
   enabled?: boolean;
   suggestedPhone?: string;
   resendCooldownSeconds?: number;
@@ -18,6 +19,7 @@ const DEFAULT_SEND_ERROR =
 const DEFAULT_VERIFY_ERROR = 'Invalid or expired code.';
 
 function TrackRecoveryInteractive({
+  tenantId,
   suggestedPhone,
   resendCooldownSeconds = 60,
 }: Omit<TrackRecoveryFormProps, 'enabled'>) {
@@ -33,11 +35,9 @@ function TrackRecoveryInteractive({
 
   useEffect(() => {
     if (hasEditedPhoneRef.current) return;
-    const candidate = suggestedPhone?.trim() || readCustomerCache()?.phone?.trim() || '';
-    if (candidate) {
-      setPhone(candidate);
-    }
-  }, [suggestedPhone]);
+    const candidate = suggestedPhone?.trim() || readCustomerCache(tenantId)?.phone?.trim() || '';
+    setPhone(candidate);
+  }, [suggestedPhone, tenantId]);
 
   const isCoolingDown = cooldown > 0;
   useEffect(() => {
@@ -237,6 +237,7 @@ function TrackRecoveryInteractive({
 
 export default function TrackRecoveryForm({
   enabled = false,
+  tenantId,
   suggestedPhone,
   resendCooldownSeconds = 60,
 }: TrackRecoveryFormProps) {
@@ -254,6 +255,8 @@ export default function TrackRecoveryForm({
 
   return (
     <TrackRecoveryInteractive
+      key={tenantId}
+      tenantId={tenantId}
       suggestedPhone={suggestedPhone}
       resendCooldownSeconds={resendCooldownSeconds}
     />
