@@ -1,12 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import React from 'react';
-import CheckoutForm, {
-  CUSTOMER_CACHE_KEY,
-  LEGACY_PHONE_KEY,
-  isValidCustomerCache,
-  saveCustomerCache,
-} from '@/components/CheckoutForm';
+import CheckoutForm from '@/components/CheckoutForm';
+import { isValidCustomerCache, saveCustomerCache } from '@/lib/customerCache';
+
+const CUSTOMER_CACHE_KEY = 'resto_customer_v1:tenant-a';
+const LEGACY_PHONE_KEY = 'customer_phone';
 
 const mockPush = vi.fn();
 vi.mock('next/navigation', () => ({
@@ -154,11 +153,11 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       savedAt: Date.now(),
     };
     localStorage.setItem(CUSTOMER_CACHE_KEY, JSON.stringify(cached));
-    localStorage.setItem(LEGACY_PHONE_KEY, 'old_phone_to_remove');
+    localStorage.setItem(LEGACY_PHONE_KEY, 'old_phone_to_keep');
 
     let view: ReturnType<typeof render>;
     await act(async () => {
-      view = render(<CheckoutForm />);
+      view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
     // Check prefilled inputs
@@ -179,26 +178,33 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
     // Check map drag pin indicator is shown
     expect(screen.getByText(/Drag the pin to adjust your exact location/i)).toBeInTheDocument();
 
-    // Check legacy key was removed
-    expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBeNull();
+    // Tenant-scoped hydration leaves the legacy key alone
+    expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBe('old_phone_to_keep');
 
     view!.unmount();
   });
 
-  it('mounts with legacy customer_phone only when resto_customer_v1 is absent', async () => {
+  it('leaves contact and address blank when only legacy or another tenant’s cache exists', async () => {
     localStorage.setItem(LEGACY_PHONE_KEY, '9123456789');
+    localStorage.setItem('resto_customer_v1', JSON.stringify({
+      name: 'Legacy Customer', phone: '9123456789', address: '102 Main Street', lat: null, lng: null, savedAt: 1,
+    }));
+    localStorage.setItem('resto_customer_v1:tenant-b', JSON.stringify({
+      name: 'Other Customer', phone: '9876543210', address: '404 Main Street', lat: null, lng: null, savedAt: 1,
+    }));
 
     let view: ReturnType<typeof render>;
     await act(async () => {
-      view = render(<CheckoutForm />);
+      view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
     const phoneInput = screen.getByLabelText(/Phone Number/i) as HTMLInputElement;
     const nameInput = screen.getByLabelText(/Full Name/i) as HTMLInputElement;
 
-    expect(phoneInput.value).toBe('9123456789');
+    expect(phoneInput.value).toBe('');
+    expect(screen.getByLabelText(/Complete Delivery Address/i)).toHaveValue('');
     expect(nameInput.value).toBe('');
-    expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBeNull();
+    expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBe('9123456789');
 
     view!.unmount();
   });
@@ -208,7 +214,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
 
     let view: ReturnType<typeof render>;
     await act(async () => {
-      view = render(<CheckoutForm />);
+      view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
     expect(localStorage.getItem(CUSTOMER_CACHE_KEY)).toBeNull();
@@ -234,7 +240,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
 
     let view: ReturnType<typeof render>;
     await act(async () => {
-      view = render(<CheckoutForm />);
+      view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
     expect(localStorage.getItem(CUSTOMER_CACHE_KEY)).toBeNull();
@@ -245,7 +251,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
     view!.unmount();
   });
 
-  it('writes cache on successful COD order: saves payload, excludes payment data, removes old customer_phone', async () => {
+  it('writes cache on successful COD order: saves payload, excludes payment data and leaves the legacy phone alone', async () => {
     mockCreateOrder.mockResolvedValueOnce({
       success: true,
       data: { id: 'order-cod-test-1' },
@@ -265,7 +271,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
 
     let view: ReturnType<typeof render>;
     await act(async () => {
-      view = render(<CheckoutForm />);
+      view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
     // Update name and address
@@ -303,15 +309,14 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
     expect(saved.payment_method).toBeUndefined();
     expect(saved.amount).toBeUndefined();
 
-    // Verify old customer_phone key is removed
-    expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBeNull();
+    expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBe('old-legacy-999');
 
     view!.unmount();
   });
 
   it('saveCustomerCache does not write when phone or address is empty', () => {
     localStorage.clear();
-    saveCustomerCache({
+    saveCustomerCache('tenant-a', {
       name: 'No Phone',
       phone: '',
       address: 'Valid Address',
@@ -320,7 +325,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
     });
     expect(localStorage.getItem(CUSTOMER_CACHE_KEY)).toBeNull();
 
-    saveCustomerCache({
+    saveCustomerCache('tenant-a', {
       name: 'No Address',
       phone: '9876543210',
       address: '   ',
@@ -369,7 +374,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
 
     let view: ReturnType<typeof render>;
     await act(async () => {
-      view = render(<CheckoutForm />);
+      view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
     const form = screen.getByRole('button', { name: /Pay & Order/i }).closest('form')!;
@@ -446,7 +451,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
 
     let view: ReturnType<typeof render>;
     await act(async () => {
-      view = render(<CheckoutForm />);
+      view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
     const form = screen.getByRole('button', { name: /Pay & Order/i }).closest('form')!;

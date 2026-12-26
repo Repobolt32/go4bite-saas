@@ -18,7 +18,8 @@ vi.mock('@/app/actions/recoveryActions', () => ({
 }));
 
 import TrackRecoveryForm from '@/components/track/TrackRecoveryForm';
-import { CUSTOMER_CACHE_KEY } from '@/lib/customerCache';
+
+const CUSTOMER_CACHE_KEY = 'resto_customer_v1:tenant-a';
 
 const AUTH_LEAK_RE = /unauthorized|session|cookie|jwt|token|login|missing|\bsms\b/i;
 
@@ -48,7 +49,7 @@ describe('TrackRecoveryForm', () => {
 
   describe('VC-S7: flag off (enabled=false / omitted)', () => {
     it('renders static guidance with zero inputs, buttons, or forms when prop is omitted', () => {
-      const { container } = render(<TrackRecoveryForm />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" />);
 
       expect(screen.getByText(/can't see your order\?/i)).toBeInTheDocument();
       expect(screen.getByText(/device you ordered from/i)).toBeInTheDocument();
@@ -60,7 +61,7 @@ describe('TrackRecoveryForm', () => {
     });
 
     it('renders static guidance with zero inputs, buttons, or forms when enabled={false}', () => {
-      const { container } = render(<TrackRecoveryForm enabled={false} suggestedPhone="9123456789" />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" enabled={false} suggestedPhone="9123456789" />);
 
       expect(screen.getByText(/device you ordered from/i)).toBeInTheDocument();
       expect(container.querySelectorAll('input')).toHaveLength(0);
@@ -71,7 +72,7 @@ describe('TrackRecoveryForm', () => {
 
   describe('VC-S3: flag on (enabled=true) idle -> phone step', () => {
     it('shows "Can\'t see your order?" and "Find my orders" button with zero inputs on idle', () => {
-      const { container } = render(<TrackRecoveryForm enabled />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
 
       expect(screen.getByText(/can't see your order\?/i)).toBeInTheDocument();
       const findBtn = screen.getByRole('button', { name: /find my orders/i });
@@ -82,10 +83,20 @@ describe('TrackRecoveryForm', () => {
       expect(container.textContent).not.toMatch(AUTH_LEAK_RE);
     });
 
+    it('leaves the phone blank for a tenant without a cache', () => {
+      seedCustomerCache('9123456789');
+      localStorage.setItem('customer_phone', '9876543210');
+
+      render(<TrackRecoveryForm tenantId="tenant-b" enabled />);
+      fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
+
+      expect(screen.getByLabelText(/phone number/i)).toHaveValue('');
+    });
+
     it('clicking "Find my orders" reveals tel input prefilled from localStorage cache, WhatsApp notice, and send button without auto-sending', () => {
       seedCustomerCache('9123456789');
 
-      const { container } = render(<TrackRecoveryForm enabled />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
 
       const phoneInput = screen.getByLabelText(/phone number/i) as HTMLInputElement;
@@ -102,7 +113,7 @@ describe('TrackRecoveryForm', () => {
     it('prefers suggestedPhone over localStorage cache when provided', () => {
       seedCustomerCache('9111111111');
 
-      render(<TrackRecoveryForm enabled suggestedPhone="9876500000" />);
+      render(<TrackRecoveryForm tenantId="tenant-a" enabled suggestedPhone="9876500000" />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
 
       const phoneInput = screen.getByLabelText(/phone number/i) as HTMLInputElement;
@@ -117,7 +128,7 @@ describe('TrackRecoveryForm', () => {
         error: "Couldn't send a WhatsApp code. Try again or call the restaurant.",
       });
 
-      const { container } = render(<TrackRecoveryForm enabled />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
 
       const phoneInput = screen.getByLabelText(/phone number/i);
@@ -140,7 +151,7 @@ describe('TrackRecoveryForm', () => {
     it('advances to code step on success and does NOT auto-submit when 6 digits are typed', async () => {
       mockRequestRecoveryOtp.mockResolvedValue({ success: true });
 
-      const { container } = render(<TrackRecoveryForm enabled />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
 
       fireEvent.change(screen.getByLabelText(/phone number/i), {
@@ -165,7 +176,7 @@ describe('TrackRecoveryForm', () => {
       vi.useFakeTimers();
       mockRequestRecoveryOtp.mockResolvedValue({ success: true });
 
-      render(<TrackRecoveryForm enabled />);
+      render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
 
       fireEvent.change(screen.getByLabelText(/phone number/i), {
@@ -215,7 +226,7 @@ describe('TrackRecoveryForm', () => {
         error: 'Invalid or expired code.',
       });
 
-      render(<TrackRecoveryForm enabled />);
+      render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
       fireEvent.change(screen.getByLabelText(/phone number/i), {
         target: { value: '9123456789' },
@@ -247,7 +258,7 @@ describe('TrackRecoveryForm', () => {
           })
       );
 
-      render(<TrackRecoveryForm enabled />);
+      render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
       fireEvent.change(screen.getByLabelText(/phone number/i), {
         target: { value: '9123456789' },
@@ -289,7 +300,7 @@ describe('TrackRecoveryForm', () => {
         ],
       });
 
-      render(<TrackRecoveryForm enabled />);
+      render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
       fireEvent.change(screen.getByLabelText(/phone number/i), {
         target: { value: '9123456789' },
@@ -310,7 +321,7 @@ describe('TrackRecoveryForm', () => {
       mockRequestRecoveryOtp.mockResolvedValue({ success: true });
       mockVerifyRecoveryOtp.mockResolvedValue({ success: true, data: [] });
 
-      const { container } = render(<TrackRecoveryForm enabled />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
       fireEvent.change(screen.getByLabelText(/phone number/i), {
         target: { value: '9123456789' },
@@ -334,7 +345,7 @@ describe('TrackRecoveryForm', () => {
         error: 'Invalid or expired code.',
       });
 
-      const { container } = render(<TrackRecoveryForm enabled />);
+      const { container } = render(<TrackRecoveryForm tenantId="tenant-a" enabled />);
       fireEvent.click(screen.getByRole('button', { name: /find my orders/i }));
       fireEvent.change(screen.getByLabelText(/phone number/i), {
         target: { value: '9123456789' },

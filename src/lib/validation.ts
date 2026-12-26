@@ -56,15 +56,6 @@ export function isValidPhone(phone: unknown): phone is string {
 }
 
 /**
- * Validates delivery address length and non-blank content (HUNT-H02).
- */
-export function isValidAddress(address: unknown): address is string {
-  if (typeof address !== 'string') return false;
-  const trimmed = address.trim();
-  return trimmed.length >= 5 && trimmed.length <= 500;
-}
-
-/**
  * Validates order item quantity: finite integer between 1 and 20 (HUNT-H03).
  */
 export function isValidQuantity(qty: unknown): qty is number {

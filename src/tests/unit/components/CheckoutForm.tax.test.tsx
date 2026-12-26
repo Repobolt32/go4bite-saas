@@ -132,7 +132,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
     });
 
     const { default: CheckoutForm } = await import('@/components/CheckoutForm');
-    render(<CheckoutForm feeConfig={TAX_FEE_CONFIG} />);
+    render(<CheckoutForm tenantId="tenant-a" feeConfig={TAX_FEE_CONFIG} />);
 
     await waitFor(() => {
       expect(screen.getByText('GST (5%)')).toBeInTheDocument();
@@ -151,7 +151,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
     });
 
     const { default: CheckoutForm } = await import('@/components/CheckoutForm');
-    render(<CheckoutForm feeConfig={TAX_FEE_CONFIG} />);
+    render(<CheckoutForm tenantId="tenant-a" feeConfig={TAX_FEE_CONFIG} />);
 
     await waitFor(() => {
       expect(screen.getByText('Bill Details')).toBeInTheDocument();
@@ -170,7 +170,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
     });
 
     localStorage.setItem(
-      'resto_customer_v1',
+      'resto_customer_v1:tenant-a',
       JSON.stringify({
         name: 'Test Customer',
         phone: '9876543210',
@@ -181,7 +181,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
       })
     );
     localStorage.setItem(
-      'resto_addresses_v1',
+      'resto_addresses_v1:tenant-a',
       JSON.stringify([
         {
           id: 'addr-1',
@@ -196,7 +196,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
     );
 
     const { default: CheckoutForm } = await import('@/components/CheckoutForm');
-    render(<CheckoutForm feeConfig={TAX_FEE_CONFIG} />);
+    render(<CheckoutForm tenantId="tenant-a" feeConfig={TAX_FEE_CONFIG} />);
 
     await waitFor(() => {
       expect(screen.getByText('GRAND TOTAL')).toBeInTheDocument();
@@ -261,7 +261,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
 
     vi.resetModules();
     const { default: CheckoutFormUnset } = await import('@/components/CheckoutForm');
-    render(<CheckoutFormUnset feeConfig={TAX_FEE_CONFIG} />);
+    render(<CheckoutFormUnset tenantId="tenant-a" feeConfig={TAX_FEE_CONFIG} />);
 
     await waitFor(() => {
       expect(mocks.mockGetCheckoutBootstrap).toHaveBeenCalled();
@@ -286,7 +286,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
 
     vi.resetModules();
     const { default: CheckoutFormSet } = await import('@/components/CheckoutForm');
-    render(<CheckoutFormSet feeConfig={TAX_FEE_CONFIG} />);
+    render(<CheckoutFormSet tenantId="tenant-a" feeConfig={TAX_FEE_CONFIG} />);
     await screen.findByText('Cash on Delivery');
   });
 
@@ -302,7 +302,7 @@ describe('CheckoutForm Tax & Parity (VC-3, VC-4, VC-5)', () => {
     });
 
     const { default: CheckoutForm } = await import('@/components/CheckoutForm');
-    render(<CheckoutForm feeConfig={TAX_FEE_CONFIG} />);
+    render(<CheckoutForm tenantId="tenant-a" feeConfig={TAX_FEE_CONFIG} />);
 
     await waitFor(() => {
       expect(screen.getByText('GST (5%)')).toBeInTheDocument();

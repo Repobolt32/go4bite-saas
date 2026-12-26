@@ -10,13 +10,11 @@ import { logger } from '@/lib/logger';
 import { readCustomerCache } from '@/lib/customerCache';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 
-export default function LiveOrderBanner() {
+export default function LiveOrderBanner({ tenantId }: { tenantId: string }) {
     const [activeOrder, setActiveOrder] = useState<OrderSummary | null>(null);
 
     useEffect(() => {
-        // readCustomerCache returns the current cache phone and falls back to
-        // (and migrates) the legacy customer_phone key internally.
-        const phone = readCustomerCache()?.phone;
+        const phone = readCustomerCache(tenantId)?.phone;
         if (!phone) return;
 
         let cancelled = false;
@@ -41,7 +39,7 @@ export default function LiveOrderBanner() {
             cancelled = true;
             clearInterval(interval);
         };
-    }, []);
+    }, [tenantId]);
 
     if (!activeOrder) return null;
 

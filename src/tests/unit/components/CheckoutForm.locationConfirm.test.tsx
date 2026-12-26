@@ -124,7 +124,7 @@ describe('CheckoutForm unconfirmed fallback location (biz-logic)', () => {
   });
 
   it('geo-denied fallback shows the map so the customer can drag the pin (no dead end)', async () => {
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Detect Location' }));
 
@@ -139,7 +139,7 @@ describe('CheckoutForm unconfirmed fallback location (biz-logic)', () => {
   });
 
   it('an unconfirmed fallback pin can never reach createOrder (no wrong-pin orders)', async () => {
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Detect Location' }));
 

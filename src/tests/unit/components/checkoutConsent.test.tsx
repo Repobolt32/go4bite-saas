@@ -111,7 +111,7 @@ describe('Task 3.2 (component): CheckoutForm WhatsApp consent checkbox', { timeo
   });
 
   it('renders opt-in checkbox and is unchecked by default with default label', () => {
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     const checkbox = screen.getByRole('checkbox', { name: /send order updates & tracking link via whatsapp/i });
     expect(checkbox).toBeInTheDocument();
@@ -124,7 +124,7 @@ describe('Task 3.2 (component): CheckoutForm WhatsApp consent checkbox', { timeo
   });
 
   it('updates the label dynamically with the customer phone number', () => {
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     const phoneInput = screen.getByPlaceholderText('9876543210');
     fireEvent.change(phoneInput, { target: { value: '9876543210' } });
@@ -143,7 +143,7 @@ describe('Task 3.2 (component): CheckoutForm WhatsApp consent checkbox', { timeo
   });
 
   it('clicking checkbox toggles checked state', () => {
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     const checkbox = screen.getByRole('checkbox', { name: /send order updates & tracking link via whatsapp/i });
     expect(checkbox).not.toBeChecked();
@@ -156,7 +156,7 @@ describe('Task 3.2 (component): CheckoutForm WhatsApp consent checkbox', { timeo
   });
 
   it('associates the label with the checkbox via htmlFor / id so clicking label toggles checkbox', () => {
-    render(<CheckoutForm />);
+    render(<CheckoutForm tenantId="tenant-a" />);
 
     const checkbox = screen.getByRole('checkbox', { name: /send order updates & tracking link via whatsapp/i });
     const label = screen.getByText('Send order updates & tracking link via WhatsApp');

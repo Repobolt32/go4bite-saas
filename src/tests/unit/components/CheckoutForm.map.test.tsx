@@ -135,7 +135,7 @@ describe('CheckoutForm map lifecycle', () => {
     FakeMarker.instances.length = 0;
     localStorage.clear();
     localStorage.setItem(
-      'resto_customer_v1',
+      'resto_customer_v1:tenant-a',
       JSON.stringify({
         name: 'John Doe',
         phone: '9876543210',
@@ -172,7 +172,7 @@ describe('CheckoutForm map lifecycle', () => {
   });
 
   it('constructs the map once and only recenters on pin moves', async () => {
-    const { unmount } = render(<CheckoutForm />);
+    const { unmount } = render(<CheckoutForm tenantId="tenant-a" />);
 
     await waitFor(() => expect(mapCtor).toHaveBeenCalledTimes(1));
     const map = mapCtor.mock.results[0].value as FakeMap;

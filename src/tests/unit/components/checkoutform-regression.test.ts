@@ -112,7 +112,7 @@ describe('BUG-063: Checkout Razorpay-readiness hydration mismatch', () => {
     const CheckoutForm = mod.default;
     let renderResult: ReturnType<typeof render> | null = null;
     await act(async () => {
-      renderResult = render(React.createElement(CheckoutForm));
+      renderResult = render(React.createElement(CheckoutForm, { tenantId: 'tenant-a' }));
     });
     // After mount, effect should have run and button may become enabled, but we check that initial deterministic false was used
     // The pay button should be disabled until effect sets ready - we check source already guarantees false initial
@@ -127,7 +127,7 @@ describe('BUG-063: Checkout Razorpay-readiness hydration mismatch', () => {
 describe('BUG-064: Stale mapInstanceRef reuse', () => {
   it('does not construct a map when the Maps script is unavailable', async () => {
     localStorage.setItem(
-      'resto_customer_v1',
+      'resto_customer_v1:tenant-a',
       JSON.stringify({
         name: 'John Doe',
         phone: '9876543210',
@@ -144,7 +144,7 @@ describe('BUG-064: Stale mapInstanceRef reuse', () => {
       const CheckoutForm = mod.default;
       let renderResult: ReturnType<typeof render> | null = null;
       await act(async () => {
-        renderResult = render(React.createElement(CheckoutForm));
+        renderResult = render(React.createElement(CheckoutForm, { tenantId: 'tenant-a' }));
       });
 
       await waitFor(() => expect(warn).toHaveBeenCalledWith('Google Maps API not loaded yet.'));
@@ -152,7 +152,7 @@ describe('BUG-064: Stale mapInstanceRef reuse', () => {
       renderResult!.unmount();
     } finally {
       warn.mockRestore();
-      localStorage.removeItem('resto_customer_v1');
+      localStorage.removeItem('resto_customer_v1:tenant-a');
     }
   });
 });

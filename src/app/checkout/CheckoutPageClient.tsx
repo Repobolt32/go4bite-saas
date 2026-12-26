@@ -9,9 +9,11 @@ import LicenseLock from '@/components/LicenseLock';
 import { getPublicLicenseState } from '@/app/actions/licenseActions';
 
 export default function CheckoutPageClient({
+  tenantId,
   restoCoords,
   feeConfig,
 }: {
+  tenantId: string | null;
   restoCoords: { lat: number; lng: number } | null;
   feeConfig: import('@/lib/deliveryFee').DeliveryFeeConfig | null;
 }) {
@@ -56,7 +58,7 @@ export default function CheckoutPageClient({
         </section>
 
         <section>
-          <CheckoutForm restoCoords={restoCoords} feeConfig={feeConfig} />
+          <CheckoutForm key={tenantId} tenantId={tenantId} restoCoords={restoCoords} feeConfig={feeConfig} />
         </section>
       </main>
 

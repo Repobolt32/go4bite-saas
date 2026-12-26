@@ -12,6 +12,7 @@ import {
   isRecoveryOtpEnabled,
 } from '@/lib/recoveryOtp';
 import { getRequestTenant } from '@/lib/requestTenant';
+import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 
 export default async function TrackPage() {
   const requestTenant = await getRequestTenant();
@@ -44,6 +45,13 @@ export default async function TrackPage() {
     }
   }
 
+  const recoveryEnabled = isRecoveryOtpEnabled();
+  const tenantId = requestTenant.kind === 'path'
+    ? requestTenant.tenant.id
+    : requestTenant.kind === 'apex' && recoveryEnabled
+      ? await getDeploymentTenantId().catch(() => null)
+      : null;
+
   return (
     <div className="customer-type min-h-screen bg-gray-50 flex flex-col">
       <Header variant="light" />
@@ -67,7 +75,8 @@ export default async function TrackPage() {
           </Link>
 
           <TrackRecoveryForm
-            enabled={isRecoveryOtpEnabled()}
+            tenantId={tenantId}
+            enabled={recoveryEnabled}
             resendCooldownSeconds={getRecoveryResendCooldownSeconds()}
           />
 
