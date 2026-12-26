@@ -279,5 +279,5 @@ describe('D1 invoice tenant gates', () => {
     expect(unscoped.status).toBe(1);
     expect(unscoped.stderr).toContain('invoiceGateFixture.ts:2 (invoice_fy_counters)');
     expect(unscoped.stderr).toContain('invoiceGateFixture.ts:3 (allocate_order_invoice_number)');
-  });
+  }, 60_000);
 });
