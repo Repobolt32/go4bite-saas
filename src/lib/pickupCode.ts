@@ -46,17 +46,19 @@ export async function closePickupCode(
   orderId: string,
   reason: 'cancelled',
   closedBy: string,
+  tenantId?: string,
 ): Promise<void> {
   try {
-    const { error } = await supabaseAdmin
+    let query = supabaseAdmin
       .from('order_pickup_codes')
       .update({
         closed_at: new Date().toISOString(),
         closed_reason: reason,
         closed_by: closedBy,
       })
-      .eq('order_id', orderId)
-      .is('closed_at', null);
+      .eq('order_id', orderId);
+    if (tenantId) query = query.eq('restaurant_id', tenantId);
+    const { error } = await query.is('closed_at', null);
 
     if (error) {
       logger.error(`[closePickupCode] Failed to close pickup code for order ${orderId}:`, error);

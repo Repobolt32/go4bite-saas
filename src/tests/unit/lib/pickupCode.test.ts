@@ -111,33 +111,24 @@ describe('pickupCode library', () => {
     expect(mockUpsert).not.toHaveBeenCalled();
   });
 
-  it('closePickupCode updates closed_at, closed_reason, and closed_by on open code', async () => {
-    let updatePayload: Record<string, unknown> | null = null;
-    let eqFilter: { col: string; val: unknown } | null = null;
-    let isFilter: { col: string; val: unknown } | null = null;
+  it('closes only the open pickup code belonging to the order’s restaurant', async () => {
+    const query = {
+      eq: vi.fn(() => query),
+      is: vi.fn().mockResolvedValue({ error: null }),
+    };
+    const update = vi.fn(() => query);
+    mocks.mockFrom.mockReturnValue({ update });
 
-    const mockIs = vi.fn().mockImplementation((col: string, val: unknown) => {
-      isFilter = { col, val };
-      return Promise.resolve({ error: null });
+    await closePickupCode('order-uuid-4', 'cancelled', 'owner', 'restaurant-uuid-1');
+
+    expect(mocks.mockFrom).toHaveBeenCalledWith('order_pickup_codes');
+    expect(update).toHaveBeenCalledWith({
+      closed_reason: 'cancelled',
+      closed_by: 'owner',
+      closed_at: expect.any(String),
     });
-    const mockEq = vi.fn().mockImplementation((col: string, val: unknown) => {
-      eqFilter = { col, val };
-      return { is: mockIs };
-    });
-    const mockUpdate = vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-      updatePayload = payload;
-      return { eq: mockEq };
-    });
-
-    mocks.mockFrom.mockReturnValue({ update: mockUpdate });
-
-    await closePickupCode('order-uuid-4', 'cancelled', 'admin');
-
-    expect(updatePayload).not.toBeNull();
-    expect((updatePayload as Record<string, unknown>).closed_reason).toBe('cancelled');
-    expect((updatePayload as Record<string, unknown>).closed_by).toBe('admin');
-    expect((updatePayload as Record<string, unknown>).closed_at).toBeDefined();
-    expect(eqFilter).toEqual({ col: 'order_id', val: 'order-uuid-4' });
-    expect(isFilter).toEqual({ col: 'closed_at', val: null });
+    expect(query.eq).toHaveBeenCalledWith('order_id', 'order-uuid-4');
+    expect(query.eq).toHaveBeenCalledWith('restaurant_id', 'restaurant-uuid-1');
+    expect(query.is).toHaveBeenCalledWith('closed_at', null);
   });
 });

@@ -43,7 +43,7 @@ import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
-import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
+import { dissolveBatchForOrder } from '@/lib/batchDissolution';
 import { buildDeliveryCode } from '@/lib/deliveryCode';
 import { COD_DISABLED_ERROR, PREPAID_ONLY_ERROR } from '@/lib/unreachable';
 
@@ -1470,7 +1470,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
         batchDissolveWarning =
           'Order cancelled, but the batch could not be dissolved because the order has no restaurant. Contact support.';
       } else {
-        const dissolution = await dissolveBatchOnPreDispatchCancel({
+        const dissolution = await dissolveBatchForOrder({
           batchId: order.batch_id,
           cancelledOrderId: orderId,
           restaurantId: order.restaurant_id,

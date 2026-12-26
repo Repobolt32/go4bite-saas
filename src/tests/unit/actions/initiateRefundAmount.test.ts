@@ -10,6 +10,7 @@ const requestTenant = vi.hoisted(() => ({ getRequestTenant: vi.fn() }));
 
 const orderSingle = vi.fn();
 const orderUpdate = vi.fn();
+const orderUpdateFilter = vi.fn();
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: vi.fn(async () => ({ success: true })) }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -30,11 +31,17 @@ vi.mock('@/lib/razorpay', () => ({
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: () => ({
-      select: () => ({ eq: () => ({ single: orderSingle }) }),
+      select: () => {
+        const chain = { eq: () => chain, single: orderSingle };
+        return chain;
+      },
       update: (...args: unknown[]) => {
         orderUpdate(...args);
         const chain = {
-          eq: () => chain,
+          eq: (column: string, value: unknown) => {
+            orderUpdateFilter(column, value);
+            return chain;
+          },
           in: () => chain,
           select: () => ({ single: async () => ({ data: { id: 'o1' }, error: null }) }),
           then: (resolve: (v: unknown) => void) => resolve({ data: null, error: null }),
@@ -221,6 +228,7 @@ describe('initiateRefund path-tenant scope (S1 review #5)', () => {
     const res = await initiateRefund(ORDER, 100);
 
     expect(res.success).toBe(true);
+    expect(orderUpdateFilter).toHaveBeenCalledWith('restaurant_id', 'tenant-a');
     expect(refund).toHaveBeenCalledWith('pay_1', expect.objectContaining({ amount: 10000 }));
   });
 

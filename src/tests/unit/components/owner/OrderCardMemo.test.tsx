@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 vi.mock('framer-motion', () => ({
   motion: {
@@ -105,4 +105,39 @@ describe('OrderCard memoization (BUG-063)', () => {
     expect(renderCount.current).toBe(initial); // memo blocks both parent re-renders
     unmount();
   });
+});
+
+
+describe('OrderCard cancellation', () => {
+  afterEach(cleanup);
+
+  it.each(['preparing', 'ready'])('asks for a reason and confirmation on a %s order', async (order_status) => {
+    const onCancel = vi.fn().mockResolvedValue(true);
+    const order = toOrderRecord(createMockOrderRow({ order_status }));
+    render(
+      <OrderCard order={order} updating={false}
+        onAccept={onAccept} onFoodReady={onFoodReady} onDispatch={onDispatch} onCancelOrder={onCancel} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+    const confirm = screen.getByRole('button', { name: 'Confirm cancellation' });
+    expect(confirm).toBeDisabled();
+    expect(onCancel).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Cancellation reason' }), {
+      target: { value: '  Oven broke  ' },
+    });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onCancel).toHaveBeenCalledWith(order.id, 'Oven broke'));
+  });
+
+  it.each(['created', 'confirmed', 'out_for_delivery', 'delivered', 'cancelled'])(
+    'hides the cancel control on a %s order',
+    (order_status) => {
+      const order = toOrderRecord(createMockOrderRow({ order_status }));
+      render(
+        <OrderCard order={order} updating={false}
+          onAccept={onAccept} onFoodReady={onFoodReady} onDispatch={onDispatch} onCancelOrder={vi.fn()} />
+      );
+      expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull();
+    },
+  );
 });

@@ -1,4 +1,4 @@
-import { render, act, screen } from '@testing-library/react';
+import { cleanup, render, act, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { toOrderRecord, type OrderRow } from '@/types/orders';
 
@@ -34,7 +34,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   dispatchOrder: vi.fn().mockResolvedValue({ success: true }),
   markDeliveredByOwner: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: vi.fn().mockResolvedValue({ success: true }),
-  ownerUnableToFulfil: vi.fn().mockResolvedValue({ success: true }),
+  cancelOrderByOwner: vi.fn().mockResolvedValue({ success: true }),
   toggleOnlineStatus: vi.fn().mockResolvedValue({ success: true }),
   combineAndDispatch: vi.fn().mockResolvedValue({ success: true, data: {} }),
   combineHeldPair: vi.fn().mockResolvedValue({ success: true, data: {} }),
@@ -130,6 +130,7 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });

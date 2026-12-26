@@ -21,7 +21,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 }));
 
 import { tenantDb } from '@/lib/tenantDb';
-import { dissolveBatchOnPreDispatchCancel, readSoloEtaSnapshot } from '@/lib/batchDissolution';
+import { dissolveBatchForOrder, readSoloEtaSnapshot } from '@/lib/batchDissolution';
 
 const TENANT = 'tenant-A';
 const BATCH = 'batch-1';
@@ -38,7 +38,7 @@ function batchAuditChain(snapshot: unknown, error: unknown = null) {
   return node;
 }
 
-describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
+describe('dissolveBatchForOrder (S2-10)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     dbMocks.select.mockReset();
@@ -61,6 +61,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
 
     const updateQuery: Record<string, unknown> = {
       eq: () => updateQuery,
+      neq: () => updateQuery,
       then: (resolve: (value: unknown) => void) => resolve({ error: null }),
     };
     dbMocks.update.mockImplementation((_table: string, patch: Record<string, unknown>) => {
@@ -86,7 +87,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
       throw new Error(`unexpected table: ${table}`);
     });
 
-    const result = await dissolveBatchOnPreDispatchCancel({
+    const result = await dissolveBatchForOrder({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,
@@ -119,6 +120,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
 
     const updateQuery: Record<string, unknown> = {
       eq: () => updateQuery,
+      neq: () => updateQuery,
       then: (resolve: (value: unknown) => void) => resolve({ error: null }),
     };
     dbMocks.update.mockImplementation((_table: string, patch: Record<string, unknown>) => {
@@ -134,7 +136,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
       delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
     }));
 
-    const result = await dissolveBatchOnPreDispatchCancel({
+    const result = await dissolveBatchForOrder({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,
@@ -161,6 +163,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
 
     const updateQuery: Record<string, unknown> = {
       eq: () => updateQuery,
+      neq: () => updateQuery,
       then: (resolve: (value: unknown) => void) => resolve({ error: null }),
     };
     dbMocks.update.mockReturnValue(updateQuery);
@@ -171,7 +174,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
       delete: () => ({ eq: deleteEq }),
     }));
 
-    const result = await dissolveBatchOnPreDispatchCancel({
+    const result = await dissolveBatchForOrder({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,
@@ -197,6 +200,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
     };
     const failQuery: Record<string, unknown> = {
       eq: () => failQuery,
+      neq: () => failQuery,
       then: (resolve: (value: unknown) => void) => resolve({ error: { message: 'row locked' } }),
     };
     dbMocks.update
@@ -208,7 +212,7 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
       delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
     }));
 
-    const result = await dissolveBatchOnPreDispatchCancel({
+    const result = await dissolveBatchForOrder({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,

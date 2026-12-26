@@ -35,7 +35,7 @@ function sanitizeTags(input: unknown): string[] {
 
 // S1-06: `cancelled` is deliberately absent from every post-Accept status.
 // Once the owner accepts (confirmed -> preparing), the only owner exit is the
-// audited `ownerUnableToFulfil`; the bell's `ownerRejectOrder` covers the
+// audited `cancelOrderByOwner`; the bell's `ownerRejectOrder` covers the
 // unaccepted side. Dashboard/admin cancel stays available only before Accept.
 const VALID_ORDER_TRANSITIONS: Record<string, string[]> = {
   created: ['confirmed', 'cancelled'],

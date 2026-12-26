@@ -1,21 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ownerUnableToFulfil } from '@/app/actions/ownerActions';
-import { UNABLE_TO_FULFIL_REASONS } from '@/lib/orderBell';
+import { cancelOrderByOwner } from '@/app/actions/ownerActions';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   verifyAdminSession: vi.fn(),
-  requireTenant: vi.fn(),
   executeRefund: vi.fn(),
   closePickupCode: vi.fn(),
+  dissolveBatchForOrder: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
-
-vi.mock('@/lib/tenant', () => ({
-  TenantResolutionError: class TenantResolutionError extends Error {},
-  requireTenant: mocks.requireTenant,
-}));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from },
@@ -35,6 +29,8 @@ vi.mock('@/lib/pickupCode', () => ({
   mintPickupCode: vi.fn(async () => ({ success: true, data: { code: '1234' } })),
   closePickupCode: mocks.closePickupCode,
 }));
+
+vi.mock('@/lib/batchDissolution', () => ({ dissolveBatchForOrder: mocks.dissolveBatchForOrder }));
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
@@ -82,7 +78,7 @@ const baseOrder = {
   refunded_amount: 0,
 };
 
-function program(order: Result, updated: Result = { data: { id: ORDER_ID }, error: null }) {
+function program(order: Result, updated: Result = { data: { id: ORDER_ID, payment_status: 'requires_refund' }, error: null }) {
   const payloads: Record<string, unknown>[] = [];
   const fetchChain = makeChain(order);
   const updateChain = makeUpdateChain((p) => payloads.push(p), updated);
@@ -92,40 +88,50 @@ function program(order: Result, updated: Result = { data: { id: ORDER_ID }, erro
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-  mocks.requireTenant.mockResolvedValue({
-    id: 'tenant-1',
-    slug: 'demo',
-    name: 'Demo',
-    status: 'active',
-    timezone: 'Asia/Kolkata',
-    currency: 'INR',
-  });
+  mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin', tenantId: 'tenant-1' } });
   mocks.executeRefund.mockResolvedValue({ success: true });
   mocks.closePickupCode.mockResolvedValue(undefined);
 });
 
-describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () => {
-  it('requires a reason from the short list', async () => {
-    const missing = await ownerUnableToFulfil(ORDER_ID, '');
+describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () => {
+  it('cancels an accepted online order with a trimmed free-text reason and full refund', async () => {
+    const { payloads } = program({ data: baseOrder, error: null }, {
+      data: { ...baseOrder, order_status: 'cancelled', payment_status: 'requires_refund' },
+      error: null,
+    });
+    const result = await cancelOrderByOwner(ORDER_ID, '  Oven stopped heating  ');
+    expect(result.success).toBe(true);
+    expect(payloads[0]).toMatchObject({
+      cancel_reason: 'Oven stopped heating',
+      utf_reason: 'Oven stopped heating',
+      cancellation_fee_amount: 0,
+      cancellation_refund_amount: 450,
+    });
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
+  });
+
+  it('rejects invalid UUIDs and reasons outside the trimmed length limits', async () => {
+    const missing = await cancelOrderByOwner(ORDER_ID, '');
     expect(missing.success).toBe(false);
     expect(missing.error).toMatch(/reason/i);
 
-    const invalid = await ownerUnableToFulfil(ORDER_ID, 'because I felt like it');
+    const invalid = await cancelOrderByOwner(ORDER_ID, 'x'.repeat(501));
     expect(invalid.success).toBe(false);
     expect(invalid.error).toMatch(/reason/i);
+    expect(await cancelOrderByOwner(ORDER_ID, ' ab ')).toMatchObject({ success: false });
+    expect(await cancelOrderByOwner('invalid', 'Out of stock')).toMatchObject({ success: false, error: 'Invalid order ID' });
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
   it('refuses before Accept — Reject is the bell exit', async () => {
     program({ data: { ...baseOrder, order_status: 'confirmed' }, error: null });
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/after accept/i);
   });
 
-  it('allows UTF with an assigned rider and records the delivery fee as the settlement line', async () => {
-    const reason = UNABLE_TO_FULFIL_REASONS[0];
+  it('audits an assigned rider cancellation at payable stage 2', async () => {
+    const reason = 'Out of stock';
     const { payloads, updateChain } = program({
       data: {
         ...baseOrder,
@@ -137,20 +143,19 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
       error: null,
     });
 
-    const res = await ownerUnableToFulfil(ORDER_ID, reason);
+    const res = await cancelOrderByOwner(ORDER_ID, reason);
 
     expect(res.success).toBe(true);
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({
       order_status: 'cancelled',
       cancelled_by: 'owner',
-      cancel_reason: `unable_to_fulfil: ${reason}`,
+      cancel_reason: reason,
       delivered_at: null,
       // Rider assigned, not dispatched => stage 2.
       cancellation_stage: 2,
       cancellation_fee_amount: 0,
       cancellation_refund_amount: 450,
-      rider_earning: 40,
       utf_at: expect.any(String),
       utf_by: 'owner',
       utf_reason: reason,
@@ -161,74 +166,38 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
     expect(updateChain.eq).toHaveBeenCalledWith('order_status', 'preparing');
     expect(updateChain.eq).toHaveBeenCalledWith('rider_id', 'rider-1');
     expect(updateChain.is).not.toHaveBeenCalledWith('rider_id', null);
-    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450);
-    expect(mocks.closePickupCode).toHaveBeenCalledWith(ORDER_ID, 'cancelled', 'owner');
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
+    expect(mocks.closePickupCode).toHaveBeenCalledWith(ORDER_ID, 'cancelled', 'owner', 'tenant-1');
     // Never creates a return obligation: the food never left the restaurant.
     expect(mocks.from.mock.calls.map((call) => call[0])).toEqual(['orders', 'orders']);
   });
 
-  it('pays the stored delivery fee, not a stale accept earning', async () => {
-    const { payloads } = program({
-      data: {
-        ...baseOrder,
-        order_status: 'ready',
-        rider_id: 'rider-1',
-        delivery_fee: 45,
-        rider_earning: 5,
-      },
-      error: null,
-    });
+  it('preserves the rider’s frozen earning and components on a ready order', async () => {
+    const earning = { rider_earning: 65, rider_base_pay: 45, rider_return_pay: 15, rider_peak_pay: 5 };
+    const order = { ...baseOrder, ...earning, order_status: 'ready', rider_id: 'rider-1', delivery_fee: 40 };
+    const { payloads } = program({ data: order, error: null });
 
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[1]);
+    const result = await cancelOrderByOwner(ORDER_ID, 'Oven broke');
 
-    expect(res.success).toBe(true);
-    expect(payloads[0]).toMatchObject({ cancellation_stage: 2, rider_earning: 45 });
+    expect(result.success).toBe(true);
+    expect(payloads[0]).toMatchObject({ cancellation_stage: 2, utf_at: expect.any(String) });
+    expect({ ...order, ...payloads[0] }).toMatchObject(earning);
   });
 
-  it('falls back to the stored earning for a legacy order without a delivery fee', async () => {
-    const { payloads } = program({
-      data: {
-        ...baseOrder,
-        order_status: 'preparing',
-        rider_id: 'rider-1',
-        delivery_fee: null,
-        rider_earning: 35,
-      },
-      error: null,
-    });
+  it.each(['created', 'out_for_delivery', 'delivered', 'cancelled'])(
+    'refuses a %s order',
+    async (order_status) => {
+      program({ data: { ...baseOrder, order_status }, error: null });
 
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
-
-    expect(res.success).toBe(true);
-    expect(payloads[0]).toMatchObject({ cancellation_stage: 2, rider_earning: 35 });
-  });
-
-  it('refuses after dispatch', async () => {
-    for (const order_status of ['out_for_delivery', 'delivered']) {
-      vi.resetAllMocks();
-      mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-      mocks.requireTenant.mockResolvedValue({
-        id: 'tenant-1',
-        slug: 'demo',
-        name: 'Demo',
-        status: 'active',
-        timezone: 'Asia/Kolkata',
-        currency: 'INR',
-      });
-      program({ data: { ...baseOrder, order_status, rider_id: 'rider-1' }, error: null });
-
-      const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
-      expect(res.success).toBe(false);
-      expect(res.error).toMatch(/dispatch|only available/i);
-      // Only the tenant-scoped read ran; no write and no refund.
+      expect((await cancelOrderByOwner(ORDER_ID, 'Out of stock')).success).toBe(false);
       expect(mocks.from).toHaveBeenCalledTimes(1);
       expect(mocks.executeRefund).not.toHaveBeenCalled();
-    }
-  });
+    },
+  );
 
   it("reports another tenant's order as not found", async () => {
     program({ data: null, error: { message: 'not found' } });
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
     expect(res.success).toBe(false);
     expect(res.error).toBe('Order not found');
     const chain = mocks.from.mock.results[0].value;
@@ -236,17 +205,17 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
   });
 
   it('cancels a released preparing order with audit fields and a full refund', async () => {
-    const reason = UNABLE_TO_FULFIL_REASONS[0];
+    const reason = 'Out of stock';
     const { payloads, updateChain } = program({ data: baseOrder, error: null });
 
-    const res = await ownerUnableToFulfil(ORDER_ID, reason);
+    const res = await cancelOrderByOwner(ORDER_ID, reason);
 
     expect(res.success).toBe(true);
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({
       order_status: 'cancelled',
       cancelled_by: 'owner',
-      cancel_reason: `unable_to_fulfil: ${reason}`,
+      cancel_reason: reason,
       delivered_at: null,
       cancellation_stage: 1,
       cancellation_fee_amount: 0,
@@ -259,8 +228,8 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
     expect(updateChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
     expect(updateChain.eq).toHaveBeenCalledWith('order_status', 'preparing');
     expect(updateChain.is).toHaveBeenCalledWith('rider_id', null);
-    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450);
-    expect(mocks.closePickupCode).toHaveBeenCalledWith(ORDER_ID, 'cancelled', 'owner');
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
+    expect(mocks.closePickupCode).toHaveBeenCalledWith(ORDER_ID, 'cancelled', 'owner', 'tenant-1');
   });
 
   it('passes the lifetime entitlement so a prior partial refund is subtracted once', async () => {
@@ -269,13 +238,13 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
       error: null,
     });
 
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[1]);
+    const res = await cancelOrderByOwner(ORDER_ID, 'Oven broke');
 
     expect(res.success).toBe(true);
     // executeRefund subtracts the provider's amount_refunded once; passing the
     // residual here would subtract the same 100 twice.
     expect(payloads[0]).toMatchObject({ cancellation_refund_amount: 450 });
-    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450);
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
   });
 
   it('cancels a COD order with nothing to refund', async () => {
@@ -284,7 +253,7 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
       error: null,
     });
 
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
 
     expect(res.success).toBe(true);
     expect(payloads[0]).toMatchObject({
@@ -299,19 +268,57 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
   it('reports a concurrent state change without claiming success', async () => {
     program({ data: baseOrder, error: null }, { data: null, error: null });
 
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/state changed/i);
     expect(mocks.executeRefund).not.toHaveBeenCalled();
   });
 
-  it('refuses a combined batch instead of stranding the sibling', async () => {
-    program({ data: { ...baseOrder, order_status: 'ready', rider_id: 'rider-1', batch_id: 'batch-1' }, error: null });
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/batch/i);
-    expect(mocks.from).toHaveBeenCalledTimes(1);
-    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  it('refunds a capture observed only after the cancellation write', async () => {
+    const order = { ...baseOrder, payment_status: 'pending', razorpay_payment_id: null };
+    const { payloads } = program({ data: order, error: null }, { data: order, error: null });
+    const captured = { ...order, order_status: 'cancelled', payment_status: 'paid', razorpay_payment_id: 'pay_late' };
+    const fresh = makeChain({ data: captured, error: null });
+    const flag = makeUpdateChain((payload) => payloads.push(payload), {
+      data: { ...captured, payment_status: 'requires_refund' },
+      error: null,
+    });
+    mocks.from.mockReturnValueOnce(fresh).mockReturnValueOnce(flag);
+
+    expect((await cancelOrderByOwner(ORDER_ID, 'Out of stock')).success).toBe(true);
+    expect(payloads[0]).toMatchObject({ cancellation_refund_amount: 450 });
+    expect(payloads[1]).toMatchObject({ payment_status: 'requires_refund' });
+    expect(fresh.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    expect(flag.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
+  });
+
+  it('dissolves the cancelled order’s batch in the same restaurant', async () => {
+    program({ data: { ...baseOrder, batch_id: 'batch-1' }, error: null }, {
+      data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
+      error: null,
+    });
+    mocks.dissolveBatchForOrder.mockResolvedValue({ success: true, survivorId: 'survivor' });
+
+    expect((await cancelOrderByOwner(ORDER_ID, 'Oven broke')).success).toBe(true);
+    expect(mocks.dissolveBatchForOrder).toHaveBeenCalledWith({
+      batchId: 'batch-1', cancelledOrderId: ORDER_ID, restaurantId: 'tenant-1',
+    });
+  });
+
+  it('surfaces a batch cleanup failure while still cancelling and refunding the order', async () => {
+    program({ data: { ...baseOrder, batch_id: 'batch-1' }, error: null }, {
+      data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
+      error: null,
+    });
+    mocks.dissolveBatchForOrder.mockResolvedValue({ success: false, error: 'Survivor update failed' });
+
+    const result = await cancelOrderByOwner(ORDER_ID, 'Oven broke');
+    expect(result).toMatchObject({
+      success: true,
+      data: { warnings: [expect.stringMatching(/batch/i)] },
+    });
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
   });
 
   it('maps a zero-row PGRST116 update to the state-changed message', async () => {
@@ -320,7 +327,7 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
       { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } },
     );
 
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
     expect(res.success).toBe(false);
     expect(res.error).toBe('Order state changed — refresh and try again');
     expect(mocks.executeRefund).not.toHaveBeenCalled();
@@ -332,7 +339,7 @@ describe('ownerUnableToFulfil — audited post-accept exit (S1-06 / S2-08)', () 
       { data: null, error: null },
     );
 
-    const res = await ownerUnableToFulfil(ORDER_ID, UNABLE_TO_FULFIL_REASONS[0]);
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/state changed/i);
     expect(updateChain.eq).toHaveBeenCalledWith('rider_id', 'rider-1');

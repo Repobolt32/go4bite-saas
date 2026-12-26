@@ -32,7 +32,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   dispatchOrder: mocks.dispatchOrder,
   markDeliveredByOwner: vi.fn(),
   ownerConfirmDelivery: vi.fn(),
-  ownerUnableToFulfil: vi.fn(),
+  cancelOrderByOwner: vi.fn(),
   toggleOnlineStatus: vi.fn(),
   combineAndDispatch: vi.fn(),
   combineHeldPair: vi.fn(),

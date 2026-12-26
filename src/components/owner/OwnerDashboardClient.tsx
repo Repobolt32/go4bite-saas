@@ -4,7 +4,7 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, ownerUnableToFulfil, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, cancelOrderByOwner, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
 import type { BatchRecommendationResult, LostBatchAlert, ReturnPenaltyCandidate } from '@/app/actions/ownerActions';
 import type { MonthlyUsageData } from '@/lib/monthlyUsage';
 import type { OwnerDashboardSnapshotData } from '@/lib/ownerDashboardRead';
@@ -513,20 +513,25 @@ export default function OwnerDashboardClient({
     }
   }, [push, invalidateInflightOrdersPoll]);
 
-  // S1-06: audited post-accept exit. The order card enforces the confirm-twice
-  // step; this handler runs the server action and removes the order on success.
-  const handleUnableToFulfil = useCallback(async (orderId: string, reason: string) => {
+  const handleCancelOrder = useCallback(async (orderId: string, reason: string) => {
     pendingOrderIdsRef.current.add(orderId);
     invalidateInflightOrdersPoll();
     setUpdating(orderId);
     try {
-      const result = await ownerUnableToFulfil(orderId, reason);
+      const result = await cancelOrderByOwner(orderId, reason);
       if (!result.success) {
-        push('Failed to declare unable to fulfil: ' + result.error, 'error');
-      } else {
-        setOrders((prev) => prev.filter((o) => o.id !== orderId));
-        push('Order cancelled — customer refunded in full', 'success');
+        push(result.error ?? 'Order cancellation failed', 'error');
+        return false;
       }
+
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      const warnings = result.data?.warnings ?? [];
+      if (warnings.length > 0) push(warnings.join(' '), 'error');
+      else push('Order cancelled', 'success');
+      return true;
+    } catch {
+      push('Could not confirm cancellation. Refresh the order before trying again.', 'error');
+      return false;
     } finally {
       invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
@@ -904,7 +909,7 @@ export default function OwnerDashboardClient({
                 onMerge={handleMerge}
                 onBookRapido={handleBookRapido}
                 onUnbookRapido={handleUnbookRapido}
-                onUnableToFulfil={handleUnableToFulfil}
+                onCancelOrder={handleCancelOrder}
                 dispatchError={dispatchErrors.get(order.id) ?? null}
                 onPrintBill={printReady ? handlePrintBill : undefined}
                 onPrintKot={printReady ? handlePrintKot : undefined}

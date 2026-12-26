@@ -15,13 +15,13 @@ describe('computeSettlementEarnings', () => {
     expect(total).toBe(180);
   });
 
-  it('pays an owner Unable-to-Fulfil at stage 2', async () => {
+  it('pays the frozen earning for an audited stage-2 owner cancellation', async () => {
     const total = await computeSettlementEarnings(
       [],
-      [{ rider_earning: 40, cancellation_stage: 2, utf_at: '2026-12-12T03:00:00.000Z' }],
+      [{ rider_earning: 65, cancellation_stage: 2, utf_at: '2026-12-12T03:00:00.000Z' }],
       [],
     );
-    expect(total).toBe(40);
+    expect(total).toBe(65);
   });
 
   it('never pays a customer stage-0/1/2 cancellation', async () => {

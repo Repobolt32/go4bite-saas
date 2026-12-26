@@ -15,14 +15,13 @@ import {
 import { randomUUID } from 'crypto';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { priceTrip } from '@/lib/batchPricing';
+import { dissolveBatchForOrder } from '@/lib/batchDissolution';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, type CancellationFeeType } from '@/lib/cancellation';
+import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, resolveCancelStage, type CancellationFeeType } from '@/lib/cancellation';
 import {
   BELL_MESSAGES,
-  UTF_MESSAGES,
   isRejectionReason,
-  isUnableToFulfilReason,
   resolveBellState,
 } from '@/lib/orderBell';
 import { envInt } from '@/lib/envNumber';
@@ -431,151 +430,163 @@ export async function ownerRejectOrder(orderId: string, reason: string) {
   return { success: true, data: updated };
 }
 
-/**
- * S2-08: the audited post-accept owner exit. Available on an accepted
- * `preparing` or `ready` order, with or without a rider, and refused once the
- * order is dispatched or delivered. The owner supplies a reason, the
- * declaration is recorded (`utf_at`, `utf_by`, `utf_reason`), the order is
- * cancelled, and any captured money is refunded in full with no customer fee.
- *
- * When a rider is already assigned the order is recorded at stage 2 and the
- * rider's delivery fee is written to `rider_earning` — the settlement line the
- * weekly payout reads — at the owner's expense. No return obligation is
- * created: the food never left the restaurant.
- */
-export async function ownerUnableToFulfil(orderId: string, reason: string) {
+export async function cancelOrderByOwner(orderId: string, reason: string) {
   const auth = await verifyAdminSession();
-  if (!auth.success) return { success: false, error: auth.error };
+  const tenantId = auth.session?.tenantId;
+  if (!auth.success || !tenantId) {
+    return { success: false, error: auth.error ?? 'Unauthorized' };
+  }
 
-  if (!isValidUUID(orderId)) {
+  if (typeof orderId !== 'string' || !isValidUUID(orderId)) {
     return { success: false, error: 'Invalid order ID' };
   }
-
   const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
-  if (!trimmedReason || !isUnableToFulfilReason(trimmedReason)) {
-    return { success: false, error: UTF_MESSAGES.reasonRequired };
+  if (trimmedReason.length < 3 || trimmedReason.length > 500) {
+    return { success: false, error: 'Enter a cancellation reason between 3 and 500 characters.' };
   }
 
-  const tenantRes = await resolveAdminTenant();
-  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
-  const tenantId = tenantRes.tenant.id;
-
-  // Tenant-scoped read: another tenant's id reports not found.
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select(
-      'id, order_status, rider_id, batch_id, delivery_fee, rider_earning, payment_method, payment_status, total_amount, refunded_amount, razorpay_payment_id, restaurant_id'
-    )
+    .select('order_status, accepted_at, rider_id, payment_method, payment_status, total_amount, razorpay_payment_id')
     .eq('id', orderId)
     .eq('restaurant_id', tenantId)
     .maybeSingle();
 
-  if (fetchError || !order) return { success: false, error: UTF_MESSAGES.notFound };
-
+  if (fetchError || !order) return { success: false, error: BELL_MESSAGES.notFound };
   if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
-    return {
-      success: false,
-      error:
-        order.order_status === 'created' || order.order_status === 'confirmed'
-          ? UTF_MESSAGES.beforeAccept
-          : UTF_MESSAGES.notAvailable,
-    };
+    const error = order.order_status === 'created' || order.order_status === 'confirmed'
+      ? 'Cancellation is available after Accept. Use Reject at the bell for a confirmed order.'
+      : 'Cancellation is only available on a preparing or ready order before dispatch.';
+    return { success: false, error };
   }
 
-  // A combined batch has its own cancellation rules (dissolve the pair and
-  // restore the survivor's solo pay). Failing one stop here without that
-  // cleanup would strand the sibling, so batching owns this exit.
-  if (order.batch_id) {
-    return { success: false, error: UTF_MESSAGES.batched };
-  }
+  const stage = Math.max(1, resolveCancelStage({
+    orderStatus: order.order_status,
+    riderId: order.rider_id,
+    acceptedAt: order.accepted_at,
+  }));
+  // Store the full entitlement even before capture, so the webhook and
+  // recovery sweep can reconcile a payment that lands after this request.
+  const refundAmount = order.payment_method === 'cod' ? 0 : Number(order.total_amount ?? 0);
+  const queueRefund = refundAmount > 0 && (
+    order.payment_status === 'paid' ||
+    (order.payment_status === 'pending' && Boolean(order.razorpay_payment_id))
+  );
 
-  // Full captured residual: the order total is the lifetime entitlement. The
-  // provider's amount_refunded is subtracted exactly once inside executeRefund,
-  // so a prior partial refund is never deducted twice.
-  const isCod = order.payment_method === 'cod';
-  const moneyCaptured =
-    !isCod &&
-    (order.payment_status === 'paid' ||
-      order.payment_status === 'requires_refund' ||
-      (order.payment_status === 'pending' && !!order.razorpay_payment_id));
-  const refundAmount = moneyCaptured ? Math.max(0, Number(order.total_amount ?? 0)) : 0;
-
-  const hasRider = Boolean(order.rider_id);
-  // Owner-caused exits are stage 1 before assignment and stage 2 once a rider
-  // holds the order. Stage 3 is dispatch, which this action refuses above.
-  const cancellationStage = hasRider ? 2 : 1;
-
-  // The assigned rider is paid the order's delivery fee (ADR-0005: rider pay
-  // equals the customer's delivery fee) at the owner's expense. Legacy rows
-  // that predate the fee column keep the earning accept already stored.
-  let riderEarning: number | null = null;
-  if (hasRider) {
-    const deliveryFee = order.delivery_fee != null ? Number(order.delivery_fee) : NaN;
-    const priorEarning = order.rider_earning != null ? Number(order.rider_earning) : NaN;
-    riderEarning =
-      Number.isFinite(deliveryFee) && deliveryFee > 0
-        ? deliveryFee
-        : Number.isFinite(priorEarning) && priorEarning > 0
-          ? priorEarning
-          : 0;
-  }
-
-  // Guard on the status and rider we validated against: a concurrent rider
-  // assignment, reassignment, or status change leaves the order untouched.
+  // Rider earnings and frozen components stay on the order for settlement.
   let guardedUpdate = supabaseAdmin
     .from('orders')
     .update({
       order_status: 'cancelled',
       cancelled_by: 'owner',
-      cancel_reason: `unable_to_fulfil: ${trimmedReason}`,
+      cancel_reason: trimmedReason,
       delivered_at: null,
-      cancellation_stage: cancellationStage,
+      cancellation_stage: stage,
       cancellation_fee_amount: 0,
       cancellation_refund_amount: refundAmount,
       utf_at: new Date().toISOString(),
       utf_by: 'owner',
       utf_reason: trimmedReason,
-      ...(riderEarning !== null ? { rider_earning: riderEarning } : {}),
-      ...(refundAmount > 0 ? { payment_status: 'requires_refund' } : {}),
+      ...(queueRefund ? { payment_status: 'requires_refund' } : {}),
     })
     .eq('id', orderId)
     .eq('restaurant_id', tenantId)
     .eq('order_status', order.order_status);
-  guardedUpdate =
-    order.rider_id == null
-      ? guardedUpdate.is('rider_id', null)
-      : guardedUpdate.eq('rider_id', order.rider_id);
+  if (queueRefund && order.payment_status) {
+    guardedUpdate = guardedUpdate.eq('payment_status', order.payment_status);
+  }
+  guardedUpdate = order.rider_id == null
+    ? guardedUpdate.is('rider_id', null)
+    : guardedUpdate.eq('rider_id', order.rider_id);
 
   const { data: updated, error: updateError } = await guardedUpdate
-    .select('id, payment_status')
+    .select('id, payment_status, razorpay_payment_id, batch_id')
     .single();
-
-  // A zero-row update surfaces as PGRST116 from `.single()`; both that and a
-  // null row mean the validated state changed under us.
   if (updateError && updateError.code !== 'PGRST116') {
     return { success: false, error: updateError.message };
   }
-  if (!updated) return { success: false, error: UTF_MESSAGES.stateChanged };
+  if (!updated) return { success: false, error: BELL_MESSAGES.stateChanged };
 
-  void closePickupCode(orderId, 'cancelled', 'owner');
+  const warnings: string[] = [];
+  await closePickupCode(orderId, 'cancelled', 'owner', tenantId);
+
+  if (updated.batch_id) {
+    const dissolution = await dissolveBatchForOrder({
+      batchId: updated.batch_id,
+      cancelledOrderId: orderId,
+      restaurantId: tenantId,
+    });
+    if (!dissolution.success) {
+      logger.error(`[cancelOrderByOwner] Batch dissolution failed for order ${orderId}:`, dissolution.error);
+      warnings.push('Order cancelled, but the paired batch could not be restored. Contact support.');
+    }
+  }
 
   if (refundAmount > 0) {
-    try {
-      const refund = await executeRefund(orderId, refundAmount);
-      if (!refund.success) {
-        // The order is cancelled and flagged `requires_refund`; the recovery
-        // cron retries with the stored amount, so this is not a failed exit.
-        logger.error(`[ownerUnableToFulfil] Immediate refund failed for order ${orderId}:`, refund.error);
-      }
-    } catch (err) {
-      logger.error(`[ownerUnableToFulfil] Immediate refund threw for order ${orderId}:`, err);
-    }
+    const refundWarning = await reconcileOwnerCancellationRefund(orderId, tenantId, refundAmount, updated);
+    if (refundWarning) warnings.push(refundWarning);
   }
 
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
   revalidatePath(`/track/order/${orderId}`);
-  return { success: true, data: updated };
+  return { success: true, data: { ...updated, warnings } };
+}
+
+async function reconcileOwnerCancellationRefund(
+  orderId: string,
+  tenantId: string,
+  refundAmount: number,
+  updated: { payment_status: string | null; razorpay_payment_id: string | null },
+): Promise<string | undefined> {
+  try {
+    let payment = updated;
+    if (payment.payment_status === 'pending' || payment.payment_status === 'failed') {
+      const { data, error } = await supabaseAdmin
+        .from('orders')
+        .select('payment_status, razorpay_payment_id')
+        .eq('id', orderId)
+        .eq('restaurant_id', tenantId)
+        .eq('order_status', 'cancelled')
+        .maybeSingle();
+      if (error) {
+        logger.error(`[cancelOrderByOwner] Could not recheck payment for order ${orderId}:`, error);
+        return 'Order cancelled, but the payment status could not be checked.';
+      }
+      if (!data) return;
+      payment = data;
+    }
+
+    if (payment.payment_status === 'paid' ||
+        (payment.payment_status === 'pending' && payment.razorpay_payment_id)) {
+      const { data: flagged, error } = await supabaseAdmin
+        .from('orders')
+        .update({ payment_status: 'requires_refund' })
+        .eq('id', orderId)
+        .eq('restaurant_id', tenantId)
+        .eq('order_status', 'cancelled')
+        .eq('payment_status', payment.payment_status)
+        .select('payment_status, razorpay_payment_id')
+        .maybeSingle();
+      if (error) {
+        logger.error(`[cancelOrderByOwner] Could not queue late refund for order ${orderId}:`, error);
+        return 'Order cancelled, but the refund could not be queued. Contact support.';
+      }
+      if (!flagged) return;
+      payment = flagged;
+    }
+
+    if (payment.payment_status === 'requires_refund') {
+      const refund = await executeRefund(orderId, refundAmount, tenantId);
+      if (!refund.success) {
+        logger.error(`[cancelOrderByOwner] Immediate refund failed for order ${orderId}:`, refund.error);
+        return 'Order cancelled. The refund is queued for reconciliation.';
+      }
+    }
+  } catch (error) {
+    logger.error(`[cancelOrderByOwner] Refund reconciliation threw for order ${orderId}:`, error);
+    return 'Order cancelled, but the refund status could not be checked.';
+  }
 }
 
 export async function markFoodReady(orderId: string) {
