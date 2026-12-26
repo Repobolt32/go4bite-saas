@@ -14,10 +14,11 @@ function extractBody(source: string, fnName: string): string {
 
 describe('no per-pair Google loops (BUG-061)', () => {
   const ownerActions = read('../../../../src/app/actions/ownerActions.ts');
+  const ownerAdvisories = read('../../../../src/lib/ownerAdvisoriesRead.ts');
   const riderActions = read('../../../../src/app/actions/riderActions.server.ts');
 
-  const ownerRecBody = extractBody(ownerActions, 'getBatchRecommendations');
-  const ownerAlertsBody = extractBody(ownerActions, 'getLostBatchAlerts');
+  const ownerRecBody = extractBody(ownerAdvisories, 'readBatchRecommendations');
+  const ownerAlertsBody = extractBody(ownerAdvisories, 'readLostBatchAlerts');
   const riderOffersBody = extractBody(riderActions, 'getOffersForRider');
 
   it('owner advisory sweeps contain no pairwise Google call', () => {

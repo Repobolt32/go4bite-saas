@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import AdminLayout from '@/app/admin/layout';
-import { acceptOrder, getConfirmedOrders } from '@/app/actions/ownerActions';
+import { acceptOrder, getAdminLayoutSnapshot } from '@/app/actions/ownerActions';
 import type { Database } from '@/types/database.types';
 
 // Mock useRouter, usePathname
@@ -20,7 +20,15 @@ vi.mock('@/app/actions/settingsActions', () => ({
 }));
 vi.mock('@/app/actions/ownerActions', () => ({
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
-  getConfirmedOrders: vi.fn().mockResolvedValue({ success: true, data: [] }),
+  getAdminLayoutSnapshot: vi.fn().mockResolvedValue({
+    success: true,
+    data: {
+      deliveryEnabled: true,
+      confirmedOrders: [],
+      cancelledOrders: [],
+      autoCompleted: [],
+    },
+  }),
 }));
 vi.mock('@/app/actions/adminActions', () => ({
   getAdminOrderById: vi.fn().mockResolvedValue(null),
@@ -172,10 +180,15 @@ describe('AdminLayout Electron Bell Triggers', () => {
     mockElectronAPI.showBellWindow.mockClear();
     mockElectronAPI.updateTrayBadge.mockClear();
 
-    // Mock initial confirmed orders fetch to return 1 order
-    vi.mocked(getConfirmedOrders).mockResolvedValueOnce({
+    // Mock initial layout snapshot to return 1 confirmed order
+    vi.mocked(getAdminLayoutSnapshot).mockResolvedValueOnce({
       success: true,
-      data: [mockOrderData as unknown as Database['public']['Tables']['orders']['Row']],
+      data: {
+        deliveryEnabled: true,
+        confirmedOrders: [mockOrderData as unknown as Database['public']['Tables']['orders']['Row']],
+        cancelledOrders: [],
+        autoCompleted: [],
+      },
     });
 
     await act(async () => {
@@ -193,6 +206,52 @@ describe('AdminLayout Electron Bell Triggers', () => {
       total_amount: mockOrderData.total_amount,
     });
     expect(mockElectronAPI.updateTrayBadge).toHaveBeenCalledWith(1);
+
+    delete (window as unknown as Record<string, unknown>).electronAPI;
+  });
+
+  it('prunes confirmed orders that leave the snapshot on a poll', async () => {
+    const win = window as unknown as { electronAPI: typeof mockElectronAPI };
+    win.electronAPI = mockElectronAPI;
+    mockElectronAPI.showBellWindow.mockClear();
+    mockElectronAPI.updateTrayBadge.mockClear();
+    mockElectronAPI.hideBellWindow.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      const snapshot = (orders: unknown[]) => ({
+        success: true as const,
+        data: {
+          deliveryEnabled: true,
+          confirmedOrders: orders as Database['public']['Tables']['orders']['Row'][],
+          cancelledOrders: [],
+          autoCompleted: [],
+        },
+      });
+      vi.mocked(getAdminLayoutSnapshot)
+        .mockResolvedValueOnce(snapshot([mockOrderData]))
+        .mockResolvedValueOnce(snapshot([]));
+
+      await act(async () => {
+        render(
+          <AdminLayout>
+            <div>Content</div>
+          </AdminLayout>
+        );
+      });
+
+      expect(mockElectronAPI.showBellWindow).toHaveBeenCalled();
+      expect(mockElectronAPI.updateTrayBadge).toHaveBeenLastCalledWith(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+
+      expect(mockElectronAPI.hideBellWindow).toHaveBeenCalled();
+      expect(mockElectronAPI.updateTrayBadge).toHaveBeenLastCalledWith(0);
+    } finally {
+      vi.useRealTimers();
+    }
 
     delete (window as unknown as Record<string, unknown>).electronAPI;
   });

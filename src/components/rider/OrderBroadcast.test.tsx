@@ -2,6 +2,7 @@ import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import OrderBroadcast from './OrderBroadcast';
 import { acceptOrder, getOffersForRider, rejectOffer } from '@/app/actions/riderActions';
+import { emitRiderOfferRefresh } from '@/hooks/usePushRegistration';
 
 const mockPush = vi.fn();
 vi.mock('@/components/ui/ToastProvider', () => ({
@@ -19,12 +20,14 @@ vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+const audioPlayMock = vi.fn(() => Promise.resolve());
+const audioPauseMock = vi.fn();
 vi.stubGlobal(
   'Audio',
   class {
     loop = false;
-    play = vi.fn(() => Promise.resolve());
-    pause = vi.fn();
+    play = audioPlayMock;
+    pause = audioPauseMock;
   },
 );
 
@@ -64,6 +67,8 @@ describe('OrderBroadcast', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPush.mockClear();
+    audioPlayMock.mockClear();
+    audioPauseMock.mockClear();
     vi.mocked(getOffersForRider).mockResolvedValue({ success: true, data: [] });
     vi.mocked(rejectOffer).mockResolvedValue({ success: true });
     vi.mocked(acceptOrder).mockResolvedValue({ success: true } as unknown as never);
@@ -354,6 +359,96 @@ describe('OrderBroadcast', () => {
 
     expect(vi.mocked(getOffersForRider).mock.calls.length).toBe(initialCalls);
     hiddenSpy.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it('refreshes immediately and rings the bell on a foreground offer-refresh signal when eligible', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getOffersForRider).mockResolvedValue({ success: true, data: [] });
+
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} hasActiveOrder={false} sessionToken="token-123" riderId="rider-1" />);
+    });
+    expect(screen.queryByText(/New Delivery/i)).toBeNull();
+
+    vi.mocked(getOffersForRider).mockClear();
+    audioPlayMock.mockClear();
+    vi.mocked(getOffersForRider).mockResolvedValueOnce({
+      success: true,
+      data: [{ ...offer, id: 'order-push-1', customer_name: 'Push Rider Order' } as unknown as never],
+    });
+
+    await act(async () => {
+      emitRiderOfferRefresh();
+      await Promise.resolve();
+    });
+
+    expect(getOffersForRider).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/New Delivery/i)).toBeInTheDocument();
+    expect(screen.getByText('Push Rider Order')).toBeInTheDocument();
+    expect(audioPlayMock).toHaveBeenCalledTimes(1);
+
+    // Dedupe: emitting again while an offer is already displayed does not re-fetch or re-ring
+    vi.mocked(getOffersForRider).mockClear();
+    audioPlayMock.mockClear();
+    await act(async () => {
+      emitRiderOfferRefresh();
+      await Promise.resolve();
+    });
+    expect(getOffersForRider).not.toHaveBeenCalled();
+    expect(audioPlayMock).not.toHaveBeenCalled();
+
+    // The 30s fallback poll still fires
+    vi.mocked(getOffersForRider).mockClear();
+    vi.mocked(getOffersForRider).mockResolvedValueOnce({
+      success: true,
+      data: [{ ...offer, id: 'order-push-1', customer_name: 'Push Rider Order' } as unknown as never],
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(30000);
+      await Promise.resolve();
+    });
+    expect(getOffersForRider).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+  });
+
+  it('suppresses the foreground offer-refresh signal when hidden, offline, or carrying an active order', async () => {
+    vi.useFakeTimers();
+
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    let rerender: ReturnType<typeof render>['rerender'];
+    await act(async () => {
+      ({ rerender } = render(<OrderBroadcast isOnline={true} hasActiveOrder={false} sessionToken="token-123" riderId="rider-1" />));
+    });
+    const afterMountCalls = vi.mocked(getOffersForRider).mock.calls.length;
+    await act(async () => {
+      emitRiderOfferRefresh();
+      await Promise.resolve();
+    });
+    expect(vi.mocked(getOffersForRider).mock.calls.length).toBe(afterMountCalls);
+    hiddenSpy.mockRestore();
+
+    await act(async () => {
+      rerender!(<OrderBroadcast isOnline={false} hasActiveOrder={false} sessionToken="token-123" riderId="rider-1" />);
+    });
+    vi.mocked(getOffersForRider).mockClear();
+    await act(async () => {
+      emitRiderOfferRefresh();
+      await Promise.resolve();
+    });
+    expect(getOffersForRider).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rerender!(<OrderBroadcast isOnline={true} hasActiveOrder={true} sessionToken="token-123" riderId="rider-1" />);
+    });
+    vi.mocked(getOffersForRider).mockClear();
+    await act(async () => {
+      emitRiderOfferRefresh();
+      await Promise.resolve();
+    });
+    expect(getOffersForRider).not.toHaveBeenCalled();
+
     vi.useRealTimers();
   });
 });

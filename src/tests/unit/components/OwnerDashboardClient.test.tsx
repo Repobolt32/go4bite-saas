@@ -6,12 +6,10 @@ const mocks = vi.hoisted(() => ({
   mockOn: vi.fn(),
   mockSubscribe: vi.fn(),
   mockRemoveChannel: vi.fn(),
-  mockGetOrdersForOwner: vi.fn(),
+  mockFetch: vi.fn(),
   printReceipt: vi.fn().mockResolvedValue({ ok: true }),
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: vi.fn(),
-  getPendingReturnOrderIds: vi.fn(),
-  getReturnPenaltyCandidates: vi.fn().mockResolvedValue({ success: true, data: [] }),
   getRiderInfoById: vi.fn(),
   canPrint: vi.fn(() => false),
 }));
@@ -43,9 +41,6 @@ vi.mock('@/app/actions/ownerActions', () => ({
     data: { online_status: true, prep_time_minutes: 20, auto_reject_minutes: 5 },
   }),
   getWeeklyRiderPayouts: vi.fn().mockResolvedValue([]),
-  getOrdersForOwner: mocks.mockGetOrdersForOwner,
-  getPendingReturnOrderIds: mocks.getPendingReturnOrderIds,
-  getReturnPenaltyCandidates: mocks.getReturnPenaltyCandidates,
   getRiderInfoById: mocks.getRiderInfoById,
 }));
 
@@ -102,17 +97,49 @@ const mockConfirmedOrder = {
   food_ready_at: null,
 } as unknown as OrderRow;
 
+let snapshotOverrides: Record<string, unknown> = {};
+
 describe('OwnerDashboardClient', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    snapshotOverrides = {};
     mocks.mockChannel.mockReturnValue({
       on: mocks.mockOn.mockReturnThis(),
       subscribe: mocks.mockSubscribe,
     });
     mocks.ownerConfirmDelivery.mockResolvedValue({ success: true });
-    mocks.getPendingReturnOrderIds.mockResolvedValue({ success: true, data: [] });
     mocks.getRiderInfoById.mockResolvedValue(null);
+    const emptyOk = (data: unknown) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data }),
+    });
+    mocks.mockFetch.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u === '/api/admin/pending-returns') {
+        return emptyOk((snapshotOverrides.pendingReturnIds as string[] | undefined) ?? []);
+      }
+      if (u.startsWith('/api/admin/dashboard-snapshot')) {
+        return emptyOk({
+          orders: [],
+          recommendations: [],
+          lostBatchAlerts: [],
+          pendingReturnIds: [],
+          penaltyCandidates: [],
+          usage: null,
+          ...snapshotOverrides,
+        });
+      }
+      if (u.startsWith('/api/admin/orders/') && !u.startsWith('/api/admin/orders?')) {
+        return emptyOk({ code: null });
+      }
+      if (u.startsWith('/api/admin/riders/')) {
+        return emptyOk({ name: 'Rider X', phone: '9999999999', is_online: true });
+      }
+      return emptyOk([]);
+    });
     vi.stubGlobal('prompt', vi.fn());
+    vi.stubGlobal('fetch', mocks.mockFetch);
   });
 
   afterEach(() => {
@@ -179,7 +206,7 @@ describe('OwnerDashboardClient', () => {
       } as unknown as OrderRow);
 
     const renderDashboard = (order = dispatchedOrder(), pendingReturnIds: string[] = []) => {
-      mocks.getPendingReturnOrderIds.mockResolvedValue({ success: true, data: pendingReturnIds });
+      snapshotOverrides = { pendingReturnIds };
       return render(
         <ToastProvider>
           <OwnerDashboardClient initialOrders={[order]} initialOnlineStatus={true} />

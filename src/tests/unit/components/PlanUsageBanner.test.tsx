@@ -74,4 +74,28 @@ describe('PlanUsageBanner', () => {
     expect(await screen.findByText('42')).toBeInTheDocument();
     expect(screen.getByText(/orders this month — Pro/)).toBeInTheDocument();
   });
+
+  it('uses snapshot-provided usage without invoking getMonthlyUsage when snapshotManaged is true', () => {
+    render(
+      <PlanUsageBanner
+        usage={{ ...baseData, ordersUsed: 77, daysUntilExpiry: 12 }}
+        snapshotManaged={true}
+      />,
+    );
+    expect(screen.getByText('77 / 250')).toBeInTheDocument();
+    expect(screen.getByText('Day 15 of 30')).toBeInTheDocument();
+    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
+  });
+
+  it('renders nothing when snapshotManaged is true and no usage is available', () => {
+    const { container } = render(<PlanUsageBanner usage={null} snapshotManaged={true} />);
+    expect(container.innerHTML).toBe('');
+    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
+  });
+
+  it('skips the standalone fetch when usage is passed explicitly', () => {
+    render(<PlanUsageBanner usage={{ ...baseData, ordersUsed: 9 }} />);
+    expect(screen.getByText('9 / 250')).toBeInTheDocument();
+    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
+  });
 });

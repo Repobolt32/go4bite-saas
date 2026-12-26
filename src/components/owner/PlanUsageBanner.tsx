@@ -4,14 +4,25 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { getMonthlyUsage, type MonthlyUsageData } from '@/app/actions/usageActions';
 
-export default function PlanUsageBanner() {
-  const [usage, setUsage] = useState<MonthlyUsageData | null>(null);
+export interface PlanUsageBannerProps {
+  /** Snapshot-provided usage when mounted inside OwnerDashboardClient. */
+  usage?: MonthlyUsageData | null;
+  /** When true, skips the standalone getMonthlyUsage() mount fetch. */
+  snapshotManaged?: boolean;
+}
+
+export default function PlanUsageBanner({
+  usage: propUsage,
+  snapshotManaged = false,
+}: PlanUsageBannerProps = {}) {
+  const [fetchedUsage, setFetchedUsage] = useState<MonthlyUsageData | null>(null);
 
   useEffect(() => {
+    if (snapshotManaged || propUsage !== undefined) return;
     let live = true;
     getMonthlyUsage()
       .then((res) => {
-        if (live && res.success && res.data) setUsage(res.data);
+        if (live && res.success && res.data) setFetchedUsage(res.data);
       })
       .catch(() => {
         // Advisory meter — failure means render nothing, never disrupt the dashboard.
@@ -19,8 +30,9 @@ export default function PlanUsageBanner() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [snapshotManaged, propUsage]);
 
+  const usage = propUsage !== undefined ? propUsage : snapshotManaged ? null : fetchedUsage;
   if (!usage) return null;
 
   const renewalSoon = usage.daysUntilExpiry !== null && usage.daysUntilExpiry <= 3;

@@ -1,0 +1,163 @@
+// @vitest-environment node
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NextRequest } from 'next/server';
+
+const mocks = vi.hoisted(() => ({
+  verifyAdminSession: vi.fn(),
+  getRequestTenant: vi.fn(),
+  readOwnerDashboardSnapshot: vi.fn(),
+}));
+
+vi.mock('@/lib/auth', () => ({
+  verifyAdminSession: mocks.verifyAdminSession,
+}));
+
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: mocks.getRequestTenant,
+}));
+
+vi.mock('@/lib/ownerDashboardRead', () => ({
+  readOwnerDashboardSnapshot: mocks.readOwnerDashboardSnapshot,
+}));
+
+import { getOwnerDashboardSnapshot } from '@/app/actions/ownerActions';
+import { GET as getDashboardSnapshotRoute } from '@/app/api/admin/dashboard-snapshot/route';
+
+const PATH_TENANT = {
+  kind: 'path' as const,
+  tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+};
+
+const SNAPSHOT = {
+  orders: [{ id: 'ord-1' }],
+  recommendations: [],
+  lostBatchAlerts: [],
+  pendingReturnIds: ['ret-1'],
+  penaltyCandidates: [],
+  usage: null,
+};
+
+describe('owner dashboard snapshot (action + GET route)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.verifyAdminSession.mockResolvedValue({ success: true });
+    mocks.getRequestTenant.mockResolvedValue(PATH_TENANT);
+    mocks.readOwnerDashboardSnapshot.mockResolvedValue({ success: true, data: SNAPSHOT });
+  });
+
+  it('rejects unauthorized callers on Server Action and GET route before any tenant lookup or read', async () => {
+    mocks.verifyAdminSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
+
+    const actionRes = await getOwnerDashboardSnapshot();
+    expect(actionRes).toEqual({ success: false, error: 'Unauthorized' });
+
+    const routeRes = await getDashboardSnapshotRoute(
+      new NextRequest('http://localhost/api/admin/dashboard-snapshot'),
+    );
+    expect(routeRes.status).toBe(401);
+    await expect(routeRes.json()).resolves.toEqual({ success: false, error: 'Unauthorized' });
+
+    expect(mocks.getRequestTenant).not.toHaveBeenCalled();
+    expect(mocks.readOwnerDashboardSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for an invalid tenant slug in the Server Action', async () => {
+    mocks.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+
+    const res = await getOwnerDashboardSnapshot();
+
+    expect(res).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(mocks.readOwnerDashboardSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('forwards the path tenant and options from the Server Action', async () => {
+    const res = await getOwnerDashboardSnapshot({ query: 'Riya', includeUsage: true });
+
+    expect(res).toEqual({ success: true, data: SNAPSHOT });
+    expect(mocks.readOwnerDashboardSnapshot).toHaveBeenCalledWith('tenant-1', {
+      query: 'Riya',
+      includeUsage: true,
+    });
+  });
+
+  it('passes null tenant on apex requests (deployment bridge)', async () => {
+    mocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+
+    await getOwnerDashboardSnapshot();
+
+    expect(mocks.readOwnerDashboardSnapshot).toHaveBeenCalledWith(null, {});
+  });
+
+  it('GET route forwards query flags and sets the no-store header', async () => {
+    const req = new NextRequest(
+      'http://localhost/api/admin/dashboard-snapshot?includeOrders=0&includeRecommendations=0&includeAlerts=0&includeReturns=1&includePenalties=0&includeUsage=1&q=Ananya&since=2026-12-18T00:00:00Z',
+    );
+    const res = await getDashboardSnapshotRoute(req);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(mocks.readOwnerDashboardSnapshot).toHaveBeenCalledWith('tenant-1', {
+      query: 'Ananya',
+      updatedSince: '2026-12-18T00:00:00Z',
+      includeOrders: false,
+      includeRecommendations: false,
+      includeLostBatchAlerts: false,
+      includePendingReturns: true,
+      includePenaltyCandidates: false,
+      includeUsage: true,
+    });
+
+    const json = await res.json();
+    expect(json).toEqual({ success: true, data: SNAPSHOT });
+  });
+
+  it('GET route defaults includeUsage off and every other section on', async () => {
+    const res = await getDashboardSnapshotRoute(
+      new NextRequest('http://localhost/api/admin/dashboard-snapshot'),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mocks.readOwnerDashboardSnapshot).toHaveBeenCalledWith('tenant-1', {
+      query: undefined,
+      updatedSince: undefined,
+      includeOrders: true,
+      includeRecommendations: true,
+      includeLostBatchAlerts: true,
+      includePendingReturns: true,
+      includePenaltyCandidates: true,
+      includeUsage: false,
+    });
+  });
+
+  it('GET route fails closed for an invalid tenant slug before reading', async () => {
+    mocks.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+
+    const res = await getDashboardSnapshotRoute(
+      new NextRequest('http://localhost/api/admin/dashboard-snapshot'),
+    );
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      error: 'Unknown restaurant',
+    });
+    expect(mocks.readOwnerDashboardSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('GET route returns 500 with a stable error when the reader fails', async () => {
+    mocks.readOwnerDashboardSnapshot.mockResolvedValue({
+      success: false,
+      error: 'orders read failed',
+    });
+
+    const res = await getDashboardSnapshotRoute(
+      new NextRequest('http://localhost/api/admin/dashboard-snapshot'),
+    );
+
+    expect(res.status).toBe(500);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      error: 'Failed to load dashboard snapshot',
+    });
+  });
+});

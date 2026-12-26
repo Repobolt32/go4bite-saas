@@ -1,3 +1,4 @@
+import { after } from 'next/server';
 import webpush from 'web-push';
 import { SignJWT, importPKCS8 } from 'jose';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
@@ -12,14 +13,19 @@ const FCM_SEND_BASE = 'https://fcm.googleapis.com/v1/projects';
 let fcmTokenCache: { value: string; expiresAt: number } | null = null;
 
 async function getFcmAccessToken(): Promise<string> {
-  if (fcmTokenCache && Date.now() < fcmTokenCache.expiresAt) return fcmTokenCache.value;
+  if (fcmTokenCache && Date.now() < fcmTokenCache.expiresAt) {
+    logger.log('[riderPush] fcm oauth token', { cached: true, durationMs: 0 });
+    return fcmTokenCache.value;
+  }
 
+  const oauthStart = Date.now();
   const clientEmail = process.env.FCM_CLIENT_EMAIL;
   const privateKey = process.env.FCM_PRIVATE_KEY?.replace(/\\n/g, '\n');
   if (!clientEmail || !privateKey) throw new Error('FCM not configured (FCM_CLIENT_EMAIL / FCM_PRIVATE_KEY)');
 
   if (process.env.NODE_ENV === 'test' && privateKey.includes('\nX\n')) {
     fcmTokenCache = { value: 'mock-access-token', expiresAt: Date.now() + 3600 * 1000 };
+    logger.log('[riderPush] fcm oauth token', { cached: false, durationMs: Date.now() - oauthStart });
     return fcmTokenCache.value;
   }
 
@@ -40,6 +46,7 @@ async function getFcmAccessToken(): Promise<string> {
   if (!res.ok) throw new Error(`FCM token exchange failed: HTTP ${res.status}`);
   const json = (await res.json()) as { access_token: string; expires_in: number };
   fcmTokenCache = { value: json.access_token, expiresAt: Date.now() + (json.expires_in - 300) * 1000 };
+  logger.log('[riderPush] fcm oauth token', { cached: false, durationMs: Date.now() - oauthStart });
   return fcmTokenCache.value;
 }
 
@@ -55,7 +62,46 @@ function buildContent(order: {
   return { orderId: order.id, title: 'New order available', body };
 }
 
+/**
+ * #110: schedule the rider offer fan-out after the response so the order
+ * transition (accept / food-ready) is never held up by FCM/web-push latency.
+ * Falls back to a detached promise when called outside a request scope.
+ */
+export function scheduleRiderOrderPush(
+  orderId: string,
+  notify: (orderId: string) => Promise<void> = notifyRidersOfOrder,
+): void {
+  const scheduledAt = Date.now();
+  const run = async (mode: 'after' | 'fallback') => {
+    const sendStartAt = Date.now();
+    logger.log('[riderPush] scheduled push start', {
+      orderId,
+      mode,
+      scheduledAt: new Date(scheduledAt).toISOString(),
+      sendStartAt: new Date(sendStartAt).toISOString(),
+      scheduleDelayMs: sendStartAt - scheduledAt,
+    });
+    try {
+      await notify(orderId);
+    } catch (err) {
+      logger.error('rider push failed:', err);
+    }
+  };
+
+  try {
+    if (typeof after === 'function') {
+      after(() => run('after'));
+      return;
+    }
+  } catch {
+    // Outside request scope or after() unsupported — fall back below.
+  }
+
+  void run('fallback');
+}
+
 export async function notifyRidersOfOrder(orderId: string): Promise<void> {
+  const sendStartAt = Date.now();
   try {
     const { data: order } = await supabaseAdmin
       .from('orders')
@@ -94,36 +140,75 @@ export async function notifyRidersOfOrder(orderId: string): Promise<void> {
     if (riderIds.length === 0) return;
 
     const content = buildContent(orderRow);
+    const subsStart = Date.now();
     const { data: subs, error } = await supabaseAdmin
       .from('push_subscriptions')
       .select('*')
       .in('rider_id', riderIds);
+    const subsLoadMs = Date.now() - subsStart;
     if (error) {
       logger.error('push_subscriptions select failed:', error);
       return;
     }
 
-    await Promise.all(((subs ?? []) as PushSubscriptionRow[]).map((sub) => deliverToSubscription(sub, content)));
+    const rows = (subs ?? []) as PushSubscriptionRow[];
+    logger.log('[riderPush] fanout start', {
+      orderId,
+      sendStartAt: new Date(sendStartAt).toISOString(),
+      subsLoadMs,
+      subscriptionCount: rows.length,
+    });
+
+    await Promise.all(rows.map((sub) => deliverToSubscription(sub, content)));
+
+    logger.log('[riderPush] fanout complete', {
+      orderId,
+      totalDurationMs: Date.now() - sendStartAt,
+      subscriptionCount: rows.length,
+    });
   } catch (err) {
     logger.error('notifyRidersOfOrder failed:', err);
   }
 }
 
+interface DeliveryOutcome {
+  dead: boolean;
+  status: number | null;
+}
+
 async function deliverToSubscription(sub: PushSubscriptionRow, content: OrderPushContent): Promise<void> {
+  const providerStart = Date.now();
   try {
-    const dead = sub.platform === 'native' ? await sendNative(sub, content) : await sendWeb(sub, content);
-    if (dead) await deleteSubscriptionRow(sub.id);
+    const outcome = sub.platform === 'native' ? await sendNative(sub, content) : await sendWeb(sub, content);
+    logger.log('[riderPush] provider response', {
+      orderId: content.orderId,
+      subscriptionId: sub.id,
+      platform: sub.platform,
+      status: outcome.status,
+      durationMs: Date.now() - providerStart,
+      dead: outcome.dead,
+    });
+    if (outcome.dead) await deleteSubscriptionRow(sub.id);
   } catch (err) {
+    const statusCode = (err as { statusCode?: number })?.statusCode;
+    logger.log('[riderPush] provider response', {
+      orderId: content.orderId,
+      subscriptionId: sub.id,
+      platform: sub.platform,
+      status: statusCode ?? 'error',
+      durationMs: Date.now() - providerStart,
+      dead: false,
+    });
     logger.error(`push to ${sub.id} failed:`, err);
     await markErrorRow(sub.id);
   }
 }
 
-async function sendNative(sub: PushSubscriptionRow, content: OrderPushContent): Promise<boolean> {
+async function sendNative(sub: PushSubscriptionRow, content: OrderPushContent): Promise<DeliveryOutcome> {
   const projectId = process.env.FCM_PROJECT_ID;
   if (!projectId) {
     logger.error('FCM not configured — set FCM_PROJECT_ID');
-    return false;
+    return { dead: false, status: null };
   }
   const accessToken = await getFcmAccessToken();
   const res = await fetch(`${FCM_SEND_BASE}/${projectId}/messages:send`, {
@@ -141,9 +226,9 @@ async function sendNative(sub: PushSubscriptionRow, content: OrderPushContent): 
       },
     }),
   });
-  if (res.ok) return false;
-  if (res.status === 404 || res.status === 410) return true;
-  throw new Error(`FCM send failed: HTTP ${res.status}`);
+  if (res.ok) return { dead: false, status: res.status };
+  if (res.status === 404 || res.status === 410) return { dead: true, status: res.status };
+  throw Object.assign(new Error(`FCM send failed: HTTP ${res.status}`), { statusCode: res.status });
 }
 
 function getVapidDetails(): { subject: string; publicKey: string; privateKey: string } {
@@ -155,18 +240,19 @@ function getVapidDetails(): { subject: string; publicKey: string; privateKey: st
   return { subject: process.env.PUSH_VAPID_SUBJECT ?? 'mailto:admin@example.com', publicKey, privateKey };
 }
 
-async function sendWeb(sub: PushSubscriptionRow, content: OrderPushContent): Promise<boolean> {
+async function sendWeb(sub: PushSubscriptionRow, content: OrderPushContent): Promise<DeliveryOutcome> {
   if (!sub.token.startsWith('https://')) throw new Error('invalid web push endpoint');
   try {
-    await webpush.sendNotification(
+    const result = await webpush.sendNotification(
       { endpoint: sub.token, keys: { p256dh: sub.p256dh ?? '', auth: sub.auth ?? '' } },
       JSON.stringify({ title: content.title, body: content.body, orderId: content.orderId, url: '/rider/dashboard' }),
       { TTL: 60, urgency: 'high', vapidDetails: getVapidDetails() },
     );
-    return false;
+    const status = (result as { statusCode?: number } | undefined)?.statusCode ?? 200;
+    return { dead: false, status };
   } catch (err) {
     const statusCode = (err as { statusCode?: number }).statusCode;
-    if (statusCode === 404 || statusCode === 410) return true;
+    if (statusCode === 404 || statusCode === 410) return { dead: true, status: statusCode };
     throw err;
   }
 }

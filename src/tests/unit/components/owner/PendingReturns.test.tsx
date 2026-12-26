@@ -1,5 +1,5 @@
-import { render, screen, waitFor, act, within } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { OrderRecord } from '@/types/orders';
 
 vi.mock('next/navigation', () => ({
@@ -27,15 +27,10 @@ vi.mock('@/app/actions/ownerActions', () => ({
   dispatchOrder: vi.fn(),
   markDeliveredByOwner: vi.fn(),
   toggleOnlineStatus: vi.fn(),
-  getOrdersForOwner: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getBatchRecommendations: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getLostBatchAlerts: vi.fn(() => Promise.resolve({ success: true, data: [] })),
   combineAndDispatch: vi.fn(),
   combineHeldPair: vi.fn(),
   bookForRapido: vi.fn(),
   unbookRapido: vi.fn(),
-  getPendingReturnOrderIds: vi.fn(() => Promise.resolve({ success: true, data: [] })),
-  getReturnPenaltyCandidates: vi.fn(() => Promise.resolve({ success: true, data: [] })),
   confirmFoodReturn: vi.fn(),
   forceCloseReturn: vi.fn(),
 }));
@@ -54,7 +49,6 @@ vi.mock('@/components/owner/PlanUsageBanner', () => ({
 }));
 
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
-import { getPendingReturnOrderIds } from '@/app/actions/ownerActions';
 import { getOrderReturnOtp } from '@/app/actions/returnOtpActions';
 
 function makeOrder(overrides: Partial<OrderRecord> & { id: string }): OrderRecord {
@@ -96,20 +90,56 @@ function makeOrder(overrides: Partial<OrderRecord> & { id: string }): OrderRecor
   } as unknown as OrderRecord;
 }
 
+const fetchMock = vi.fn();
+let pendingReturnIds: string[] = [];
+
 describe('PendingReturns — Food Returns section + kitchen wiring', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    pendingReturnIds = [];
+    fetchMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u === '/api/admin/pending-returns') {
+        return { ok: true, status: 200, json: async () => ({ success: true, data: pendingReturnIds }) };
+      }
+      if (u.startsWith('/api/admin/dashboard-snapshot')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { penaltyCandidates: [], usage: null },
+          }),
+        };
+      }
+      if (u.startsWith('/api/admin/orders/') && !u.startsWith('/api/admin/orders?')) {
+        // Pickup-code lookup or other per-order GET — fail closed (no code).
+        return { ok: true, status: 200, json: async () => ({ success: true, data: { code: null } }) };
+      }
+      if (u.startsWith('/api/admin/riders/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { name: 'Rider X', phone: '9999999999', is_online: true } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
     vi.mocked(getOrderReturnOtp).mockResolvedValue({ success: true, data: { otp: null, expiresAt: null, attempts: 0, lockedUntil: null } });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('given pendingReturnIds contains a cancelled order, Food Returns section renders with ReturnControl', async () => {
     const orderA = makeOrder({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', order_status: 'cancelled' });
-    vi.mocked(getPendingReturnOrderIds).mockResolvedValue({ success: true, data: [orderA.id] });
+    pendingReturnIds = [orderA.id];
 
     render(<OwnerDashboardClient initialOrders={[orderA]} initialOnlineStatus={true} />);
 
-    await waitFor(() => expect(getPendingReturnOrderIds).toHaveBeenCalled());
-    await act(async () => { await Promise.resolve(); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
     expect(await screen.findByText(/Food Returns/i)).toBeInTheDocument();
     expect(screen.getByText(new RegExp(`Food Returns \\(${1}\\)`))).toBeInTheDocument();
@@ -119,12 +149,11 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
 
   it('Kitchen cards receive hasPendingReturn — exactly 2 ReturnControls (Kitchen + Food Returns)', async () => {
     const orderB = makeOrder({ id: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb', order_status: 'preparing' });
-    vi.mocked(getPendingReturnOrderIds).mockResolvedValue({ success: true, data: [orderB.id] });
+    pendingReturnIds = [orderB.id];
 
     render(<OwnerDashboardClient initialOrders={[orderB]} initialOnlineStatus={true} />);
 
-    await waitFor(() => expect(getPendingReturnOrderIds).toHaveBeenCalled());
-    await act(async () => { await Promise.resolve(); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 
     expect(await screen.findByText(/Food Returns/i)).toBeInTheDocument();
     expect(screen.getByText(/Kitchen/i)).toBeInTheDocument();
@@ -147,11 +176,11 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
     const orderA = makeOrder({ id: 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', order_status: 'cancelled' });
     const orderC = makeOrder({ id: 'cccccccc-cccc-4ccc-cccc-cccccccccccc', order_status: 'preparing' });
     // Only orderA is a pending return — so only its Food Returns card has showReturnOtp.
-    vi.mocked(getPendingReturnOrderIds).mockResolvedValue({ success: true, data: [orderA.id] });
+    pendingReturnIds = [orderA.id];
 
     render(<OwnerDashboardClient initialOrders={[orderA, orderC]} initialOnlineStatus={true} />);
 
-    await waitFor(() => expect(getPendingReturnOrderIds).toHaveBeenCalled());
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     // ReturnOtpPanel polls — wait for code to appear
     expect(await screen.findByText('123456')).toBeInTheDocument();
     expect(screen.getByText('Return Code')).toBeInTheDocument();

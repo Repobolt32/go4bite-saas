@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
@@ -6,9 +6,7 @@ const mocks = vi.hoisted(() => ({
   mockOn: vi.fn(),
   mockSubscribe: vi.fn(),
   mockRemoveChannel: vi.fn(),
-  mockGetOrdersForOwner: vi.fn(),
-  mockGetBatchRecommendations: vi.fn(),
-  mockGetLostBatchAlerts: vi.fn(),
+  mockFetch: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase', () => ({
@@ -36,10 +34,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
     data: { online_status: true, prep_time_minutes: 20, auto_reject_minutes: 5 },
   }),
   getWeeklyRiderPayouts: vi.fn().mockResolvedValue([]),
-  getOrdersForOwner: mocks.mockGetOrdersForOwner,
-  getBatchRecommendations: mocks.mockGetBatchRecommendations,
   combineAndDispatch: vi.fn(),
-  getLostBatchAlerts: mocks.mockGetLostBatchAlerts,
   combineHeldPair: vi.fn(),
   getRiderInfoById: vi.fn().mockResolvedValue({ name: 'Rider X', phone: '9999999999' }),
 }));
@@ -109,18 +104,52 @@ const mergeAlert = {
   tripEarning: 65,
 };
 
+let snapshotAlerts: unknown[] = [];
+
 describe('OwnerDashboardClient lost-batch alerts', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    snapshotAlerts = [];
     mocks.mockChannel.mockReturnValue({
       on: mocks.mockOn.mockReturnThis(),
       subscribe: mocks.mockSubscribe,
     });
-    mocks.mockGetBatchRecommendations.mockResolvedValue({ success: true, data: [] });
-    mocks.mockGetLostBatchAlerts.mockResolvedValue({ success: true, data: [mergeAlert] });
+    mocks.mockFetch.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u === '/api/admin/lost-batch-alerts') {
+        return { ok: true, status: 200, json: async () => ({ success: true, data: snapshotAlerts }) };
+      }
+      if (u.startsWith('/api/admin/dashboard-snapshot')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { penaltyCandidates: [], usage: null },
+          }),
+        };
+      }
+      if (u.startsWith('/api/admin/orders/') && u.endsWith('/pickup-code')) {
+        return { ok: true, status: 200, json: async () => ({ success: true, data: { code: null } }) };
+      }
+      if (u.startsWith('/api/admin/riders/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { name: 'Rider X', phone: '9999999999', is_online: true } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+    vi.stubGlobal('fetch', mocks.mockFetch);
   });
 
-  it('polls lost-batch alerts separately from combine recommendations', async () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('loads lost-batch alerts from the advisory GET endpoint', async () => {
+    snapshotAlerts = [mergeAlert];
     const orders = [
       toOrderRecord(heldSoloRow({})),
       toOrderRecord(heldSoloRow({ id: ORDER_B_ID, friendly_id: '#GR-1002', order_status: 'ready' })),
@@ -128,12 +157,17 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
     render(<OwnerDashboardClient initialOrders={orders} initialOnlineStatus={true} />);
 
     expect(await screen.findByText(/Solo ₹34\+₹39 → Trip ₹65/)).toBeDefined();
-    expect(mocks.mockGetLostBatchAlerts).toHaveBeenCalled();
-    expect(mocks.mockGetBatchRecommendations).toHaveBeenCalled();
+    expect(mocks.mockFetch).toHaveBeenCalled();
+    const alertCall = mocks.mockFetch.mock.calls.find(
+      ([url]) => String(url) === '/api/admin/lost-batch-alerts',
+    );
+    expect(alertCall).toBeDefined();
+    expect(alertCall![1]).toEqual(
+      expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }),
+    );
   });
 
   it('shows no merge banner when there are no alerts', async () => {
-    mocks.mockGetLostBatchAlerts.mockResolvedValue({ success: true, data: [] });
     const orders = [toOrderRecord(heldSoloRow({}))];
     render(<OwnerDashboardClient initialOrders={orders} initialOnlineStatus={true} />);
 

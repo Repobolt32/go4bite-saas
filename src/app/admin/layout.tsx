@@ -28,8 +28,7 @@ import Link from 'next/link';
 import AdminSearchBar from '@/components/admin/AdminSearchBar';
 import HealthBanner from '@/components/admin/HealthBanner';
 import RestaurantSwitcher from '@/components/admin/RestaurantSwitcher';
-import { getTodayCancelledOrders } from '@/app/actions/adminActions';
-import { getConfirmedOrders, getAutoCompletedOrders, type AutoCompletedOrder } from '@/app/actions/ownerActions';
+import { getAdminLayoutSnapshot, type AutoCompletedOrder, type AdminLayoutSnapshotData } from '@/app/actions/ownerActions';
 import { Database } from '@/types/database.types';
 import { toOrderRecord, type OrderRecord } from '@/types/orders';
 import BellNotification from '@/components/owner/BellNotification';
@@ -134,43 +133,68 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     }
   };
 
-  const fetchSettings = async () => {
-    const { getAppSettings } = await import('@/app/actions/settingsActions');
-    const result = await getAppSettings();
-    if (result.success && result.data) {
-      setDeliveryEnabled(result.data.delivery_enabled ?? true);
-    }
-    setSettingsLoading(false);
-  };
-
-  const fetchTodayCancelledOrders = async () => {
-    try {
-      const data = await getTodayCancelledOrders();
-      if (data) {
-        setCancelledOrders(data);
+  const applyLayoutSnapshot = (
+    data: AdminLayoutSnapshotData,
+    options: { applySettings: boolean },
+  ) => {
+    const failed = data.failed;
+    if (options.applySettings) {
+      if (!failed?.settings) {
+        setDeliveryEnabled(data.deliveryEnabled);
       }
-    } catch (err) {
-      logger.error('[AdminLayout] Failed to fetch today cancelled orders:', err);
+      setSettingsLoading(false);
     }
-  };
-
-  const fetchConfirmedOrders = async () => {
-    try {
-      const res = await getConfirmedOrders();
-      if (res.success && res.data) {
-        res.data.map(toOrderRecord).forEach(processConfirmedOrder);
-      }
-    } catch (err) {
-      logger.error('[AdminLayout] Failed to fetch confirmed orders:', err);
+    if (!failed?.confirmedOrders) {
+      const fetched = data.confirmedOrders.map(toOrderRecord);
+      fetched.forEach(processConfirmedOrder);
+      const activeIds = new Set(fetched.map((o) => o.id));
+      setConfirmedOrders((prev) => {
+        const next = prev.filter((o) => {
+          if (activeIds.has(o.id)) return true;
+          notifiedOrderIdsRef.current.delete(o.id);
+          return false;
+        });
+        return next.length === prev.length ? prev : next;
+      });
+    }
+    if (!failed?.cancelledOrders) {
+      setCancelledOrders((prev) =>
+        listsEqualById(prev, data.cancelledOrders as unknown as { id: string }[])
+          ? prev
+          : (data.cancelledOrders as unknown as OrderRow[]),
+      );
+    }
+    if (!failed?.autoCompleted) {
+      setAutoCompleted((prev) =>
+        listsEqualById(prev, data.autoCompleted) ? prev : data.autoCompleted,
+      );
     }
   };
 
   useEffect(() => {
+    let cancelled = false;
     const pendingTimers = pendingTimersRef.current;
-    fetchSettings();
-    fetchTodayCancelledOrders();
-    fetchConfirmedOrders();
+
+    const loadInitialSnapshot = async () => {
+      try {
+        const res = await getAdminLayoutSnapshot();
+        if (cancelled) return;
+        if (res.success && res.data) {
+          applyLayoutSnapshot(res.data, { applySettings: true });
+        } else {
+          setSettingsLoading(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          logger.error('[AdminLayout] Failed to load layout snapshot:', err);
+          setSettingsLoading(false);
+        }
+      }
+    };
+
+    void loadInitialSnapshot();
     return () => {
+      cancelled = true;
       pendingTimers.forEach((timer) => clearTimeout(timer));
       pendingTimers.clear();
     };
@@ -181,25 +205,16 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   useEffect(() => {
     let cancelled = false;
     const pollInterval = setInterval(async () => {
-      const res = await getConfirmedOrders();
-      if (!cancelled && res.success && res.data) {
-        res.data.map(toOrderRecord).forEach(processConfirmedOrder);
-      }
-      if (!cancelled) {
-        try {
-          const cancelledData = await getTodayCancelledOrders();
-          if (!cancelled && cancelledData) {
-            setCancelledOrders((prev) => listsEqualById(prev, cancelledData as unknown as { id: string }[]) ? prev : (cancelledData as unknown as OrderRow[]));
-          }
-        } catch {}
-      }
-      if (!cancelled) {
-        try {
-          const autoRows = await getAutoCompletedOrders();
-          if (!cancelled) {
-            setAutoCompleted((prev) => listsEqualById(prev, autoRows) ? prev : autoRows);
-          }
-        } catch {}
+      if (document.hidden && !getIsElectron()) return;
+      try {
+        const res = await getAdminLayoutSnapshot({ includeSettings: false });
+        if (!cancelled && res.success && res.data) {
+          applyLayoutSnapshot(res.data, { applySettings: false });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          logger.error('[AdminLayout] Failed to poll layout snapshot:', err);
+        }
       }
     }, 15000);
 
@@ -207,6 +222,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       cancelled = true;
       clearInterval(pollInterval);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

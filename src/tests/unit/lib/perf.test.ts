@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { markNavClick, measureNavTransition } from '@/lib/perf';
 
 describe('perf navigation timing', () => {
@@ -33,6 +33,60 @@ describe('perf navigation timing', () => {
     const duration = measureNavTransition('/admin/menu');
     expect(typeof duration).toBe('number');
     expect(duration).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('perf navigation diagnostic reporting', () => {
+  beforeEach(() => {
+    performance.clearMarks();
+    performance.clearMeasures();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('reports a sampled PII-free nav-transition payload via beacon', () => {
+    vi.stubEnv('NEXT_PUBLIC_WEB_VITALS_SAMPLE_RATE', '1');
+    const beacon = vi.fn(() => true);
+    vi.stubGlobal('navigator', { sendBeacon: beacon });
+
+    markNavClick('/track/9876543210?phone=9876543210');
+    const duration = measureNavTransition('/track/9876543210?phone=9876543210');
+
+    expect(typeof duration).toBe('number');
+    expect(beacon).toHaveBeenCalledTimes(1);
+    expect(beacon.mock.calls[0][0]).toBe('/api/metric');
+    const body = beacon.mock.calls[0][1] as string;
+    expect(body).not.toContain('9876543210');
+    expect(JSON.parse(body)).toEqual({
+      route: '/track/[phone]',
+      metric: 'NAV_TRANSITION',
+      value: duration,
+      rating: duration <= 1000 ? 'good' : duration <= 3000 ? 'needs-improvement' : 'poor',
+      navigationType: 'navigate',
+      viewport: 'desktop',
+    });
+  });
+
+  it('normalizes a tenant-scoped navigation destination before reporting', () => {
+    vi.stubEnv('NEXT_PUBLIC_WEB_VITALS_SAMPLE_RATE', '1');
+    const beacon = vi.fn(() => true);
+    vi.stubGlobal('navigator', { sendBeacon: beacon });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    markNavClick('/secret-bistro/admin/orders');
+    const duration = measureNavTransition('/secret-bistro/admin/orders');
+
+    expect(typeof duration).toBe('number');
+    const body = beacon.mock.calls[0][1] as string;
+    expect(body).not.toContain('secret-bistro');
+    expect(JSON.parse(body)).toMatchObject({
+      route: '/[tenant]/admin/orders',
+      metric: 'NAV_TRANSITION',
+    });
   });
 });
 

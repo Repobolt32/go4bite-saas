@@ -4,10 +4,35 @@ import { toOrderRecord } from '@/types/orders';
 import { Database } from '@/types/database.types';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { requireAdminSession } from '@/lib/adminGuard';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { getRequestTenant, type RequestTenant } from '@/lib/requestTenant';
 import { Suspense } from 'react';
 
 export const dynamic = 'force-dynamic';
+
+async function fetchInitialOrders(
+  requestTenant: RequestTenant,
+  tenantId: string | null,
+  cleanQuery: string,
+): Promise<Database['public']['Tables']['orders']['Row'][]> {
+  // Owner reads are per tenant. A slug-routed dashboard only ever sees its own
+  // orders; an unresolvable slug renders an empty list rather than leaking.
+  if (requestTenant.kind === 'invalid') return [];
+
+  // Same clause the poll applies via getOrdersForOwner(): sanitized so
+  // commas/parens in the input can't corrupt the PostgREST .or() filter.
+  let queryBuilder = supabaseAdmin.from('orders').select('*');
+  if (tenantId) queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
+  if (cleanQuery) {
+    queryBuilder = queryBuilder.or(buildOrderSearchOrClause(cleanQuery));
+  }
+
+  const { data, error } = await queryBuilder
+    .order('created_at', { ascending: false })
+    .limit(50);
+
+  if (cleanQuery && error) console.error('Search error:', error);
+  return data || [];
+}
 
 export default async function AdminOrdersPage({
   searchParams,
@@ -21,49 +46,26 @@ export default async function AdminOrdersPage({
   // the unfiltered list instead of a match-all ilike.%% clause.
   const cleanQuery = sanitizeOrderSearchQuery(params.q);
 
-  let initialOrders: Database['public']['Tables']['orders']['Row'][] = [];
+  // Spec D1: canonical delivery toggle lives in app_settings. Start it
+  // concurrently with tenant resolution and the orders query after auth.
+  const appSettingsPromise = Promise.resolve(
+    supabaseAdmin
+      .from('app_settings')
+      .select('delivery_enabled')
+      .eq('id', 'global')
+      .single(),
+  ).catch(() => undefined);
 
-  // Owner reads are per tenant. A slug-routed dashboard only ever sees its own
-  // orders; an unresolvable slug renders an empty list rather than leaking.
   const requestTenant = await getRequestTenant();
   const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
 
-  if (requestTenant.kind === 'invalid') {
-    initialOrders = [];
-  } else if (cleanQuery) {
-    // Same clause the poll applies via getOrdersForOwner(): sanitized so
-    // commas/parens in the input can't corrupt the PostgREST .or() filter.
-    let queryBuilder = supabaseAdmin
-      .from('orders')
-      .select('*')
-      .or(buildOrderSearchOrClause(cleanQuery));
-    if (tenantId) queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
+  const initialOrdersPromise = fetchInitialOrders(requestTenant, tenantId, cleanQuery);
+  initialOrdersPromise.catch(() => undefined);
 
-    const { data: searchResults, error } = await queryBuilder
-      .order('created_at', { ascending: false })
-      .limit(50);
+  const initialOrders = await initialOrdersPromise;
+  const appSettingsResult = await appSettingsPromise;
 
-    initialOrders = searchResults || [];
-    if (error) console.error('Search error:', error);
-  } else {
-    let queryBuilder = supabaseAdmin.from('orders').select('*');
-    if (tenantId) queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
-
-    const { data: recentOrders } = await queryBuilder
-      .order('created_at', { ascending: false })
-      .limit(50);
-
-    initialOrders = recentOrders || [];
-  }
-
-  // Spec D1: canonical delivery toggle lives in app_settings.
-  const { data: appSettings } = await supabaseAdmin
-    .from('app_settings')
-    .select('delivery_enabled')
-    .eq('id', 'global')
-    .single();
-
-  const onlineStatus = appSettings?.delivery_enabled ?? true;
+  const onlineStatus = appSettingsResult?.data?.delivery_enabled ?? true;
 
   return (
     <div className="space-y-8">

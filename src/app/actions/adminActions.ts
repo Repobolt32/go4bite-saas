@@ -11,11 +11,12 @@ import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { initiateRefund } from '@/app/actions/ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
-import { notifyRidersOfOrder } from '@/lib/riderPush';
+import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { computeOrderCancellation, type CancelStage } from '@/lib/cancellation';
 import { closePickupCode } from '@/lib/pickupCode';
 import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
+import { readTodayCancelledOrders } from '@/lib/adminLayoutRead';
 
 const ALLOWED_ORDER_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
 const ALLOWED_PAYMENT_STATUSES = ['pending', 'paid', 'failed', 'requires_refund', 'refund_processing', 'refunded'];
@@ -346,7 +347,7 @@ export async function updateOrderStatus(
   }
 
   if (status === 'preparing' || status === 'ready') {
-    void notifyRidersOfOrder(orderId).catch((err) => logger.error('rider push failed:', err));
+    scheduleRiderOrderPush(orderId);
   }
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
@@ -1025,22 +1026,7 @@ export async function getTodayCancelledOrders(): Promise<OrderRow[]> {
   const scope = await adminReadTenant();
   if (!scope.ok) return [];
 
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-
-  let queryBuilder = supabaseAdmin
-    .from('orders')
-    .select('id, friendly_id, customer_name, customer_phone, order_status, cancelled_by, cancel_reason, customer_help_message, created_at')
-    .eq('order_status', 'cancelled')
-    .gte('created_at', startOfToday.toISOString());
-
-  if (scope.tenantId) {
-    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
-  }
-
-  const { data, error } = await queryBuilder.order('created_at', { ascending: false });
-
-  if (error || !data) return [];
-  return data as OrderRow[];
+  const res = await readTodayCancelledOrders(scope.tenantId);
+  return res.success ? (res.data ?? []) : [];
 }
 

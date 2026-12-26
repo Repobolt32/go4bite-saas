@@ -30,6 +30,7 @@
     "test:lifecycle:integration": "node scripts/run-vitest.mjs run --config vitest.integration.config.ts src/tests/integration/lifecycle-business-rules.test.ts",
     "verify:lifecycle": "npm run lint && npm run test && npm run build && npm run test:lifecycle:integration",
     "verify:static": "node scripts/check-static-gates.mjs && node scripts/check-static-all.mjs",
+    "perf:measure": "node scripts/measure-page-load.mjs",
     "verify:build-secrets": "node scripts/scan-build-secrets.mjs",
     "verify:clone": "node scripts/verify-clone-names.mjs",
     "clone": "node scripts/clone.mjs",

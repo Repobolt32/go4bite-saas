@@ -1,10 +1,59 @@
-# Current work — updated 2026-12-13
+# Current work — updated 2026-12-19
 
 Read this before exploring or continuing implementation. It is the cached answer to
 "where are we?", so a fresh session does not need to re-derive it from `git log`,
 `gh issue list`, and the spec. Update it at the end of each batch.
 
 ## Now
+
+- **Port batch in working tree (uncommitted) — #110 bell lag, page-load #133–#138,
+  action-queue #157–#160/#150, rider nav latency #146, and Terminal earnings parity #155:**
+  implemented per `docs/plans/2026-12-19-go4bite-code-issue-port-PLAN.md`, tested,
+  typecheck + verify:static + build pass; targeted ESLint clean in all touched files (full
+  lint shows only pre-existing errors under `.scratch/` and warnings in untouched tests).
+  #134 admin-layout snapshot includes stale `confirmedOrders` pruning (matches reference
+  review fix). **Workstream 2 (action-queue) done:** owner admin orders, batch
+  recommendations, lost-batch alerts, pending returns, pickup code, and rider info moved
+  off Server Actions onto abortable no-store GET routes (`/api/admin/orders`,
+  `/api/admin/batch-recommendations`, `/api/admin/lost-batch-alerts`,
+  `/api/admin/pending-returns`, `/api/admin/orders/[orderId]/pickup-code`,
+  `/api/admin/riders/[riderId]`); rider dashboard polls `/api/rider/dashboard` on a 10 s
+  cadence with abort/backoff/auth-expiry streak; `OwnerDashboardClient`, `PickupCodePanel`,
+  `RiderPanel` and rider dashboard page updated with fetch-based tests (20 files / 355
+  tests touched passing). **Workstream 3 (#146 rider APK nav latency) done:** shared
+  Bearer + active-membership gate `authenticateRiderGetRequest` (`requireRiderMembership`,
+  fail-closed 401/503) powers abortable `/api/rider/history` and `/api/rider/earnings`
+  routes; tenant-scoped `readRider24HHistory` (ADR-0003/0005 payable cancellations only)
+  and `readRiderEarningsHistory`; `withAbortTimeout`; History/Earnings views show
+  error+Retry; Earnings polls single-flight with exponential backoff + visibility refresh;
+  rider dashboard history uses `fetchHistory` (8 s timeout, 30 s TTL, abort on
+  unmount/logout/forced refresh). New/updated tests: 10 files / 274 tests passing.
+  **Workstream 3 (#155 Terminal earnings parity) done:** `computeRiderStats` in
+  `src/lib/riderDashboardRead.ts` now composes today/week earnings with saas's
+  `computeSettlementBreakdown` (delivered + payable cancelled-after-pickup via
+  `isSettlementPayableCancellation` with `cancellation_stage`/`utf_at`, cancelled legs
+  windowed by `updated_at`, null/zero excluded, IST today/Monday boundaries, return-leg
+  pay stays 0 per ADR-0003/0005, both order reads filter `restaurant_id = tenantId`);
+  delivered-only counts/distance; stats omitted on any read failure/timeout. Updated tests:
+  `riderActions.test.ts`, `riderDashboardActions.test.ts`, `failure-path-sweep.test.ts`,
+  new `riderStatsParity.test.ts` (4 files / 170 tests passing). Added live-browser E2E
+  `src/tests/e2e/rider-terminal-earnings.spec.ts` (plus Terminal stats `data-testid`s);
+  targeted run passed (`npx playwright test src/tests/e2e/rider-terminal-earnings.spec.ts
+  --project=e2e-src --no-deps --workers=1`). The broader Playwright suite was not green
+  when its serial-global project was pulled in as a dependency: 4 pre-existing failures
+  (`__Host-admin_session` cookie validation in `acceptance-settings-delivery` /
+  `failure-path-sweep`, plus stale offer/fee expectations in `offer-scenarios` /
+  `checkout-fee-display`); full-suite repair is a separate batch. #139 live verification
+  and the remaining workstreams (#113 ratings aggregate, #126/#152/#153 report date range,
+  #5 rider speed/tracker) are next in plan order; nothing committed/pushed yet.
+- **Adjacent-repo issue triage (2026-12-19, plan):**
+  `docs/plans/2026-12-19-go4bite-code-issue-port-PLAN.md` classifies the 27 open GitHub
+  issues in `Repobolt32/go4bite` (`E:\desktop\go4bite\go4bite-code`): 14 are
+  tenant-independent adoption candidates in 6 workstreams (page load #132–#139, rider
+  APK nav latency #146, rider Terminal earnings #154/#155 minus saas's no-return-leg
+  policy, rider bell lag #110, ratings aggregate #113, rider speed/tracker #5), plus
+  recently merged action-queue (#157–#160) and report-range (#126/#152/#153) workstreams
+  absent here. Next session: pick a workstream and turn it into tickets/implementation.
 
 - **Integration target:** `master`, via PR + required checks (`Lint, unit tests, build`, `secret-scan`).
 - **S4 accounts/auth slice is merged and env-DB verified (close-out

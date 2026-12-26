@@ -1,8 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bike, ChevronDown, Moon, RefreshCw, Sun } from 'lucide-react';
-import { getRiderEarningHistory } from '@/app/actions/riderActions';
 import type {
   ActivityOrder,
   EarningsBucket,
@@ -13,6 +12,7 @@ import type {
 import { getCurrentMonthRange, getCurrentWeekRange } from '@/lib/weekRange';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { formatPayoutDate, getNextPayoutDate, getPayoutWeekday } from '@/lib/payout';
+import { TimeoutError, withAbortTimeout } from '@/lib/withTimeout';
 import WeeklyChart, { type ChartBar } from './WeeklyChart';
 
 interface EarningsViewProps {
@@ -31,6 +31,76 @@ type PayoutStatus = 'unsettled' | 'settled' | 'partial' | 'owes';
 const THEME_KEY = 'rider-earnings-theme';
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const EARNINGS_REQUEST_TIMEOUT_MS = 10_000;
+const EARNINGS_POLL_INTERVAL_MS = 60_000;
+const EARNINGS_MAX_BACKOFF_MS = 300_000;
+
+function isDocumentHidden(): boolean {
+  return document.hidden || document.visibilityState === 'hidden';
+}
+
+type FetchEarningsResult =
+  | { ok: true; data: RiderEarningsSummary }
+  | { ok: false; error: string };
+
+async function fetchRiderEarnings(
+  riderId: string,
+  sessionToken: string,
+  signal: AbortSignal,
+): Promise<FetchEarningsResult> {
+  const { response, result } = await withAbortTimeout(
+    async (abortSignal) => {
+      const resp = await fetch(
+        `/api/rider/earnings?riderId=${encodeURIComponent(riderId)}`,
+        {
+          headers: { Authorization: `Bearer ${sessionToken}` },
+          cache: 'no-store',
+          signal: abortSignal,
+        },
+      );
+      let json: {
+        success?: boolean;
+        data?: RiderEarningsSummary;
+        error?: string;
+      } | null = null;
+      try {
+        json = (await resp.json()) as {
+          success?: boolean;
+          data?: RiderEarningsSummary;
+          error?: string;
+        };
+      } catch {
+        json = null;
+      }
+      return { response: resp, result: json };
+    },
+    EARNINGS_REQUEST_TIMEOUT_MS,
+    'rider earnings history',
+    signal,
+  );
+  if (signal.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
+
+  if (response.status === 401) {
+    return { ok: false, error: 'Session expired. Please refresh or log in again.' };
+  }
+
+  if (!response.ok || !result?.success || !result.data) {
+    return { ok: false, error: result?.error || 'Could not load earnings' };
+  }
+
+  return { ok: true, data: result.data };
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
 
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
@@ -160,33 +230,190 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
     setNextPayout(formatPayoutDate(getNextPayoutDate(getPayoutWeekday())));
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setData(null);
+  const isMountedRef = useRef(true);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const consecutiveFailuresRef = useRef(0);
+  const nextPollAtRef = useRef(0);
+  const dataRef = useRef<RiderEarningsSummary | null>(null);
+  const errorRef = useRef<string | null>(null);
+  const loadedRiderIdRef = useRef<string | null>(null);
 
-    getRiderEarningHistory(riderId, sessionToken)
-      .then((result) => {
-        if (cancelled) return;
-        if (!result.success) {
-          setError(result.error || 'Could not load earnings');
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!riderId || !sessionToken) {
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      inFlightRef.current = false;
+      consecutiveFailuresRef.current = 0;
+      nextPollAtRef.current = 0;
+      loadedRiderIdRef.current = null;
+      dataRef.current = null;
+      errorRef.current = 'Could not load earnings';
+      setData(null);
+      setError('Could not load earnings');
+      setLoading(false);
+      return;
+    }
+
+    const preserveExistingData =
+      loadedRiderIdRef.current === riderId && dataRef.current !== null;
+
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    inFlightRef.current = true;
+    consecutiveFailuresRef.current = 0;
+    nextPollAtRef.current = 0;
+    errorRef.current = null;
+    setError(null);
+    if (!preserveExistingData) {
+      loadedRiderIdRef.current = null;
+      dataRef.current = null;
+      setLoading(true);
+      setData(null);
+    }
+
+    (async () => {
+      try {
+        const result = await fetchRiderEarnings(riderId, sessionToken, controller.signal);
+        if (!isMountedRef.current || activeControllerRef.current !== controller || controller.signal.aborted) {
+          return;
+        }
+
+        if (!result.ok) {
+          if (!preserveExistingData) {
+            errorRef.current = result.error;
+            setError(result.error);
+          }
           setLoading(false);
           return;
         }
+
+        consecutiveFailuresRef.current = 0;
+        nextPollAtRef.current = 0;
+        loadedRiderIdRef.current = riderId;
+        dataRef.current = result.data;
+        errorRef.current = null;
         setData(result.data);
         setLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setError('Could not load earnings');
+      } catch (err) {
+        if (!isMountedRef.current || activeControllerRef.current !== controller) return;
+        if (controller.signal.aborted || isAbortError(err)) return;
+        if (!preserveExistingData) {
+          const message = err instanceof TimeoutError
+            ? 'Earnings request timed out. Tap Retry to try again.'
+            : 'Could not load earnings';
+          errorRef.current = message;
+          setError(message);
+        }
         setLoading(false);
-      });
+      } finally {
+        if (activeControllerRef.current === controller) {
+          activeControllerRef.current = null;
+          inFlightRef.current = false;
+        }
+      }
+    })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+        inFlightRef.current = false;
+      }
     };
   }, [riderId, sessionToken, reloadKey]);
+
+  // The owner can settle this week while the rider keeps the app open. Poll
+  // quietly (never over the loading skeleton) and catch up immediately when
+  // the app becomes visible again, so a new settlement needs no relaunch.
+  useEffect(() => {
+    if (!riderId || !sessionToken) return;
+
+    const recordPollFailure = () => {
+      consecutiveFailuresRef.current += 1;
+      const delayMs = Math.min(
+        EARNINGS_POLL_INTERVAL_MS * 2 ** consecutiveFailuresRef.current,
+        EARNINGS_MAX_BACKOFF_MS,
+      );
+      nextPollAtRef.current = Date.now() + delayMs;
+    };
+
+    const runBackgroundRefresh = () => {
+      if (isDocumentHidden()) return;
+      if (inFlightRef.current || activeControllerRef.current !== null) return;
+      const controller = new AbortController();
+      activeControllerRef.current = controller;
+      inFlightRef.current = true;
+      void fetchRiderEarnings(riderId, sessionToken, controller.signal)
+        .then((result) => {
+          if (!isMountedRef.current || activeControllerRef.current !== controller || controller.signal.aborted) {
+            return;
+          }
+          if (!result.ok) {
+            recordPollFailure();
+            return;
+          }
+          consecutiveFailuresRef.current = 0;
+          nextPollAtRef.current = 0;
+          dataRef.current = result.data;
+          errorRef.current = null;
+          setData(result.data);
+          setError(null);
+          setLoading(false);
+        })
+        .catch((err) => {
+          if (!isMountedRef.current || activeControllerRef.current !== controller) return;
+          if (controller.signal.aborted || isAbortError(err)) return;
+          recordPollFailure();
+        })
+        .finally(() => {
+          if (activeControllerRef.current === controller) {
+            activeControllerRef.current = null;
+            inFlightRef.current = false;
+          }
+        });
+    };
+
+    const onPollTick = () => {
+      if (
+        isDocumentHidden() ||
+        inFlightRef.current ||
+        activeControllerRef.current !== null ||
+        Date.now() < nextPollAtRef.current ||
+        (errorRef.current !== null && dataRef.current === null)
+      ) {
+        return;
+      }
+      runBackgroundRefresh();
+    };
+
+    const onVisibilityChange = () => {
+      if (isDocumentHidden()) return;
+      runBackgroundRefresh();
+    };
+
+    const interval = setInterval(onPollTick, EARNINGS_POLL_INTERVAL_MS);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, [riderId, sessionToken]);
 
   const weekDays: EarningsDay[] = useMemo(() => data?.weekDays ?? [], [data]);
   const monthWeeks = useMemo(() => data?.monthWeeks ?? [], [data]);
@@ -288,7 +515,14 @@ export default function EarningsView({ riderId, sessionToken }: EarningsViewProp
     });
   };
 
-  const retry = () => setReloadKey((key) => key + 1);
+  const retry = () => {
+    activeControllerRef.current?.abort();
+    activeControllerRef.current = null;
+    inFlightRef.current = false;
+    consecutiveFailuresRef.current = 0;
+    nextPollAtRef.current = 0;
+    setReloadKey((key) => key + 1);
+  };
   const changePeriod = (next: Period) => {
     setPeriod(next);
     setPenaltyOpen(false);

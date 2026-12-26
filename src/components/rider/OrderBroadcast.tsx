@@ -7,6 +7,7 @@ import { acceptOrder, getOffersForRider, rejectOffer } from '@/app/actions/rider
 import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { logger } from '@/lib/logger';
 import { useToast } from '@/components/ui/ToastProvider';
+import { RIDER_OFFER_REFRESH_EVENT } from '@/hooks/usePushRegistration';
 
 interface BroadcastOrder {
   id: string;
@@ -48,6 +49,7 @@ export default function OrderBroadcast({
   // Server decides eligibility; component keeps isOnline/hasActiveOrder only as an audio gate (don't ring while offline)
   useEffect(() => {
     if (!riderId || hasActiveOrder || !isOnline) {
+      broadcastOrderRef.current = null;
       setBroadcastOrder(null);
       audioRef.current?.pause();
       return;
@@ -63,6 +65,7 @@ export default function OrderBroadcast({
         if (broadcastOrderRef.current) return;
 
         const first = result.data[0] as unknown as BroadcastOrder;
+        broadcastOrderRef.current = first;
         setBroadcastOrder(first);
         audioRef.current?.play().catch((e) => console.warn('Audio play failed:', e));
       } catch (err) {
@@ -75,51 +78,53 @@ export default function OrderBroadcast({
     return () => { cancelled = true; };
   }, [riderId, hasActiveOrder, isOnline, sessionToken]);
 
-  // 30-second interval check to continuously poll for offers
+  // 30-second interval check to continuously poll for offers, plus visibility and foreground-push catch-up
   useEffect(() => {
     if (!riderId || hasActiveOrder || !isOnline) return;
 
-    const intervalId = setInterval(async () => {
+    let cancelled = false;
+
+    const refreshOffers = async (clearWhenEmpty: boolean, source: string) => {
       if (document.hidden) return; // F25: hidden page must not reach paid trip routes
+      if (!clearWhenEmpty && broadcastOrderRef.current) return;
       try {
         const result = await getOffersForRider(sessionToken || '');
+        if (cancelled) return;
         if (!result.success || !result.data || result.data.length === 0) {
-          // No more offers left in the system for this rider
-          setBroadcastOrder(null);
-          audioRef.current?.pause();
+          if (clearWhenEmpty) {
+            // No more offers left in the system for this rider
+            broadcastOrderRef.current = null;
+            setBroadcastOrder(null);
+            audioRef.current?.pause();
+          }
           return;
         }
 
         // If not currently showing a broadcast order, show the first offer
         if (!broadcastOrderRef.current) {
           const first = result.data[0] as unknown as BroadcastOrder;
+          broadcastOrderRef.current = first;
           setBroadcastOrder(first);
           audioRef.current?.play().catch((e) => console.warn('Audio play failed:', e));
         }
       } catch (err) {
-        logger.error('[OrderBroadcast] Failed to fetch offers in interval:', err);
-      }
-    }, 30000);
-
-    // F25: catch up immediately when the page becomes visible again.
-    const onVisible = async () => {
-      if (document.hidden) return;
-      try {
-        const result = await getOffersForRider(sessionToken || '');
-        if (result.success && result.data && result.data.length > 0 && !broadcastOrderRef.current) {
-          const first = result.data[0] as unknown as BroadcastOrder;
-          setBroadcastOrder(first);
-          audioRef.current?.play().catch((e) => console.warn('Audio play failed:', e));
-        }
-      } catch (err) {
-        logger.error('[OrderBroadcast] Failed to fetch offers on visible:', err);
+        logger.error(`[OrderBroadcast] Failed to fetch offers ${source}:`, err);
       }
     };
+
+    const intervalId = setInterval(() => void refreshOffers(true, 'in interval'), 30000);
+    // F25: catch up immediately when the page becomes visible again.
+    const onVisible = () => void refreshOffers(false, 'on visible');
+    const onOfferRefresh = () => void refreshOffers(false, 'on push');
+
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(RIDER_OFFER_REFRESH_EVENT, onOfferRefresh);
 
     return () => {
+      cancelled = true;
       clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(RIDER_OFFER_REFRESH_EVENT, onOfferRefresh);
     };
   }, [riderId, hasActiveOrder, isOnline, sessionToken]);
 
@@ -185,6 +190,7 @@ export default function OrderBroadcast({
     if (!broadcastOrder || !riderId || !sessionToken) return;
     const result = await acceptOrder(sessionToken, broadcastOrder.id, riderId);
     if (result.success) {
+      broadcastOrderRef.current = null;
       setBroadcastOrder(null);
       audioRef.current?.pause();
       onAccept?.();
@@ -198,6 +204,7 @@ export default function OrderBroadcast({
     if (!broadcastOrder) return;
     const result = await rejectOffer(sessionToken || '', broadcastOrder.id);
     if (result.success) {
+      broadcastOrderRef.current = null;
       setBroadcastOrder(null);
       audioRef.current?.pause();
     } else {

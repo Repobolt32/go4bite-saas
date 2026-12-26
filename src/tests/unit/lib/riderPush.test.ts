@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: vi.fn() } }));
-vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }));
+vi.mock('@/lib/logger', () => ({ logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+
+const afterMock = vi.fn();
+vi.mock('next/server', () => ({
+  after: (...a: unknown[]) => afterMock(...(a as [])),
+}));
 
 const sendNotification = vi.fn(async () => undefined);
 vi.mock('web-push', () => ({
@@ -10,7 +15,7 @@ vi.mock('web-push', () => ({
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
-import { notifyRidersOfOrder } from '@/lib/riderPush';
+import { notifyRidersOfOrder, scheduleRiderOrderPush } from '@/lib/riderPush';
 import type { PushSubscriptionRow } from '@/types/push';
 
 const fromMock = vi.mocked(supabaseAdmin.from);
@@ -137,6 +142,12 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = 'B-public';
   process.env.VAPID_PRIVATE_KEY = 'priv';
   fromMock.mockReset();
+  afterMock.mockReset();
+  sendNotification.mockReset();
+  sendNotification.mockImplementation(async () => ({ statusCode: 201 }));
+  vi.mocked(logger.log).mockClear();
+  vi.mocked(logger.warn).mockClear();
+  vi.mocked(logger.error).mockClear();
 });
 
 afterEach(() => {
@@ -241,6 +252,68 @@ describe('notifyRidersOfOrder', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
 
     await expect(notifyRidersOfOrder('o1')).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it('logs fan-out timing and provider responses without leaking push tokens', async () => {
+    mockDb({ subs: [NATIVE_SUB, WEB_SUB] });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200 })));
+
+    await notifyRidersOfOrder('o1');
+
+    const serialized = JSON.stringify(vi.mocked(logger.log).mock.calls);
+    expect(serialized).not.toContain(NATIVE_SUB.token);
+    expect(serialized).not.toContain(WEB_SUB.token);
+    expect(serialized).not.toContain('mock-access-token');
+    expect(serialized).not.toContain('priv');
+
+    const messages = vi.mocked(logger.log).mock.calls.map(([msg]) => String(msg));
+    expect(messages.some((m) => m.includes('fcm oauth token'))).toBe(true);
+    expect(messages.some((m) => m.includes('fanout start'))).toBe(true);
+    expect(messages.some((m) => m.includes('fanout complete'))).toBe(true);
+    expect(messages.filter((m) => m.includes('provider response'))).toHaveLength(2);
+  });
+});
+
+describe('scheduleRiderOrderPush', () => {
+  it('defers the notify call to after() when the request context supports it', async () => {
+    const callbacks: Array<() => Promise<void> | void> = [];
+    afterMock.mockImplementation((cb: () => Promise<void> | void) => {
+      callbacks.push(cb);
+    });
+    const notify = vi.fn(async () => undefined);
+
+    scheduleRiderOrderPush('o1', notify);
+
+    expect(afterMock).toHaveBeenCalledTimes(1);
+    expect(notify).not.toHaveBeenCalled();
+
+    await callbacks[0]();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('o1');
+  });
+
+  it('falls back to a detached notify call when after() throws outside request scope', async () => {
+    afterMock.mockImplementation(() => {
+      throw new Error('after was called outside a request scope');
+    });
+    const notify = vi.fn(async () => undefined);
+
+    expect(() => scheduleRiderOrderPush('o2', notify)).not.toThrow();
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('o2'));
+  });
+
+  it('swallows and logs errors when the scheduled notify rejects', async () => {
+    const callbacks: Array<() => Promise<void> | void> = [];
+    afterMock.mockImplementation((cb: () => Promise<void> | void) => {
+      callbacks.push(cb);
+    });
+    const notify = vi.fn(async () => {
+      throw new Error('push failed');
+    });
+
+    scheduleRiderOrderPush('o3', notify);
+    await expect(callbacks[0]()).resolves.toBeUndefined();
     expect(logger.error).toHaveBeenCalled();
   });
 });

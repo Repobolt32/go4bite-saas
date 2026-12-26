@@ -2,6 +2,8 @@
  * Performance measurement utilities for client-side navigation transitions.
  */
 
+import { rateNavTransition, reportMetric } from '@/lib/metricReporter';
+
 export function markNavClick(destination?: string): void {
   if (typeof window === 'undefined' || !window.performance || !performance.mark) return;
   try {
@@ -37,6 +39,16 @@ export function measureNavTransition(destination?: string): number | null {
 
     if (duration !== null) {
       console.log(`[nav-timing] click -> content ${destination || ''}: ${Math.round(duration)}ms`);
+      const route =
+        destination ||
+        (typeof window !== 'undefined' && window.location ? window.location.pathname : '/');
+      reportMetric({
+        route,
+        metric: 'NAV_TRANSITION',
+        value: duration,
+        rating: rateNavTransition(duration),
+        navigationType: 'navigate',
+      });
     }
 
     performance.clearMarks(markName);
