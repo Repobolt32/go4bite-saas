@@ -6,6 +6,17 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Now
 
+- **CI/testing alignment (2026-12-27, uncommitted):** `package.json` adds
+  `test:e2e:full` (`playwright test`) and `verify:predeploy` is now
+  `npm run verify:spec && npm run test:e2e:full`. `.github/workflows/ci.yml` adds an
+  on-demand/nightly `full-e2e` job (`workflow_dispatch` or `schedule`,
+  `ubuntu-24.04`, 120-min timeout, preflight for Supabase/DB/Razorpay/E2E secrets,
+  shared `e2e-shared-db` concurrency, private-repo failure artifacts) and includes
+  `github.event_name` in the workflow concurrency group so a push cannot cancel the
+  nightly E2E run. `.claude/skills/implement-spec/` is now tracked so `/implement-spec`
+  exists on fresh clones; `docs/TESTING.md` updated for the command/CI tables.
+  Proof: YAML parses with all four jobs, `npx playwright test --list` finds 140 tests
+  in 47 files, `npm run verify:static` passes.
 - **Test-infrastructure adoption + legacy cleanup batch (2026-12-27, uncommitted,
   branch `spec/135-owner-orders`):** ported verification practices from the sibling
   `go4bite-code` repo. `CLAUDE.md` gains tiered Verification, Test Integrity,

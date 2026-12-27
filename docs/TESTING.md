@@ -27,6 +27,7 @@ E2E is for critical flows that lower layers cannot cover. Do not use E2E as the 
 | `npm run test:cod:integration` | COD integration suites only |
 | `npm run test:lifecycle:integration` | Lifecycle business-rules suite |
 | `npm run test:e2e:smoke` | Six critical Playwright specs |
+| `npm run test:e2e:full` | Full Playwright suite |
 | `npm run test:cod:e2e` | COD happy-path + cancel-window specs |
 | `npx playwright test` | Full Playwright suite |
 | `npm run test:e2e:install` | Install Playwright browsers/deps |
@@ -34,7 +35,8 @@ E2E is for critical flows that lower layers cannot cover. Do not use E2E as the 
 | `npm run build` | Production build |
 | `npm run verify:static` | Template/safety static gates |
 | `npm run verify:build-secrets` | Build output secret scan |
-| `npm run verify:predeploy` | Lint + unit + build + full Playwright |
+| `npm run verify:spec` | Spec completion gate: lint + typecheck + static + unit + DB replay + build + build-secret scan |
+| `npm run verify:predeploy` | `verify:spec` + full Playwright |
 
 ## Unit Setup
 
@@ -119,8 +121,9 @@ Isolation is best-effort: unit mocks I/O, integration serializes against one tes
 | Job | Trigger | Steps |
 |-----|---------|-------|
 | `quality` | Every PR/push | `npm ci`, lint, `verify:static`, unit, DB replay (`test:db`), build, `verify:build-secrets` (placeholder env) |
-| `smoke` | PR when `vars.E2E_ENABLED=true` | Install Playwright, run smoke suite against test Supabase |
-| `integration` | Nightly when `vars.INTEGRATION_ENABLED=true` | Integration JSON report; fails if zero tests pass |
+| `smoke` | Push/same-repo PR when `vars.E2E_ENABLED=true` | Install Playwright, run smoke suite against test Supabase |
+| `full-e2e` | `workflow_dispatch` or nightly schedule (on demand) | Install Playwright, run the full Playwright suite; private-repo artifacts on failure |
+| `integration` | Nightly + `workflow_dispatch` when `vars.INTEGRATION_ENABLED=true` | Integration JSON report; fails if zero tests pass |
 
 A green local run is not a CI gate unless CI enforces it. Never merge with red `quality` or `smoke`.
 
