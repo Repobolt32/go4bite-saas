@@ -104,6 +104,8 @@ describe('CheckoutForm cancellation policy display (#143)', () => {
     await waitFor(() => {
       expect(policyEl.textContent).toContain('45 seconds');
       expect(policyEl.textContent).toContain('₹60');
+      expect(policyEl.textContent?.toLowerCase()).toContain('out for delivery');
+      expect(policyEl.textContent?.toLowerCase()).not.toContain('rider is assigned');
     });
     expect(policyEl.textContent).not.toContain('30');
 

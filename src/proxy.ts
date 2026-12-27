@@ -102,6 +102,13 @@ export async function proxy(request: NextRequest) {
 
   // 1a. Rapido Drop links are apex-only, token-bound, and must never be
   // indexed, cached, or leak referrers.
+  if (slug !== null && (effectivePath === '/drop' || effectivePath.startsWith('/drop/'))) {
+    const response = new NextResponse('Not found', { status: 404 });
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    return response;
+  }
   if (pathname === '/drop' || pathname.startsWith('/drop/')) {
     const response = passThrough();
     response.headers.set('X-Robots-Tag', 'noindex, nofollow');

@@ -92,6 +92,13 @@ describe('proxy tenant resolution', () => {
       expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
     }
+
+    const slugDropResponse = await proxy(createRequest('/resto-a/drop/abc123'));
+    expect(slugDropResponse.status).toBe(404);
+    expect(rewriteSpy).not.toHaveBeenCalled();
+    expect(slugDropResponse.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+    expect(slugDropResponse.headers.get('Cache-Control')).toBe('no-store');
+    expect(slugDropResponse.headers.get('Referrer-Policy')).toBe('no-referrer');
   });
 
   it('redirects /<slug>/admin/* to the slug login page', async () => {

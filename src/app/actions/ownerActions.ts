@@ -965,12 +965,20 @@ export async function bookForRapido(orderId: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: 'Unauthorized' };
 
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+  if (auth.session?.tenantId && auth.session.tenantId !== tenantId) {
+    return { success: false, error: 'Unauthorized' };
+  }
+
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select('id, order_status, rider_id, rapido_booked_at')
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .single();
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
@@ -988,6 +996,7 @@ export async function bookForRapido(orderId: string) {
     .from('orders')
     .update({ rapido_booked_at: new Date().toISOString() })
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .is('rider_id', null)
     .is('rapido_booked_at', null)
     .in('order_status', ['preparing', 'ready'])
@@ -1005,12 +1014,20 @@ export async function unbookRapido(orderId: string) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: 'Unauthorized' };
 
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+  const tenantId = tenantRes.tenant.id;
+  if (auth.session?.tenantId && auth.session.tenantId !== tenantId) {
+    return { success: false, error: 'Unauthorized' };
+  }
+
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
     .select('id, order_status, rapido_booked_at')
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .single();
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
@@ -1024,6 +1041,7 @@ export async function unbookRapido(orderId: string) {
     .from('orders')
     .update({ rapido_booked_at: null })
     .eq('id', orderId)
+    .eq('restaurant_id', tenantId)
     .not('order_status', 'in', '("out_for_delivery","delivered","cancelled")')
     .select()
     .maybeSingle();

@@ -122,16 +122,18 @@ describe('createRapidoDropUrl', () => {
     expect(mocks.tenantDb).not.toHaveBeenCalled();
   });
 
-  it('fails closed when session tenant does not match resolved request tenant', async () => {
-    mocks.verifyAdminSession.mockResolvedValue({
-      success: true,
-      session: { role: 'admin', accountId: 'acct-1', tenantId: OTHER_TENANT_ID, memberRole: 'owner' },
-    });
+  it('fails closed when session tenant is missing or does not match resolved request tenant', async () => {
+    for (const sessionTenantId of [undefined, OTHER_TENANT_ID]) {
+      mocks.verifyAdminSession.mockResolvedValue({
+        success: true,
+        session: { role: 'admin', accountId: 'acct-1', tenantId: sessionTenantId, memberRole: 'owner' },
+      });
 
-    const result = await createRapidoDropUrl(ORDER_ID);
+      const result = await createRapidoDropUrl(ORDER_ID);
 
-    expect(result).toEqual({ success: false, error: 'Unauthorized' });
-    expect(mocks.tenantDb).not.toHaveBeenCalled();
+      expect(result).toEqual({ success: false, error: 'Unauthorized' });
+      expect(mocks.tenantDb).not.toHaveBeenCalled();
+    }
   });
 
   it('rejects invalid order ids before any database query', async () => {

@@ -223,7 +223,7 @@ export default function CheckoutForm({
         }
       })
       .catch(() => {
-        // keep env-based fallback
+        // Keep fail-closed initial paymentCfg on bootstrap failure.
       })
       .finally(() => {
         if (!cancelled) setOffersLoading(false);

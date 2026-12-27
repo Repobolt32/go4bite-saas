@@ -39,7 +39,7 @@ export async function createRapidoDropUrl(orderId: string): Promise<RapidoDropUr
     throw err;
   }
 
-  if (auth.session?.tenantId && auth.session.tenantId !== tenantId) {
+  if (!auth.session?.tenantId || auth.session.tenantId !== tenantId) {
     return { success: false, error: 'Unauthorized' };
   }
 
