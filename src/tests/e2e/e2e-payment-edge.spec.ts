@@ -110,7 +110,7 @@ async function verifyLocation(page: Page) {
 }
 
 async function payButton(page: Page) {
-  const button = page.locator('button:has-text("Pay & Order")');
+  const button = page.locator('button:has-text("Place Order")');
   await expect(button).toBeEnabled({ timeout: 30000 });
   return button;
 }
@@ -253,7 +253,7 @@ test.describe('e2e payment edge cases', () => {
       .poll(async () => {
         const text = await frame.textContent('body').catch(() => '');
         if (/declined|failed|unable/i.test(text ?? '')) return 'declined';
-        const pay = page.locator('button:has-text("Pay & Order")');
+        const pay = page.locator('button:has-text("Place Order")');
         if ((await pay.count()) > 0 && (await pay.isEnabled().catch(() => false))) return 'retryable';
         return '';
       }, { timeout: 60000, intervals: [1000] })

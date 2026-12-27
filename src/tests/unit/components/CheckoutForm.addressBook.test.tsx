@@ -119,8 +119,9 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
 
     const message = /Please enter your complete delivery address \(5–500 characters\)\./;
     const codButton = screen.getByRole('button', { name: /Cash on Delivery/i });
-    await act(async () => { fireEvent.click(codButton); });
-    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(codButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Place Order/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Pay using PhonePe UPI/i })).toBeDisabled();
     expect(quoteOrder).not.toHaveBeenCalled();
 
     const form = document.querySelector('form')!;

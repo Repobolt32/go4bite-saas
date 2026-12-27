@@ -393,7 +393,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
-    const form = screen.getByRole('button', { name: /Pay & Order/i }).closest('form')!;
+    const form = screen.getByRole('button', { name: /Place Order/i }).closest('form')!;
     await act(async () => {
       fireEvent.submit(form);
     });
@@ -470,7 +470,7 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
-    const form = screen.getByRole('button', { name: /Pay & Order/i }).closest('form')!;
+    const form = screen.getByRole('button', { name: /Place Order/i }).closest('form')!;
     await act(async () => {
       fireEvent.submit(form);
     });
