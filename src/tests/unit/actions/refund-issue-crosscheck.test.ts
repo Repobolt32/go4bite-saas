@@ -88,9 +88,7 @@ vi.mock('@/lib/refundExecution', () => ({
   loadRazorpayClient: refundMocks.loadRazorpayClient,
 }));
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 import { recoverStuckRefunds } from '@/app/actions/ownerActions';
 import { cancelOrder } from '@/app/actions/orderActions';

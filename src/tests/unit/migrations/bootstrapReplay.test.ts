@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import os from 'node:os';
-import fs from 'node:fs';
+import { startEmbeddedPostgres, replayAllMigrations } from './support/embeddedPg';
 
 const MIGRATIONS_DIR = join(process.cwd(), 'supabase', 'migrations');
 
@@ -32,23 +31,12 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
   });
 
   it('from-zero replay of all migrations completes with 0 failures', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { replay } = require('../../../../scripts/replay-migrations.js') as {
-      replay: (args: { dir: string; client: { query: (sql: string) => Promise<unknown> } }) => Promise<{ applied: number; total: number }>;
-    };
-    const { default: EmbeddedPostgres } = await import('embedded-postgres');
+    const pg = await startEmbeddedPostgres({ prefix: 'parity-replay-test-' });
+    const { client } = pg;
     const { Client } = await import('pg');
-    const dataDir = fs.mkdtempSync(join(os.tmpdir(), 'parity-replay-test-'));
-    const port = 55711 + Math.floor(Math.random() * 500);
-    const pg = new EmbeddedPostgres({ databaseDir: dataDir, port, user: 'postgres', password: 'postgres', persistent: false, initdbFlags: ['--encoding=UTF8'] });
-    await pg.initialise();
-    await pg.start();
-    // Windows defaults to WIN1252 client encoding; migrations are UTF-8 (box-drawing chars).
-    process.env.PGCLIENTENCODING = 'utf8';
-    const client = new Client({ host: '127.0.0.1', port, user: 'postgres', password: 'postgres', database: 'postgres' });
-    await client.connect();
+    const port = pg.port;
     try {
-      const { applied, total } = await replay({ dir: MIGRATIONS_DIR, client });
+      const { applied, total } = await replayAllMigrations(client);
       expect(total).toBeGreaterThan(50);
       expect(applied).toBe(total);
 
@@ -1413,20 +1401,7 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
       );
       expect(settlementDescription.rows[0]?.description).toMatch(/LEGACY-ONLY/i);
     } finally {
-      await client.end().catch(() => {});
-      await pg.stop().catch(() => {});
-      // Windows: PG still holds lock briefly after stop — retry/ignore.
-      for (let i = 0; i < 5; i++) {
-        try {
-          fs.rmSync(dataDir, { recursive: true, force: true });
-          break;
-        } catch {
-          await new Promise((r) => setTimeout(r, 400 * (i + 1)));
-          if (i === 4) {
-            try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 } as unknown as { recursive: boolean; force: boolean }); } catch {}
-          }
-        }
-      }
+      await pg.stop();
     }
   }, 300000);
 });

@@ -21,7 +21,6 @@ import {
   History,
   Tag,
   Bike,
-  CreditCard,
   Settings,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -435,7 +434,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     { name: 'Riders', icon: Bike, href: '/admin/riders' },
     { name: 'Settlements', icon: History, href: '/admin/settlements' },
     { name: 'Offers', icon: Tag, href: '/admin/offers' },
-    { name: 'My Plan', icon: CreditCard, href: '/admin/plan' },
     { name: 'Settings', icon: Settings, href: '/admin/settings' },
   ];
 

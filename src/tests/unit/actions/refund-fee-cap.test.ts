@@ -99,9 +99,7 @@ vi.mock('@/lib/refundExecution', async (importOriginal) => {
   };
 });
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 import { executeRefund } from '@/lib/refundExecution';
 import { recoverStuckRefunds } from '@/app/actions/ownerActions';

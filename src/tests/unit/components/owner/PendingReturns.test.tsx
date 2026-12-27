@@ -44,9 +44,6 @@ vi.mock('@/components/owner/RapidoDispatch', () => ({
 vi.mock('@/components/owner/RiderPayoutsPanel', () => ({
   default: () => <div data-testid="rider-payouts" />,
 }));
-vi.mock('@/components/owner/PlanUsageBanner', () => ({
-  default: () => null,
-}));
 
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { getOrderReturnOtp } from '@/app/actions/returnOtpActions';
@@ -108,7 +105,7 @@ describe('PendingReturns — Food Returns section + kitchen wiring', () => {
           status: 200,
           json: async () => ({
             success: true,
-            data: { penaltyCandidates: [], usage: null },
+            data: { penaltyCandidates: [] },
           }),
         };
       }

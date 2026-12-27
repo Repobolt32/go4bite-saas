@@ -1,11 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { login } from '@/app/actions/authActions';
 import { verifyAdminSecondFactor } from '@/app/actions/totpActions';
-import { getPublicLicenseState } from '@/app/actions/licenseActions';
-import RenewalCard from '@/components/admin/RenewalCard';
 import { motion } from 'framer-motion';
 import { Lock, Loader2, ArrowRight, Pizza, Eye, EyeOff, ShieldCheck, KeyRound, ArrowLeft } from 'lucide-react';
 import { restaurant } from '../../../../config/restaurant';
@@ -28,7 +26,6 @@ export default function AdminLoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [locked, setLocked] = useState<boolean | null>(null);
 
   // 2FA state
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
@@ -38,10 +35,6 @@ export default function AdminLoginPage() {
   const router = useRouter();
   const pathname = usePathname();
   const ordersPath = tenantAdminPath(pathname, '/admin/orders');
-
-  useEffect(() => {
-    getPublicLicenseState().then(s => setLocked(s.locked)).catch(() => setLocked(false));
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -130,12 +123,7 @@ export default function AdminLoginPage() {
           </p>
         </div>
 
-        {locked === true ? (
-          <RenewalCard
-            upiId={process.env.NEXT_PUBLIC_RENEWAL_UPI || ''}
-            platformWhatsApp={process.env.NEXT_PUBLIC_PLATFORM_WHATSAPP || ''}
-          />
-        ) : challengeToken ? (
+        {challengeToken ? (
           /* Step 2: 2FA Verification */
           <div className="bg-white/[0.03] backdrop-blur-2xl border border-white/10 p-8 rounded-[2.5rem] shadow-2xl">
             {twoFactorMode === 'totp' ? (

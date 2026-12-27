@@ -134,6 +134,7 @@ async function main() {
   'supabase/migrations/20261213000003_m7_rpc_tenantization.sql',
   'supabase/migrations/20261213000004_webhook_ledger_tenant.sql',
   'supabase/migrations/20261213000005_gst_invoice_serial.sql',
+  'supabase/migrations/20261227000000_deliver_order_after_cancelled_stop1.sql',
 ];
 
   // Drop old settle_rider_week if return type differed

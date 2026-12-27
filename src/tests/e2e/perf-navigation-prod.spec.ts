@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 
 test.describe('Performance: Navigation, Caching & Script Gating (Prod)', () => {
   test('T3.3: Google Maps script is NOT loaded when checkout map is not opened', async ({ page }) => {
@@ -92,14 +92,7 @@ test.describe('Performance: Navigation, Caching & Script Gating (Prod)', () => {
   test('T1.1: Content swap occurs immediately (<150ms) after RSC payload delivery', async ({ page, context }) => {
     const token = await mintAdminToken();
     await context.addCookies([
-      {
-        name: '__Host-admin_session',
-        value: token,
-        url: 'http://localhost:3000',
-        httpOnly: true,
-        secure: true,
-        sameSite: 'Strict',
-      },
+      adminSessionCookie(token),
     ]);
 
     await page.goto('/admin/orders', { waitUntil: 'domcontentloaded' });

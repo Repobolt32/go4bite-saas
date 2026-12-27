@@ -30,7 +30,6 @@ import { logger } from '@/lib/logger';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
 import { applyOffers } from '@/lib/offers';
 import { toPaise, fromPaise, computeBillMath } from '@/lib/billMath';
-import { getLicenseState } from '@/lib/license';
 import { computeOrderCancellation, resolveCancelStage } from '@/lib/cancellation';
 import { loadCancellationPolicy } from '@/lib/orderSettings';
 import {
@@ -43,7 +42,7 @@ import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
-import { dissolveBatchForOrder } from '@/lib/batchDissolution';
+import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
 import { buildDeliveryCode } from '@/lib/deliveryCode';
 import { COD_DISABLED_ERROR, PREPAID_ONLY_ERROR } from '@/lib/unreachable';
 
@@ -469,24 +468,12 @@ export type QuoteResult =
 /**
  * Price-only preview for the checkout modal: same validation + pricing
  * pipeline as createOrder, but NO idempotency read and NO DB write. It does
- * enforce the license gate and a per-network budget because every quote can
- * trigger a billable Google Maps route lookup.
+ * enforce a per-network budget because every quote can trigger a billable
+ * Google Maps route lookup.
  */
 export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
   const validation = validateOrderInput(input);
   if (!validation.ok) return { success: false, error: validation.error };
-
-  const licenseStatus = await getLicenseState()
-    .then((state) => (state === 'locked' ? 'locked' : 'ok'))
-    .catch(() =>
-      process.env.LICENSE_FAIL_MODE === 'closed' || process.env.NODE_ENV === 'production' ? 'closed' : 'ok'
-    );
-  if (licenseStatus !== 'ok') {
-    return {
-      success: false,
-      error: 'Online ordering is temporarily unavailable. Please call the restaurant to place your order.',
-    };
-  }
 
   let clientIp = 'untrusted';
   try {
@@ -616,17 +603,6 @@ export async function createOrder(input: OrderInput) {
       }
     }
 
-    const licenseStatus = await getLicenseState()
-      .then((state) => (state === 'locked' ? 'locked' : 'ok'))
-      .catch(() =>
-        process.env.LICENSE_FAIL_MODE === 'closed' || process.env.NODE_ENV === 'production' ? 'closed' : 'ok'
-      );
-    if (licenseStatus !== 'ok') {
-      return {
-        success: false as const,
-        error: 'Online ordering is temporarily unavailable. Please call the restaurant to place your order.',
-      };
-    }
     // VC-5.4: phone-only limiting lets one attacker flood orders by rotating
     // burner numbers. Cap the source network too, before any DB/pricing work.
     let clientIp = 'untrusted';
@@ -1470,7 +1446,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
         batchDissolveWarning =
           'Order cancelled, but the batch could not be dissolved because the order has no restaurant. Contact support.';
       } else {
-        const dissolution = await dissolveBatchForOrder({
+        const dissolution = await dissolveBatchOnPreDispatchCancel({
           batchId: order.batch_id,
           cancelledOrderId: orderId,
           restaurantId: order.restaurant_id,

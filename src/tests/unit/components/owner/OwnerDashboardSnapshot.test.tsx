@@ -5,7 +5,6 @@ import { toOrderRecord, type OrderRow } from '@/types/orders';
 const mocks = vi.hoisted(() => ({
   fetchMock: vi.fn(),
   searchParams: new URLSearchParams(),
-  getMonthlyUsage: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -24,9 +23,7 @@ vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('@/app/actions/usageActions', () => ({
-  getMonthlyUsage: mocks.getMonthlyUsage,
-}));
+
 
 vi.mock('@/app/actions/ownerActions', () => ({
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
@@ -96,22 +93,12 @@ function snapshotCalls() {
   return callsFor('/api/admin/dashboard-snapshot');
 }
 
-function usageSnapshotCalls() {
-  return snapshotCalls().filter(
-    ([url]) =>
-      new URL(String(url), 'http://localhost').searchParams.get('includeUsage') === '1',
-  );
-}
-
 function penaltySnapshotCalls() {
-  return snapshotCalls().filter(
-    ([url]) =>
-      new URL(String(url), 'http://localhost').searchParams.get('includeUsage') !== '1',
-  );
+  return snapshotCalls();
 }
 
 const defaultSnapshotResponse = () =>
-  okWith({ orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], penaltyCandidates: [], usage: null });
+  okWith({ orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], penaltyCandidates: [] });
 
 describe('OwnerDashboardClient advisory GET endpoints', () => {
   beforeEach(() => {
@@ -135,65 +122,17 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
     vi.useRealTimers();
   });
 
-  it('makes one mount snapshot request including usage and skips standalone getMonthlyUsage', async () => {
-    mocks.fetchMock.mockImplementation((url: string) => {
-      const parsed = new URL(String(url), 'http://localhost');
-      if (parsed.pathname === '/api/admin/dashboard-snapshot') {
-        if (parsed.searchParams.get('includeUsage') === '1') {
-          return okWith({
-            penaltyCandidates: [],
-            usage: {
-              ordersUsed: 15,
-              planId: 'starter',
-              planName: 'Starter',
-              priceINR: 999,
-              includedOrders: 250,
-              unlimited: false,
-              overageOrders: 0,
-              overageChargeINR: 0,
-              priceLocked: false,
-              planExpiry: '2027-03-31',
-              licenseState: 'active',
-              daysUntilExpiry: 19,
-              istDay: 18,
-              istDaysInMonth: 31,
-            },
-          });
-        }
-        return defaultSnapshotResponse();
-      }
-      return okWith([]);
-    });
-
-    render(<OwnerDashboardClient initialOrders={[]} initialOnlineStatus={true} />);
-    await flushPromises();
-
-    expect(usageSnapshotCalls()).toHaveLength(1);
-    const mountUrl = new URL(usageSnapshotCalls()[0][0] as string, 'http://localhost');
-    expect(mountUrl.pathname).toBe('/api/admin/dashboard-snapshot');
-    expect(mountUrl.searchParams.get('includeOrders')).toBe('0');
-    expect(mountUrl.searchParams.get('includeRecommendations')).toBe('0');
-    expect(mountUrl.searchParams.get('includeAlerts')).toBe('0');
-    expect(mountUrl.searchParams.get('includeReturns')).toBe('0');
-    expect(mountUrl.searchParams.get('includePenalties')).toBe('0');
-    expect(mountUrl.searchParams.get('includeUsage')).toBe('1');
-
-    expect(mocks.getMonthlyUsage).not.toHaveBeenCalled();
-    expect(screen.getByText('15 / 250')).toBeInTheDocument();
-  });
-
   it('polls orders and advisory GET endpoints per 15s tick while preserving hidden-tab skip', async () => {
     const initial = toOrderRecord(makeOrder());
     render(<OwnerDashboardClient initialOrders={[initial]} initialOnlineStatus={true} />);
     await flushPromises();
 
-    // Mount fetches advisories, penalties, and usage — never orders.
+    // Mount fetches advisories and penalties — never orders.
     expect(callsFor('/api/admin/orders')).toHaveLength(0);
-    expect(usageSnapshotCalls()).toHaveLength(1);
     expect(penaltySnapshotCalls()).toHaveLength(1);
     mocks.fetchMock.mockClear();
 
-    // Tick 1 (visible): orders + advisories + penalty snapshot, never usage.
+    // Tick 1 (visible): orders + advisories + penalty snapshot.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000);
     });
@@ -202,7 +141,6 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
     expect(callsFor('/api/admin/lost-batch-alerts')).toHaveLength(1);
     expect(callsFor('/api/admin/pending-returns')).toHaveLength(1);
     expect(penaltySnapshotCalls()).toHaveLength(1);
-    expect(usageSnapshotCalls()).toHaveLength(0);
 
     const tickUrl = new URL(
       penaltySnapshotCalls()[0][0] as string,
@@ -221,7 +159,7 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
     });
     expect(mocks.fetchMock.mock.calls.length).toBe(callsAfterTick);
 
-    // Visibility restore: fires one immediate refresh without usage.
+    // Visibility restore: fires one immediate refresh.
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
@@ -232,7 +170,6 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
     expect(callsFor('/api/admin/lost-batch-alerts')).toHaveLength(2);
     expect(callsFor('/api/admin/pending-returns')).toHaveLength(2);
     expect(penaltySnapshotCalls()).toHaveLength(2);
-    expect(usageSnapshotCalls()).toHaveLength(0);
   });
 
   it('preserves existing orders when the orders endpoint fails', async () => {
@@ -281,9 +218,6 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
     mocks.fetchMock.mockImplementation((url: string) => {
       const parsed = new URL(String(url), 'http://localhost');
       if (parsed.pathname === '/api/admin/dashboard-snapshot') {
-        if (parsed.searchParams.get('includeUsage') === '1') {
-          return okWith({ penaltyCandidates: [], usage: null });
-        }
         return okWith({
           penaltyCandidates: [
             {

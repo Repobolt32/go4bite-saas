@@ -36,7 +36,6 @@ describe('composeCloneEnv', () => {
     'NEXT_PUBLIC_RESTO_NAME=Resto', 'ADMIN_PASSWORD=admin-password-here',
     'JWT_SECRET=base-jwt', 'CRON_SECRET=base-cron',
     'NEXT_PUBLIC_RAZORPAY_KEY_ID=rzp_test_old', 'RAZORPAY_KEY_ID=rzp_test_old',
-    'NEXT_PUBLIC_LICENSE_URL=https://license.supabase.co',
     'CAPACITOR_SERVER_URL=https://old.vercel.app',
   ].join('\n');
   const input = {
@@ -54,7 +53,6 @@ describe('composeCloneEnv', () => {
     expect(out).not.toContain('rzp_test_old');
     expect(out).toContain('CAPACITOR_SERVER_URL=https://spice-garden.vercel.app');
     expect(out).toContain('NEXT_PUBLIC_CAPACITOR_SERVER_URL=https://spice-garden.vercel.app');
-    expect(out).toContain('NEXT_PUBLIC_LICENSE_URL=https://license.supabase.co');
     expect(out).toContain('SUPABASE_SECRET_KEY=sec');
   });
   it('keeps razorpay when provided', () => {

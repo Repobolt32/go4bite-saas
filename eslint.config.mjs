@@ -53,6 +53,7 @@ const eslintConfig = defineConfig([
     ".worktrees/**",
     "*.js",
     "*.cjs",
+    ".scratch/**",
   ]),
 ]);
 

@@ -99,7 +99,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       const u = String(url);
       if (isOrdersListUrl(u)) return emptyOk(snapshotOrders);
       if (u.startsWith('/api/admin/dashboard-snapshot')) {
-        return emptyOk({ penaltyCandidates: [], usage: null });
+        return emptyOk({ penaltyCandidates: [] });
       }
       return emptyOk([]);
     });

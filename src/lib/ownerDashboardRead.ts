@@ -8,7 +8,6 @@ import {
   type LostBatchAlert,
   type ReturnPenaltyCandidate,
 } from '@/lib/ownerAdvisoriesRead';
-import { computeMonthlyUsage, type MonthlyUsageData } from '@/lib/monthlyUsage';
 import type { OrderRow } from '@/types/orders';
 import { logger } from '@/lib/logger';
 
@@ -17,8 +16,7 @@ export type OwnerDashboardSnapshotSection =
   | 'recommendations'
   | 'lostBatchAlerts'
   | 'pendingReturnIds'
-  | 'penaltyCandidates'
-  | 'usage';
+  | 'penaltyCandidates';
 
 export interface OwnerDashboardSnapshotOptions {
   query?: string;
@@ -28,7 +26,6 @@ export interface OwnerDashboardSnapshotOptions {
   includeLostBatchAlerts?: boolean;
   includePendingReturns?: boolean;
   includePenaltyCandidates?: boolean;
-  includeUsage?: boolean;
 }
 
 export interface OwnerDashboardSnapshotData {
@@ -37,7 +34,6 @@ export interface OwnerDashboardSnapshotData {
   lostBatchAlerts: LostBatchAlert[];
   pendingReturnIds: string[];
   penaltyCandidates: ReturnPenaltyCandidate[];
-  usage: MonthlyUsageData | null;
   failed?: Partial<Record<OwnerDashboardSnapshotSection, string>>;
 }
 
@@ -64,7 +60,6 @@ export async function readOwnerDashboardSnapshot(
     const includeLostBatchAlerts = options.includeLostBatchAlerts !== false;
     const includePendingReturns = options.includePendingReturns !== false;
     const includePenaltyCandidates = options.includePenaltyCandidates !== false;
-    const includeUsage = options.includeUsage !== false;
 
     type OrdersReadResult = { success: boolean; data?: OrderRow[]; error?: string };
     type RecsReadResult = {
@@ -121,14 +116,12 @@ export async function readOwnerDashboardSnapshot(
       alertsResult,
       pendingResult,
       penaltyResult,
-      usageResult,
     ] = await Promise.all([
       ordersRead,
       recommendationsRead,
       alertsRead,
       pendingRead,
       penaltyRead,
-      includeUsage ? computeMonthlyUsage(tenantId) : Promise.resolve(null),
     ]);
 
     const failed: Partial<Record<OwnerDashboardSnapshotSection, string>> = {};
@@ -145,9 +138,6 @@ export async function readOwnerDashboardSnapshot(
     if (!penaltyResult.success) {
       failed.penaltyCandidates = penaltyResult.error ?? 'Penalty candidates unavailable';
     }
-    if (includeUsage && (!usageResult || !usageResult.success)) {
-      failed.usage = usageResult?.error ?? 'Usage unavailable';
-    }
 
     const data: OwnerDashboardSnapshotData = {
       orders: ordersResult.success ? (ordersResult.data ?? []) : [],
@@ -155,7 +145,6 @@ export async function readOwnerDashboardSnapshot(
       lostBatchAlerts: alertsResult.success ? (alertsResult.data ?? []) : [],
       pendingReturnIds: pendingResult.success ? (pendingResult.data ?? []) : [],
       penaltyCandidates: penaltyResult.success ? (penaltyResult.data ?? []) : [],
-      usage: includeUsage && usageResult?.success ? (usageResult.data ?? null) : null,
     };
     if (Object.keys(failed).length > 0) data.failed = failed;
 

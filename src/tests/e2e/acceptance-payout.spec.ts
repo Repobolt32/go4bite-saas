@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { Client } from 'pg';
-import { mintAdminToken, mintRiderToken } from './authTokens';
+import { mintAdminToken, mintRiderToken, adminSessionCookie } from './authTokens';
 import { setCustomerSession } from './e2eSession';
 
 test.setTimeout(300_000);
@@ -125,7 +125,7 @@ test('A1|A9 — shipped formula sweep and unchanged customer-fee tests', () => {
 
 test('A2|A3 — admin payout settings: render, invalid write-nothing, effective save', async ({ page, context }) => {
   await db.query(RESET_DEFAULTS);
-  await context.addCookies([{ name: '__Host-admin_session', value: await mintAdminToken(), url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' }]);
+  await context.addCookies([adminSessionCookie(await mintAdminToken())]);
   await page.goto('/admin/settings?tab=payout');
   await expect(page.getByLabel('Payout up to 2 km')).toHaveValue('30');
   await expect(page.getByLabel('Payout 2 to 3.5 km')).toHaveValue('40');
@@ -235,7 +235,7 @@ test('A10|A6 — deliver edge cases and a clean rider dashboard', async ({ page,
 test('A6|A8|A5 — admin: combine, payouts panel, settle, reports', async ({ page, context }) => {
   await db.query(RESET_DEFAULTS);
   await wipeNonDelivered(); // A4/A10 strays must not block the single-anchor rule or the settle
-  await context.addCookies([{ name: '__Host-admin_session', value: await mintAdminToken(), url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' }]);
+  await context.addCookies([adminSessionCookie(await mintAdminToken())]);
   page.on('dialog', (dialog) => { void dialog.accept(); }); // Settle's browser confirm
 
   for (const [n, pay, km] of [['1', 30, 1.5], ['2', 48, 4.0], ['3', 60, 5.0], ['4', 30, 2.0], ['5', 40, 3.5], ['6', 30, 1.0]] as Array<[string, number, number]>) {
@@ -312,7 +312,7 @@ test('A7 — stage-3 cancellation creates the return with no return-leg pay', as
   }, { timeout: 60_000 }).toBe('0');
   console.log('AC-A7 PASS (1/2) — order_returns.return_leg_earning = 0 (ADR-0003/0005: no return-leg pay)');
 
-  await page.context().addCookies([{ name: '__Host-admin_session', value: await mintAdminToken(), url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' }]);
+  await page.context().addCookies([adminSessionCookie(await mintAdminToken())]);
   page.on('dialog', (dialog) => { void dialog.accept(); });
   await page.goto('/admin/orders');
   await page.locator('tr', { hasText: RIDER.name }).getByRole('button', { name: 'Settle' }).click();

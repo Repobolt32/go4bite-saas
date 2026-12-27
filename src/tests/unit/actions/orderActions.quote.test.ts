@@ -6,10 +6,9 @@ const dist = vi.hoisted(() => ({ getGoogleMapsRouteData: vi.fn() }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: svc.from, rpc: svc.rpc } }));
 vi.mock('@/lib/distanceRoutes', () => ({ getGoogleMapsRouteData: dist.getGoogleMapsRouteData }));
-const licenseMock = vi.hoisted(() => ({ getLicenseState: vi.fn() }));
 const rateLimitMock = vi.hoisted(() => ({ rateLimit: vi.fn() }));
 
-vi.mock('@/lib/license', () => ({ getLicenseState: licenseMock.getLicenseState }));
+
 vi.mock('@/lib/rateLimit', () => ({ rateLimit: rateLimitMock.rateLimit }));
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => ({ get: (name: string) => (name === 'x-real-ip' ? '203.0.113.9' : null) })),
@@ -62,8 +61,6 @@ const chainFor = (table: string) => {
 describe('quoteOrder (price preview — no DB write)', () => {
   beforeEach(() => {
     clearTripRouteCaches();
-    licenseMock.getLicenseState.mockReset();
-    licenseMock.getLicenseState.mockResolvedValue('active');
     rateLimitMock.rateLimit.mockReset();
     rateLimitMock.rateLimit.mockReturnValue({ allowed: true, remaining: 9 });
     svc.from.mockReset();
@@ -94,15 +91,6 @@ describe('quoteOrder (price preview — no DB write)', () => {
       expect(result.data.discount_amount).toBe(0);
     }
     expect(svc.rpc).not.toHaveBeenCalled();
-  });
-
-  it('P6: a locked license blocks the quote before any DB or Google call', async () => {
-    licenseMock.getLicenseState.mockResolvedValue('locked');
-    const result = await quoteOrder(validInput);
-    expect(result.success).toBe(false);
-    if (!result.success) expect(result.error).toContain('temporarily unavailable');
-    expect(svc.from).not.toHaveBeenCalled();
-    expect(dist.getGoogleMapsRouteData).not.toHaveBeenCalled();
   });
 
   it('P6: quotes are budgeted per client network', async () => {
@@ -144,21 +132,6 @@ describe('quoteOrder (price preview — no DB write)', () => {
     } finally {
       if (previous === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = previous;
-    }
-  });
-
-  it('P6: the license gate fails closed in production when the license lookup throws', async () => {
-    licenseMock.getLicenseState.mockRejectedValue(new Error('license service down'));
-    const previous = process.env.NODE_ENV;
-    // @ts-expect-error NODE_ENV is writable in tests
-    process.env.NODE_ENV = 'production';
-    try {
-      const result = await quoteOrder(validInput);
-      expect(result.success).toBe(false);
-      expect(svc.from).not.toHaveBeenCalled();
-    } finally {
-      // @ts-expect-error NODE_ENV is writable in tests
-      process.env.NODE_ENV = previous;
     }
   });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { createOrder } from '@/app/actions/orderActions';
+import { cancelOrder, createOrder } from '@/app/actions/orderActions';
 import {
   acceptOrder as ownerAcceptOrder,
   markFoodReady,
@@ -8,7 +8,6 @@ import {
   confirmFoodReturn,
   fileReturnPenalty,
 } from '@/app/actions/ownerActions';
-import { updateOrderStatus } from '@/app/actions/adminActions';
 import { loginRider, acceptOrder as riderAcceptOrder } from '@/app/actions/riderActions';
 import { getOrderReturnOtp, verifyReturnHandbackOtp } from '@/app/actions/returnOtpActions';
 import { sweepStaleReturns } from '@/lib/returnSweep';
@@ -16,6 +15,7 @@ import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS } from '@/lib/ca
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import { Category } from '@/types/menu';
 import bcrypt from 'bcryptjs';
+import { ensureTenantLocation, getDeploymentTenant } from '../tenancy/tenant-helpers';
 
 // Live walk of PATH-TEST-PLAN 3.7 / B2.19: a stage-3 cancel must create the
 // return + owner-shown OTP, and the rider handback must enforce attempts,
@@ -25,6 +25,7 @@ const authMocks = vi.hoisted(() => ({
   verifyCustomerSession: vi.fn(),
   verifyAdminSession: vi.fn(),
 }));
+const requestState = vi.hoisted(() => ({ slug: '' }));
 
 vi.mock('@/lib/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/auth')>();
@@ -36,7 +37,11 @@ vi.mock('@/lib/auth', async (importOriginal) => {
 });
 
 vi.mock('next/headers', () => ({
-  headers: vi.fn().mockResolvedValue(new Headers()),
+  headers: vi.fn().mockImplementation(async () => {
+    const h = new Headers();
+    if (requestState.slug) h.set('x-go4bite-tenant', requestState.slug);
+    return h;
+  }),
   cookies: vi.fn().mockResolvedValue({
     set: vi.fn(),
     get: vi.fn().mockImplementation((name: string) => {
@@ -66,15 +71,21 @@ describe('return handback OTP (live)', () => {
   let handedBackAt: string | null = null;
   let tenantId: string | null = null;
   let originalE2E: string | undefined;
+  let restoreLocation: (() => Promise<void>) | null = null;
+  const customerSessionOrderIds: string[] = [];
 
   beforeAll(async () => {
     originalE2E = process.env.E2E_MODE;
     process.env.E2E_MODE = 'true';
-    authMocks.verifyCustomerSession.mockResolvedValue({
+    authMocks.verifyCustomerSession.mockImplementation(async () => ({
       success: true,
-      session: { phone: TEST_PHONE, orderIds: [] },
-    });
+      session: { phone: TEST_PHONE, orderIds: customerSessionOrderIds },
+    }));
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+
+    const deployment = await getDeploymentTenant(supabase);
+    requestState.slug = deployment.slug;
+    restoreLocation = await ensureTenantLocation(supabase, deployment.id);
 
     const { data: riders, error } = await supabase
       .from('riders')
@@ -94,6 +105,8 @@ describe('return handback OTP (live)', () => {
 
   afterAll(async () => {
     process.env.E2E_MODE = originalE2E;
+    if (restoreLocation) await restoreLocation();
+    requestState.slug = '';
     const ids = [orderId, secondOrderId].filter(Boolean) as string[];
     for (const id of ids) {
       await supabase.from('order_return_otps').delete().eq('order_id', id);
@@ -141,6 +154,13 @@ describe('return handback OTP (live)', () => {
     });
     expect(result.success).toBe(true);
     const createdId = (result as { success: true; data: { id: string } }).data.id;
+    customerSessionOrderIds.push(createdId);
+    // The owner bell opens 30s after placement; simulate that elapsed window.
+    const { error: bellError } = await supabase
+      .from('orders')
+      .update({ created_at: new Date(Date.now() - 60_000).toISOString() })
+      .eq('id', createdId);
+    if (bellError) throw new Error(`releaseBell failed: ${bellError.message}`);
 
     // S2-07: the rider must hold an active membership at the order's tenant
     // for the handback verification boundary.
@@ -181,8 +201,10 @@ describe('return handback OTP (live)', () => {
     expect(accepted.success).toBe(true);
     expect((await dispatchOrder(orderId)).success).toBe(true);
 
-    const cancelled = await updateOrderStatus(orderId, 'cancelled', 'Stage-3 handback walk');
-    expect(cancelled.success).toBe(true);
+    // Stage-3 cancellation is the customer path after dispatch; raw admin
+    // status flips are refused from out_for_delivery (S1-06).
+    const cancelled = await cancelOrder(orderId, 'Stage-3 handback walk');
+    expect(cancelled.success, cancelled.success ? '' : cancelled.error).toBe(true);
 
     const { data: ret } = await supabase
       .from('order_returns')
@@ -369,6 +391,7 @@ describe('return handback OTP (live)', () => {
       status: 'pending',
       return_leg_earning: 0,
       created_at: stale,
+      clock_started_at: stale,
       handed_back_at: new Date().toISOString(),
     });
     const { error: unconfirmedError } = await supabase.from('order_returns').insert({
@@ -378,6 +401,7 @@ describe('return handback OTP (live)', () => {
       status: 'pending',
       return_leg_earning: 0,
       created_at: stale,
+      clock_started_at: stale,
     });
     expect(handedError).toBeNull();
     expect(unconfirmedError).toBeNull();

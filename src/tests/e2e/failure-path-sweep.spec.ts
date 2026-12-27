@@ -1,7 +1,7 @@
 import { test, expect, type Page, type BrowserContext } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { ensureE2EMenu } from './e2eMenuSeed';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 
 /**
  * Failure-path E2E sweep (mock-only, no fixes) â€” failure-path-test-plan.md.
@@ -131,7 +131,7 @@ async function cartCount(page: Page): Promise<number> {
 async function loginAdmin(context: BrowserContext) {
   const token = await mintAdminToken();
   await context.addCookies([
-    { name: '__Host-admin_session', value: token, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+    adminSessionCookie(token),
   ]);
 }
 

@@ -77,6 +77,18 @@ describe('OrderCard header', () => {
 
     expect(screen.getByText(badge)).toBeInTheDocument();
   });
+
+  it('renders a tel: link and total amount when present, and omits empty phone/null total safely', () => {
+    const order = toOrderRecord(createMockOrderRow({ customer_phone: '9876543210', total_amount: 420 }));
+    const { rerender } = render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.getByRole('link', { name: '9876543210' })).toHaveAttribute('href', 'tel:9876543210');
+    expect(screen.getByText('INR 420')).toBeInTheDocument();
+
+    const missingPhone = toOrderRecord(createMockOrderRow({ customer_phone: '', total_amount: 0 }));
+    rerender(<OrderCard order={missingPhone} updating={false} {...baseHandlers} />);
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('INR 0')).toBeInTheDocument();
+  });
 });
 
 describe('OrderCard unified action buttons [Gap1 rev.]', () => {

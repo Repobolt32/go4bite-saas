@@ -35,9 +35,7 @@ vi.mock('@/lib/auth', () => ({
   verifyRiderToken: authMocks.verifyRiderToken,
 }));
 
-vi.mock('@/lib/license', () => ({
-  checkLicense: vi.fn().mockResolvedValue({ state: 'valid' }),
-}));
+
 
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn().mockReturnValue({ allowed: true }),

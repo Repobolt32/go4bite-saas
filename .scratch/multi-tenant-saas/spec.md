@@ -5,17 +5,21 @@
 **Repo snapshot analyzed:** `E:\desktop\go4bite\go4bite-code` (Next 16.3.8, React 19.2.4, supabase-js 2.101.1, ~120 migrations). Line numbers reflect the working tree at analysis time.  
 **This is a NEW fork.** Existing clone deployments stay frozen on the current codebase. No compatibility mode, no data migration.
 
-**Last updated:** 2026-11-11 — added §0.2 locked decisions (DB reset, Petpooja compatibility) and §G (Petpooja POS integration), M12, P4.5, plus §0.1 pre-flight corrections from the imported fork + live DB audit.
+**Last updated:** 2026-12-26 — refreshed Current phase (P1–P4 merged as S1–S4; adoption tranche #135/#136–#151 in flight; P4.5/P5/P6 remain). Earlier 2026-11-11 — added §0.2 locked decisions (DB reset, Petpooja compatibility) and §G (Petpooja POS integration), M12, P4.5, plus §0.1 pre-flight corrections from the imported fork + live DB audit.
 
 **How to use:** §0.1–§0.2 = pre-flight corrections and locked decisions (read first). §1–§3 = decisions and verified facts. §A–§F = the plan (file map, schema/migrations, tenant resolution, auth, tests, risks). §G = Petpooja POS integration addendum. Implementation starts at §9 build order. Do not reopen decisions in §1 without a strong reason.
 
 ---
 
-## Current phase (updated 2026-12-01)
+## Current phase (updated 2026-12-26)
 
-P1 foundation complete and **common work imported through `85e9e30`** (Wave 1 `1f8bf31` in `b0fbd99`, Wave 2 `85e9e30` in `b5b7dce`, follow-up fixes & regenerated schema types in `3043cbb`). **Next: P2 resumes on the merged schema** (order graph tenancy, M4), then P3 (rider memberships, M5), P4 (accounts/auth, M6-M7), P4.5 (Petpooja POS, M12; blocked until P1-P4), P5 (lockdown, M8-M9), P6 (finish).
+**P1–P4 are complete and merged.** P1 Foundation (M1–M3) landed with the common import through `85e9e30`; P2 Order graph, P3 Riders, and P4 Accounts & auth were built as slices **S1** (order path + cancellation, merged), **S2** (rider dispatch + cancellation stages 2/3, #45–#56 merged), and **S4** (accounts, tenant auth, platform provisioning, #100–#110 merged; S4 close-out 2026-12-13). The intervening **S3** WhatsApp order recovery is merged too; #81's real-phone staging recheck stays open until Meta credentials arrive. S4's live two-tenant suite passed 31/31 against the env-configured DB (`bgwzvaprkorvfzxdigpj`; see `docs/agents/s4-verification.md`).
 
-P1 + import evidence: P1 commits `5b58072..7f509df` (`20261111000000`-`20261111000002`); Wave 1+2 import commits `b0fbd99`, `b5b7dce`, `3043cbb` (`128` migrations replaying cleanly in embedded Postgres); `npm run db:types`, `npm run typecheck`, `npm run lint`, `npm run verify:static`, `npm run verify:scheduler`, `npm run build`, `npm run verify:build-secrets`, and `375/375` Vitest unit files (`3301/3301` tests) pass locally. Live DB migrations, `npm run test:integration`, and Playwright E2E remain pending a throwaway Supabase instance (`.env` points at live `bgwzvaprkorvfzxdigpj`).
+**In flight — go4bite-code adoption tranche (spec #135):** 16 tickets #136–#151 adopt post-Dec-19 upstream updates in four workstreams — **D** GST invoice serial + bill/KOT print layout, **C** tenant-keyed address book, checkout, payment actions, and cancellation copy, **A** order-card header, unified owner cancellation, and Rapido Drop + QR panel, **B** rider base/return/peak pay frozen at placement and settlement snapshots. Baseline **#136** is PR #152 (`feat/port-2026-12-19-batch`, open, waiting on human merge); after it merges, work the frontier from #137 (D1). Note **B** overturns the S2-02 "customer fee = rider pay" coupling (ADR-0005) and must land before any P5/P6 work that touches payouts.
+
+**Next frontier after adoption:** write the S5 slice spec — **P4.5 Petpooja POS** (local draft in `.scratch/petpooja-pos/spec.md` + `plan.md`, untracked; no GitHub tickets; out of scope of #135) or **P5 Lockdown** (M8–M9 RLS revokes, NOT NULL enforcement, env fallback removal, `usageActions`/reports/print scoping), owner's call. P4.5 before P5 is the cleaner order if POS is built; **P6 Finish** (M11 audit events, per-tenant manifest/SW/branding, gates R4–R10, E2E slug cutover, approval-gated M10 cleanup) comes last. S5–S6 have no tickets yet; `docs/agents/current-work.md` is the live tracker.
+
+P1 evidence (history): P1 commits `5b58072..7f509df` (`20261111000000`-`20261111000002`); Wave 1+2 import commits `b0fbd99`, `b5b7dce`, `3043cbb` (`128` migrations replaying cleanly in embedded Postgres); `npm run db:types`, `npm run typecheck`, `npm run lint`, `npm run verify:static`, `npm run verify:scheduler`, `npm run build`, `npm run verify:build-secrets`, and `375/375` Vitest unit files (`3301/3301` tests) pass locally. (At P1 time live DB migrations, integration, and Playwright E2E were pending a throwaway Supabase instance; S4 later established the env-DB verification policy — see `docs/agents/s4-verification.md`.)
 
 References in this document to `AGENTS.md`, `GOAL.md`, `todo.md`, and `docs/plans|specs|archive` are historical — those files were retired on 2026-11-30 and are recoverable from git history only. Current operating rules live in `CLAUDE.md`; open work lives in `.scratch/<feature>/issues/`.
 
@@ -452,6 +456,39 @@ Replace `provisionRestaurant` with a platform-operator-only server action callin
 ### D7. POS callbacks and status reconciliation (Petpooja)
 
 Callbacks are machine-to-machine, not user sessions. Resolve the tenant from the path (proxy), load `pos_integrations`, and assert the payload's `restID` plus the order mapping belong to that tenant before any write. Ledger every event in `pos_events` before processing (replay-safe), then translate the POS status into the local order state. The public V2.1.0 docs do not specify a callback signature — if Petpooja provides a shared token/header, store it per tenant and verify it; otherwise rely on path tenant + `restID` + order-mapping checks and rate-limit the endpoints. **Callback availability is unconfirmed** (Menuthere reports no status sync; Zopping uses crons): when callbacks are disabled, the order-status route is unused and §G5's poll/manual-status path is the source of truth. Credentials are decrypted only inside the adapter; never logged.
+
+---
+
+## Testing Decisions
+
+Decisions apply to every ticket unless the ticket overrides them explicitly. §E below is the S1/S2 fixture matrix; this section is the standing contract.
+
+### What makes a good test
+
+- **Behaviour through public seams only.** A test drives a server action, a `tenantDb(tenantId)` read/write, an HTTP route, or a rendered component. It asserts returned values and persisted rows/payloads. Mock-call assertions (`toHaveBeenCalled`) are not proof on money, auth, refunds, order state, or tenant data.
+- **Independent expectation.** Expected values come from the spec or a worked literal, never recomputed with the same helper the code under test uses.
+- **Tenant identity is visible.** Every tenant-scoped integration test names its tenant through the proxy-set `x-go4bite-tenant` header (mocked `next/headers`) and, where isolation is the risk, includes a second tenant B that must not see or mutate tenant A's row.
+- **Deterministic and self-cleaning.** Fake timers where time matters; unique TAG/phone/IP per fixture; cleanup in dependency order with a zero-rows assertion.
+- **Lowest tier that catches the failure.** Push regression coverage to the cheapest tier capable of reproducing it.
+
+### Standing seams and tiers
+
+| Tier | Seam | How |
+| --- | --- | --- |
+| Unit | Pure modules (pricing, validation, rate limit, JWT, tenant resolution) and read modules | Vitest node project; no DB, no network |
+| Unit (RTL) | Components, hooks | Vitest jsdom project, Testing Library |
+| Server actions | `src/app/actions/**` | Unit: mock `tenantDb`/`supabaseAdmin` and `next/headers`; integration: real action + throwaway Supabase |
+| Integration (DB/RLS) | `tenantDb`, RLS policies, RPC lockdown | `vitest.integration.config.ts` against env-configured throwaway Supabase; support helpers in `src/tests/integration/support/` (`env.ts`, `requestContext.ts`, `baseline.ts`); prior art: `rls/anon.test.ts`, `rls/rpc-lockdown.test.ts`, `tenancy/*.live.test.ts` |
+| Migration replay | Schema, constraints, triggers, SQL invariants | Embedded Postgres via `src/tests/unit/migrations/support/embeddedPg.ts`, run by `npm run test:db`; new migration invariants must use this, not `readFileSync` + regex |
+| E2E | App Router journeys jsdom cannot run | Playwright projects in `playwright.config.ts`; cleanup via `src/tests/e2e/support/fixtures.ts` (`resources` fixture + settings snapshot/restore); smoke list lives in `playwright.smoke.config.ts` |
+
+### Rules
+
+- **No silent skips.** Integration config asserts real env at load (`assertIntegrationEnv`) — a missing or placeholder env fails the run, it does not skip. DB-gated `describe.skipIf` is only allowed when the spec's ticket explicitly records the skip reason.
+- **No new source-text migration tests.** `scripts/check-static-gates.mjs` enforces this with a grandfathered allowlist of pre-existing files.
+- **No test-only production modules.** Test helpers live under `src/tests/` (or `src/tests/integration/support/`, `src/tests/e2e/support/`).
+- **Every ticket names its tests.** The ticket's acceptance criteria list which tier(s) it adds or updates; money/auth/refund/order-state/orientation-sensitive tickets require integration coverage, not unit-only mocks.
+- **Settings mutation is snapshotted per tenant.** Use `snapshotTenantSettings(tenantId)` / restore in `finally`; never assume global single-tenant rows as in the legacy suite.
 
 ---
 

@@ -21,6 +21,7 @@ Classification:
 
 | Function | Classification | Tenant source / notes |
 |---|---|---|
+| `allocate_order_invoice_number` | tenant-parameterized | `p_restaurant_id` and `p_order_id` both required; the order lookup is `restaurant_id = p_restaurant_id AND id = p_order_id`. Execute granted to `service_role` only (revoked from `PUBLIC`, `anon`, `authenticated`). |
 | `auto_complete_stuck_orders` | tenant-parameterized | S4-09: `p_restaurant_id` required; the zero-arity overload is dropped. |
 | `auto_reject_expired_orders` | global | Deployment-wide auto-cancel sweep bound to one pg_cron job; every UPDATE is per-order and already tenant-stamped. S4-09 did not rename it (the S4 spec §11 names only auto-complete and force-close). |
 | `block_deliver_cancelled` | row-tenant | BEFORE trigger on `orders`; reads `OLD`/`NEW` only. |

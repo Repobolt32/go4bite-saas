@@ -10,7 +10,6 @@ below are placeholders; never commit real credentials.
 |-----------|------|
 | Vercel | Hosts the Next.js app and four daily HTTP crons. Region is fixed to `bom1` by [`vercel.json`](../vercel.json). |
 | Supabase project | Postgres 17 ([`supabase/config.toml`](../supabase/config.toml)), Storage bucket, RLS, and `pg_cron` jobs. |
-| Central license Supabase | Project read by [`src/lib/license.ts`](../src/lib/license.ts); required in production unless licensing is explicitly disabled. |
 | Razorpay | Optional online payments; keys can live in env or in Admin -> Settings -> Payments. |
 | Capacitor / Electron | Optional rider APK and owner desktop shell, both pointing at the deployed origin. |
 
@@ -44,9 +43,6 @@ rotating one requires a new build. Server secrets must never use the
 
 | Variable | Scope | Requirement |
 |----------|-------|-------------|
-| `NEXT_PUBLIC_LICENSE_URL`, `NEXT_PUBLIC_LICENSE_ANON_KEY` | Public | Required in production unless `LICENSE_ALLOW_UNCONFIGURED=true`. |
-| `LICENSE_ALLOW_UNCONFIGURED` | Server only | `true` opts out of licensing; otherwise unconfigured production fails closed. |
-| `LICENSE_CACHE_TTL_MS`, `LICENSE_FAIL_OPEN_MAX_MS` | Server only | Cache override (default 6h) and fail-open budget override (default 6h). |
 | `NEXT_PUBLIC_RAZORPAY_KEY_ID`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `NEXT_PUBLIC_ENABLE_COD` | Public/Server | Optional payments; dashboard credentials win over env; COD needs `NEXT_PUBLIC_ENABLE_COD=true`. |
 | `GOOGLE_MAPS_API_KEY`, `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Server/Public | Optional; server key for Routes, browser key for Maps JS. |
 | `TRUST_PROXY` | Server only | For off-Vercel deployments only, behind a proxy that overwrites `x-real-ip` or `cf-connecting-ip`. |
@@ -87,11 +83,7 @@ The `recovery_otps` migration is additive and restaurant-neutral; it is register
 5. Storage: [`20260912010000_create_dish_images_bucket.sql`](../supabase/migrations/20260912010000_create_dish_images_bucket.sql)
    creates the public-read `dish-images` bucket; uploads use the service-role key
    server-side, so disallow anonymous direct writes.
-6. Licensing: register the clone in the **central** license project
-   (`restaurants.restaurant_id = <RESTO-ID>`, `active`, `plan_expiry`); the local row is
-   for foreign keys only. Plan columns come from
-   [`docs/central-license-plan-fields.sql`](central-license-plan-fields.sql).
-7. Verify RLS and server-only key use; e.g.
+6. Verify RLS and server-only key use; e.g.
    [`20261023000003_cron_heartbeats.sql`](../supabase/migrations/20261023000003_cron_heartbeats.sql)
    grants `cron_heartbeats` only to `service_role`.
 8. Prefer `supabase db push`. [`scripts/apply_migrations.mjs`](../scripts/apply_migrations.mjs)
@@ -176,12 +168,6 @@ reports `checks.cron` and `checks.ipBuckets` from
 [`src/lib/clientIp.ts`](../src/lib/clientIp.ts). Alert on non-200 responses and stale
 `last_run_at` values.
 
-License behavior is separate (see [`src/lib/license.ts`](../src/lib/license.ts)): active
-until `plan_expiry`, then 3 days of grace, then locked. If the central service is
-unreachable, orders fail open for up to 6 hours, then lock until it responds. Cached
-active/grace states last 6 hours; fail-open is rechecked after 60 seconds. Unconfigured
-production is locked unless `LICENSE_ALLOW_UNCONFIGURED=true`.
-
 For a stale bundle, compare the client's bundled build id with `/api/version`; a mismatch
 means the browser runs an older deployment and should reload. A rollback changes that id.
 
@@ -206,8 +192,7 @@ means the browser runs an older deployment and should reload. A rollback changes
   rotation requires a Vercel env update and redeploy; a `CRON_SECRET` change must match
   what Vercel injects. Razorpay settings saved in the dashboard take precedence over env.
 - **Money state:** prefer reconciliation (`reconcile-payments`, `recover-refunds`) over
-  manual edits to payment or order state. If a license row is wrong, fix the central row
-  rather than disabling checks in code.
+  manual edits to payment or order state.
 
 ## Security checklist
 
@@ -219,5 +204,4 @@ means the browser runs an older deployment and should reload. A rollback changes
 - [ ] `CRON_SECRET` is long and random; cron routes return 503 when it is missing.
 - [ ] `TRUST_PROXY` is set only when a trusted proxy overwrites `x-real-ip`/`cf-connecting-ip`.
 - [ ] `E2E_MODE`, `E2E_ALLOWED`, and test secrets are absent from production.
-- [ ] The central license row and local `restaurants` row match `NEXT_PUBLIC_RESTO_ID`.
 - [ ] Rotate leaked keys immediately; `JWT_SECRET` rotation invalidates sessions.

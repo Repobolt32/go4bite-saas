@@ -58,10 +58,15 @@ describe.skipIf(!isDBConfigured)('multi-tenant menu isolation (live)', () => {
   });
 
   it('keeps settings independent per tenant', async () => {
-    const { error: insertError } = await admin.from('restaurant_settings_v2').insert([
-      { restaurant_id: tenantA, prep_time_minutes: 11 },
-      { restaurant_id: tenantB, prep_time_minutes: 22 },
-    ]);
+    // provision_tenant already creates each tenant's default settings row;
+    // upsert updates that row and keeps the tenants independent.
+    const { error: insertError } = await admin.from('restaurant_settings_v2').upsert(
+      [
+        { restaurant_id: tenantA, prep_time_minutes: 11 },
+        { restaurant_id: tenantB, prep_time_minutes: 22 },
+      ],
+      { onConflict: 'restaurant_id' },
+    );
     expect(insertError).toBeNull();
 
     const { data, error } = await admin

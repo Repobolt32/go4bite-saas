@@ -1,6 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { tenantDb, type TenantUpdate } from '@/lib/tenantDb';
-import { priceTrip } from '@/lib/batchPricing';
 import { logger } from '@/lib/logger';
 
 /**
@@ -77,7 +76,7 @@ function numericFee(value: number | string | null): number | null {
  * Dissolve `batchId` and restore the surviving stop, scoped to the cancelled
  * order's tenant. Returns the survivor id when one was restored.
  */
-export async function dissolveBatchForOrder(
+export async function dissolveBatchOnPreDispatchCancel(
   input: DissolveBatchInput,
 ): Promise<DissolveBatchResult> {
   const { batchId, cancelledOrderId, restaurantId } = input;
@@ -133,7 +132,7 @@ export async function dissolveBatchForOrder(
 
       // ADR-0005: the survivor's solo pay is its own stored delivery fee.
       const soloFee = numericFee(survivor.delivery_fee);
-      if (soloFee !== null) patch.rider_earning = priceTrip(soloFee, 0).tripEarning;
+      if (soloFee !== null) patch.rider_earning = soloFee;
 
       const soloEta = readSoloEtaSnapshot(
         (batchRow as BatchSoloEtaRow | null)?.solo_eta_snapshot,
@@ -174,7 +173,7 @@ export async function dissolveBatchForOrder(
 
     return { success: true, survivorId: restoredSurvivorId };
   } catch (error) {
-    logger.error('[dissolveBatchForOrder] failed:', error);
+    logger.error('[dissolveBatchOnPreDispatchCancel] failed:', error);
     return { success: false, error: 'batch dissolution threw' };
   }
 }

@@ -15,7 +15,7 @@ import {
 import { randomUUID } from 'crypto';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { priceTrip } from '@/lib/batchPricing';
-import { dissolveBatchForOrder } from '@/lib/batchDissolution';
+import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, resolveCancelStage, type CancellationFeeType } from '@/lib/cancellation';
@@ -467,7 +467,9 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
   }));
   // Store the full entitlement even before capture, so the webhook and
   // recovery sweep can reconcile a payment that lands after this request.
-  const refundAmount = order.payment_method === 'cod' ? 0 : Number(order.total_amount ?? 0);
+  const rawTotal = Number(order.total_amount ?? 0);
+  const refundAmount =
+    order.payment_method === 'cod' || !Number.isFinite(rawTotal) ? 0 : Math.max(0, rawTotal);
   const queueRefund = refundAmount > 0 && (
     order.payment_status === 'paid' ||
     (order.payment_status === 'pending' && Boolean(order.razorpay_payment_id))
@@ -511,7 +513,7 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
   await closePickupCode(orderId, 'cancelled', 'owner', tenantId);
 
   if (updated.batch_id) {
-    const dissolution = await dissolveBatchForOrder({
+    const dissolution = await dissolveBatchOnPreDispatchCancel({
       batchId: updated.batch_id,
       cancelledOrderId: orderId,
       restaurantId: tenantId,

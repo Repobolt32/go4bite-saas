@@ -1,4 +1,4 @@
-# Current work — updated 2026-12-19
+# Current work — updated 2026-12-27
 
 Read this before exploring or continuing implementation. It is the cached answer to
 "where are we?", so a fresh session does not need to re-derive it from `git log`,
@@ -6,6 +6,56 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Now
 
+- **Test-infrastructure adoption + legacy cleanup batch (2026-12-27, uncommitted,
+  branch `spec/135-owner-orders`):** ported verification practices from the sibling
+  `go4bite-code` repo. `CLAUDE.md` gains tiered Verification, Test Integrity,
+  Anti-patterns and Verified gotchas; `.scratch/multi-tenant-saas/spec.md` gains a
+  `## Testing Decisions` contract. New `npm run verify:spec` (lint + typecheck +
+  verify:static + test + test:db + build + verify:build-secrets).
+  `vitest.integration.config.ts` calls `assertIntegrationEnv()` at config load
+  (`src/tests/integration/support/env.ts`) so missing/placeholder Supabase env fails
+  instead of silently skipping; new helpers `support/requestContext.ts` (mocked
+  `next/headers`) and `support/baseline.ts` (`snapshotTenantSettings`), plus unit test
+  `integrationEnv.test.ts`. Embedded-Postgres harness extracted to
+  `src/tests/unit/migrations/support/embeddedPg.ts` and reused by
+  `bootstrapReplay.test.ts`. Static gates enforce no new `readFileSync` migration tests
+  and fail-fast integration config. Playwright fixtures in
+  `src/tests/e2e/support/fixtures.ts` add tracked `resources` teardown, tenant settings
+  snapshot/restore, `newAdminContext`/`newRiderContext`. CI: smoke + integration share
+  concurrency group `e2e-shared-db`, preflight secret checks, private-repo-only artifact
+  upload, integration env adds `SUPABASE_DB_URL` + `NEXT_PUBLIC_RESTO_ID`; triggers
+  aligned — smoke on push/same-repo PRs, integration nightly + `workflow_dispatch` only.
+  Housekeeping: `.scratch/**` ignored by ESLint/Vitest; added missing
+  `allocate_order_invoice_number` row to `docs/SECURITY-DEFINER-AUDIT.md`.
+  **Legacy license/plan prune:** removed unused license/plan modules, routes, actions,
+  components, scripts, tests, smoke entry and docs references (`src/lib/license.ts`,
+  `plans.ts`, `monthlyUsage.ts`, `licenseActions.ts`, `usageActions.ts`,
+  `LicenseLock.tsx`, `RenewalCard.tsx`, `PlanUsage*`, `/admin/plan*`,
+  `check-clone-license.mjs`, `docs/central-license-plan-fields.sql`, `test:license`).
+  Kept `supabase/migrations/20260918000000_license_table.sql` (and its
+  `apply_migrations.mjs` entry) because it creates `restaurants.restaurant_id` used by
+  the apex deployment bridge. **Test drift fixed:** `adminSessionCookie` helper uses
+  `domain` + `path: '/'` (Chromium `__Host-` rejection on http); `cod-cancel-window`
+  stage-0 expectations aligned (zero fee/refund, `accepted_at: null`); 10 integration
+  suites repaired for path-derived tenant headers, tenant location/memberships, v2
+  settings and refund/payment expectations; return-handback stage-3 cancel now uses
+  customer `cancelOrder` (S1-06 blocks raw admin cancel from `out_for_delivery`);
+  confirmed-order fixtures backdated to 60s instead of 10m to avoid hosted-DB
+  `pg_cron` `auto_reject_expired_orders()` racing tests (5m30s cutoff). **Production
+  fix:** new additive migration `20261227000000_deliver_order_after_cancelled_stop1.sql`
+  lets `deliver_order` / `deliver_order_leave_at_door` deliver batch stop 2 after stop 1
+  was owner-resolved/cancelled (report closed; deferred return clock starts on stop-2
+  delivery); registered in `scripts/apply_migrations.mjs`, applied to the `.env` DB, and
+  covered by a new live integration test. **Skipped tests:** `rpc-lockdown` placeholder
+  replaced with real behavioral anon denial proof for `auto_reject_expired_orders`;
+  `menuAi-live.test.ts` is an explicit manual Vertex probe gated by
+  `RUN_LIVE_MENU_AI=1` (documented in `docs/TESTING.md`) — the only remaining integration
+  skip. **Proof:** `npm run verify:spec` exits 0 (lint 0 errors/4 pre-existing warnings,
+  typecheck, static + tenant-scoping gates, 428 unit files / 3989 tests, embedded
+  migration replay 1 file / 3 tests incl. new migration, build, secret scan clean).
+  Live integration against `.env` DB: 48 passed | 1 skipped (49 files), 245 passed |
+  1 skipped (246 tests). E2E smoke: 14/14 passed (3.8m) after seeding active
+  `rider_memberships` for fresh riders in `cod-happy-path` (and membership cleanup).
 - **Port batch in working tree (uncommitted) — #110 bell lag, page-load #133–#138,
   action-queue #157–#160/#150, rider nav latency #146, and Terminal earnings parity #155:**
   implemented per `docs/plans/2026-12-19-go4bite-code-issue-port-PLAN.md`, tested,

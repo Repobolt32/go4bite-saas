@@ -10,7 +10,6 @@ import { signTotpChallenge } from '@/lib/totpChallenge';
 import { rateLimit } from '@/lib/rateLimit';
 import { getClientIp } from '@/lib/clientIp';
 import { logger } from '@/lib/logger';
-import { checkLicense } from '@/lib/license';
 import {
   consumeAuthAttempt,
   clearAuthAttempts,
@@ -387,14 +386,6 @@ export async function login(email: string, password: string) {
     }
 
     await clearAuthAttempts([ipKey, accountKey]);
-
-    const license = await checkLicense();
-    // Grace means expired-but-recoverable: the owner must still be able to
-    // log in to renew. Only a hard lock keeps the admin out (B2).
-    if (license.state === 'locked') {
-      logger.error('[login] Refusing login: restaurant license is locked');
-      return { success: false, error: license.message ?? 'Plan expired or deactivated. Contact support to renew.' };
-    }
 
     // Tenant-keyed TOTP: a confirmed row at this restaurant requires a
     // second-factor challenge bound to this account and this tenant.

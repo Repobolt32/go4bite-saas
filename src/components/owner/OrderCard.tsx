@@ -27,8 +27,8 @@ interface OrderCardProps {
   onConfirmDeliveryOverride?: (orderId: string) => void;
   onBookRapido?: (orderId: string) => void;
   onUnbookRapido?: (orderId: string) => void;
-  // S1-06: audited post-accept exit. Secondary and confirm-twice; only offered
-  // on preparing/ready orders with no rider.
+  // Audited post-accept exit. Secondary and confirm-twice; offered on
+  // preparing/ready orders, with or without a rider.
   onCancelOrder?: (orderId: string, reason: string) => Promise<boolean>;
   recommendation?: BatchRecommendationResult | null;
   anchorFriendlyId?: string;
@@ -224,16 +224,20 @@ function OrderCardInner({
           <div className="flex flex-wrap items-center justify-between gap-x-3">
             <div className="flex flex-wrap items-center gap-x-3">
               <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
-              <a
-                href={`tel:${order.customer_phone}`}
-                className="inline-flex min-h-8 items-center text-xs font-semibold text-primary underline underline-offset-2"
-              >
-                {order.customer_phone}
-              </a>
+              {order.customer_phone ? (
+                <a
+                  href={`tel:${order.customer_phone}`}
+                  className="inline-flex min-h-8 items-center text-xs font-semibold text-primary underline underline-offset-2"
+                >
+                  {order.customer_phone}
+                </a>
+              ) : null}
             </div>
-            <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-slate-800">
-              INR {order.total_amount}
-            </span>
+            {order.total_amount != null && (
+              <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-slate-800">
+                INR {order.total_amount}
+              </span>
+            )}
           </div>
         </div>
 

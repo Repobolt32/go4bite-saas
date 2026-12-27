@@ -116,9 +116,7 @@ vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
 }));
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: distanceMocks.getGoogleMapsRouteData,
@@ -145,7 +143,6 @@ import {
   cancelOrder,
   updateRefundStatus,
 } from '@/app/actions/orderActions';
-import { getLicenseState } from '@/lib/license';
 import { PaymentTenantError } from '@/lib/razorpayCredentials';
 import { TenantResolutionError } from '@/lib/tenant';
 
@@ -209,9 +206,7 @@ describe('orderActions', () => {
     vi.mocked(getRazorpayClient).mockResolvedValue({ orders: { create: rzpMocks.razorpayOrdersCreate, fetch: rzpMocks.razorpayOrdersFetch }, payments: { fetch: rzpMocks.razorpayPaymentsFetch } } as unknown as Awaited<ReturnType<typeof getRazorpayClient>>);
     distanceMocks.getGoogleMapsRouteData.mockReset();
     distanceMocks.getGoogleMapsRouteData.mockResolvedValue({ distanceKm: 2.5, durationSeconds: 300 });
-        vi.mocked(getLicenseState).mockReset();
-    vi.mocked(getLicenseState).mockResolvedValue('active');
-authMocks.verifyCustomerSession.mockReset();
+    authMocks.verifyCustomerSession.mockReset();
     authMocks.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: '1234567890', orderIds: ['order-1'] } });
     authMocks.signCustomerSession.mockReset();
     authMocks.signCustomerSession.mockResolvedValue('mock-jwt-token-customer');
@@ -671,27 +666,6 @@ authMocks.verifyCustomerSession.mockReset();
 
       expect(result.success).toBe(true);
       expect(mocks.mockUpdate).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('createOrder license gate', () => {
-    it('rejects createOrder when license is locked', async () => {
-      vi.mocked(getLicenseState).mockResolvedValue('locked');
-      const result = await createOrder(validInput);
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('temporarily unavailable');
-    });
-
-    it('allows createOrder during grace (COD unaffected)', async () => {
-      vi.mocked(getLicenseState).mockResolvedValue('grace');
-      const result = await createOrder(validInput);
-      expect(result.success).toBe(true);
-    });
-
-    it('fails open when license check throws', async () => {
-      vi.mocked(getLicenseState).mockRejectedValue(new Error('central down'));
-      const result = await createOrder(validInput);
-      expect(result.success).toBe(true);
     });
   });
 

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 import { e2eAdminPath } from './e2eMenuSeed';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -141,7 +141,9 @@ test.describe('COD Cancel Window', () => {
     await page.click('button:has-text("Keep Order")');
     await expect(page.locator('a:has-text("Call Restaurant")')).toBeVisible({ timeout: 15000 });
 
-    // The late cancel must actually succeed and persist stage 1.
+    // The cancel must actually succeed. The order was never accepted, so the
+    // acceptance-based stage is 0 (S1-07) and a COD order captures no money
+    // (ADR-0012): both the fee and the refund amount stay 0.
     await page.getByTestId('floating-cancel-button').click();
     await page.getByRole('button', { name: 'Yes, Cancel Order', exact: true }).waitFor({ timeout: 5000 });
     await page.getByRole('button', { name: 'Yes, Cancel Order', exact: true }).click();
@@ -149,14 +151,17 @@ test.describe('COD Cancel Window', () => {
 
     const { data: cancelledRow } = await supabase
       .from('orders')
-      .select('cancellation_stage, cancellation_refund_amount, total_amount')
+      .select('order_status, cancelled_by, cancellation_stage, cancellation_fee_amount, cancellation_refund_amount, accepted_at')
       .eq('id', testOrderId)
       .single();
-    expect(cancelledRow?.cancellation_stage).toBe(1);
-    expect(Number(cancelledRow?.cancellation_refund_amount)).toBeGreaterThan(0);
-    expect(Number(cancelledRow?.cancellation_refund_amount)).toBeLessThanOrEqual(
-      Number(cancelledRow?.total_amount),
-    );
+    expect(cancelledRow).toMatchObject({
+      order_status: 'cancelled',
+      cancelled_by: 'customer',
+      cancellation_stage: 0,
+      accepted_at: null,
+    });
+    expect(Number(cancelledRow?.cancellation_fee_amount)).toBe(0);
+    expect(Number(cancelledRow?.cancellation_refund_amount)).toBe(0);
   });
 
   test('owner bell notification is delayed by the 30-second grace window', async ({ page, context }) => {
@@ -173,7 +178,7 @@ test.describe('COD Cancel Window', () => {
     // Login as Admin
     const adminToken = await mintAdminToken();
     await context.addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
     ]);
 
     // Go to admin dashboard

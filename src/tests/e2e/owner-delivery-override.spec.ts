@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -49,7 +49,7 @@ async function seedOrder(customerSuffix: string): Promise<{ orderId: string; cus
 async function loginAsAdmin(context: import('@playwright/test').BrowserContext): Promise<void> {
   const token = await mintAdminToken();
   await context.addCookies([
-    { name: '__Host-admin_session', value: token, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+    adminSessionCookie(token),
   ]);
 }
 

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken, mintRiderToken } from './authTokens';
+import { mintAdminToken, mintRiderToken, adminSessionCookie } from './authTokens';
 
 /**
  * Phase 6a order integrity (manual_testing.md Part 2: C-ORDER-01/03/05,
@@ -199,7 +199,7 @@ test.describe.serial('e2e order integrity', () => {
     const adminPage = await context.newPage();
     const adminToken = await mintAdminToken();
     await context.addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
     ]);
     await adminPage.goto('/admin/orders');
     const ownerCard = adminPage.locator('.glass-card', { hasText: `${TEST_PREFIX}_C` });

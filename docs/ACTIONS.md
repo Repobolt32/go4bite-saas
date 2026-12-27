@@ -16,8 +16,8 @@ The standard shape is `{ success: boolean; data?: T; error?: string }`. Success 
 | `{ success, dispatchedVia }` / `{ success, code: 'RIDER_SETTLES' }` | `dispatchOrder`, `markDeliveredByOwner` | Extra routing fields |
 | `{ success, categories, items, error? }` | `getMenuData` in [menuActions.ts](../src/app/actions/menuActions.ts) | Domain-shaped read |
 | `{ success, order }` or `{ success: false, reason }` | `getOrderById` in [trackActions.ts](../src/app/actions/trackActions.ts) | `reason` is `not_found` or `server_error` |
-| `OrderSummary[]`, `{ locked: boolean }` | `getOrdersByPhone`, `getPublicLicenseState` | Unauthorized reads deliberately return empty/null/fail-open, never PII |
-| `{ success, data?: ProvisionResult, error? }` | `provisionRestaurant`, `extractMenuDraft` | Setup-token guarded, not session guarded |
+| `OrderSummary[]` | `getOrdersByPhone` | Unauthorized reads deliberately return empty, never PII |
+| `{ success, data?: ProvisionResult, error? }` | `provisionRestaurant` (retired), `extractMenuDraft` | Setup-token guarded, not session guarded |
 
 A successful refund request is not a completed refund: `executeRefund` may leave the order in `refund_processing` until the provider confirms. Read the returned status and the DB row, not just `success`.
 
@@ -29,13 +29,13 @@ A successful refund request is not a completed refund: `executeRefund` may leave
 | Rider | `verifyRiderToken` / `verifyRiderSession` | Explicit `sessionToken` argument for most rider actions; 7d JWT; every verify re-reads `riders.token_version` and `is_active` |
 | Customer | `verifyCustomerSession` | `customer_session` JWT, 7d; signed `orderIds` are the capability; `phone_verified` is only trusted when true |
 | Setup/onboarding | `verifySetupToken` + `setupEnvAllowed` | Short-lived setup capability, not a user session |
-| Anonymous | Per-action `rateLimit` | Public menu/offer/config/license reads and route lookups |
+| Anonymous | Per-action `rateLimit` | Public menu/offer/config reads and route lookups |
 
 - Roles use separate signing keys and issuer/audience pairs from [jwtSecrets.ts](../src/lib/jwtSecrets.ts); `/admin/*` pages are additionally guarded by [proxy.ts](../src/proxy.ts). Every admin-domain action still calls `verifyAdminSession` itself.
-- Admin login and password rotation are in [authActions.ts](../src/app/actions/authActions.ts). Logout bumps the global admin epoch, invalidating outstanding cookies. Login is refused when the license is `locked`; grace still permits renewal.
+- Admin login and password rotation are in [authActions.ts](../src/app/actions/authActions.ts). Logout bumps the global admin epoch, invalidating outstanding cookies.
 - Rider delivery mutations bind the token subject to the supplied `riderId` (`session.session.id !== riderId` is rejected). A deactivated rider or bumped `token_version` fails immediately.
 - Customer order access uses `customerSessionAllowsOrder` from [customerSession.ts](../src/lib/customerSession.ts): the order ID must be in the signed session, and a verified phone must match. Guest sessions have an empty phone and are scoped to the order IDs they created.
-- Input validation helpers in [validation.ts](../src/lib/validation.ts): UUID, 10-digit phone, address length, integer quantity (1-20), latitude/longitude, and operating hours. Order actions additionally enforce menu availability, delivery radius, offer validity, and license state.
+- Input validation helpers in [validation.ts](../src/lib/validation.ts): UUID, 10-digit phone, address length, integer quantity (1-20), latitude/longitude, and operating hours. Order actions additionally enforce menu availability, delivery radius, and offer validity.
 - Pricing is recomputed from menu rows in `quoteOrder` and `createOrder`; the client's `total_amount` is not trusted. COD is additionally gated by `NEXT_PUBLIC_ENABLE_COD`.
 - Rate limiting is the in-process Map in [rateLimit.ts](../src/lib/rateLimit.ts): one-minute window, per-instance only (no shared Redis). Examples: login/change-password 5 per IP, create-order 10 per phone and 10 per IP, quote 10 per IP, delivery-fee preview 30 per IP and 60 per instance (plus the internal Routes caps in [distanceRoutes.ts](../src/lib/distanceRoutes.ts)), menu AI 10 per IP, ratings 20 per IP, pickup-code reads 20 per rider+order, return OTP 10 per order and 10 per rider.
 
@@ -55,7 +55,7 @@ A successful refund request is not a completed refund: `executeRefund` may leave
 | Ratings | [ratingActions.ts](../src/app/actions/ratingActions.ts) | `submitDishRatings`, `getOrderRatings`, `getDishRatingSummary`, `getDishRatingBreakdown` | Customer for submit/own read; admin breakdown |
 | Settlements | [settlementActions.ts](../src/app/actions/settlementActions.ts) | `settleWeeklyPayout`, `getSettlementHistory`, `getRiderWeekSettlementStatus` | Admin; rider for own week status |
 | Settings / profile / payment config | [settingsActions.ts](../src/app/actions/settingsActions.ts), [restaurantProfileActions.ts](../src/app/actions/restaurantProfileActions.ts), [paymentSettingsActions.ts](../src/app/actions/paymentSettingsActions.ts) | `getAppSettings`, `updateAppSettings`, `saveRestaurantProfile`, `getPublicCheckoutConfig`, `savePaymentSettings` | Mixed: rate-limited public reads, admin writes |
-| License / usage / onboarding | [licenseActions.ts](../src/app/actions/licenseActions.ts), [usageActions.ts](../src/app/actions/usageActions.ts), [onboardingActions.ts](../src/app/actions/onboardingActions.ts) | `getPublicLicenseState`, `getMonthlyUsage`, `provisionRestaurant` | Public, admin, setup token respectively |
+| Onboarding | [onboardingActions.ts](../src/app/actions/onboardingActions.ts) | `provisionRestaurant` (retired) | Setup token |
 | Routes / distance | [distanceActions.ts](../src/app/actions/distanceActions.ts) | `quoteDeliveryFee` | Public, rate-limited (30/min per IP + 60/min per instance) fee preview. Raw Routes proxies (`getGoogleMapsRouteData`, `getGoogleMapsRouteDataForAddress`, `getGoogleMapsTripRouteData`, `getGoogleMapsRouteMatrixData`) and `fetchRoutePolyline` are internal in [distanceRoutes.ts](../src/lib/distanceRoutes.ts) / [routePolyline.ts](../src/lib/routePolyline.ts) — no `'use server'`, so no public action IDs. Rate caps are per process; set a Google Cloud Compute Routes quota as the hard billing backstop |
 | Printing | [printActions.ts](../src/app/actions/printActions.ts) | `getOrderForPrint` | Admin |
 | Push subscriptions | [pushSubscriptionActions.ts](../src/app/actions/pushSubscriptionActions.ts) | `savePushSubscription`, `deletePushSubscription` | Rider session |

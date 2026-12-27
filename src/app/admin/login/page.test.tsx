@@ -4,7 +4,6 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 const mocks = vi.hoisted(() => ({
   login: vi.fn(),
   verifyAdminSecondFactor: vi.fn(),
-  getPublicLicenseState: vi.fn(),
   push: vi.fn(),
 }));
 
@@ -16,9 +15,7 @@ vi.mock('@/app/actions/totpActions', () => ({
   verifyAdminSecondFactor: mocks.verifyAdminSecondFactor,
 }));
 
-vi.mock('@/app/actions/licenseActions', () => ({
-  getPublicLicenseState: mocks.getPublicLicenseState,
-}));
+
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
@@ -30,7 +27,6 @@ import AdminLoginPage from '@/app/admin/login/page';
 describe('AdminLoginPage Two-Step TOTP Flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.getPublicLicenseState.mockResolvedValue({ locked: false, renewalPriceINR: null });
   });
 
   it('renders 2FA input with autoComplete="one-time-code" when login returns requiresTotp', async () => {

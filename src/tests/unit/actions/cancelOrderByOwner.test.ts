@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
   executeRefund: vi.fn(),
   closePickupCode: vi.fn(),
-  dissolveBatchForOrder: vi.fn(),
+  dissolveBatchOnPreDispatchCancel: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
@@ -30,7 +30,7 @@ vi.mock('@/lib/pickupCode', () => ({
   closePickupCode: mocks.closePickupCode,
 }));
 
-vi.mock('@/lib/batchDissolution', () => ({ dissolveBatchForOrder: mocks.dissolveBatchForOrder }));
+vi.mock('@/lib/batchDissolution', () => ({ dissolveBatchOnPreDispatchCancel: mocks.dissolveBatchOnPreDispatchCancel }));
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
@@ -298,10 +298,10 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
       error: null,
     });
-    mocks.dissolveBatchForOrder.mockResolvedValue({ success: true, survivorId: 'survivor' });
+    mocks.dissolveBatchOnPreDispatchCancel.mockResolvedValue({ success: true, survivorId: 'survivor' });
 
     expect((await cancelOrderByOwner(ORDER_ID, 'Oven broke')).success).toBe(true);
-    expect(mocks.dissolveBatchForOrder).toHaveBeenCalledWith({
+    expect(mocks.dissolveBatchOnPreDispatchCancel).toHaveBeenCalledWith({
       batchId: 'batch-1', cancelledOrderId: ORDER_ID, restaurantId: 'tenant-1',
     });
   });
@@ -311,7 +311,7 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
       error: null,
     });
-    mocks.dissolveBatchForOrder.mockResolvedValue({ success: false, error: 'Survivor update failed' });
+    mocks.dissolveBatchOnPreDispatchCancel.mockResolvedValue({ success: false, error: 'Survivor update failed' });
 
     const result = await cancelOrderByOwner(ORDER_ID, 'Oven broke');
     expect(result).toMatchObject({
@@ -319,6 +319,19 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       data: { warnings: [expect.stringMatching(/batch/i)] },
     });
     expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
+  });
+
+  it('clamps non-finite or negative total_amount to zero refund entitlement', async () => {
+    const { payloads } = program({
+      data: { ...baseOrder, total_amount: -50 },
+      error: null,
+    });
+
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+    expect(res.success).toBe(true);
+    expect(payloads[0]).toMatchObject({ cancellation_refund_amount: 0 });
+    expect(payloads[0]).not.toHaveProperty('payment_status');
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
   });
 
   it('maps a zero-row PGRST116 update to the state-changed message', async () => {

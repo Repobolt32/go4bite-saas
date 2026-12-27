@@ -1,12 +1,9 @@
 "use client";
 
-import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, ShoppingBag } from 'lucide-react';
 import CheckoutForm from '@/components/CheckoutForm';
 import CheckoutSummary from '@/components/CheckoutSummary';
-import LicenseLock from '@/components/LicenseLock';
-import { getPublicLicenseState } from '@/app/actions/licenseActions';
 
 export default function CheckoutPageClient({
   tenantId,
@@ -17,20 +14,6 @@ export default function CheckoutPageClient({
   restoCoords: { lat: number; lng: number } | null;
   feeConfig: import('@/lib/deliveryFee').DeliveryFeeConfig | null;
 }) {
-  const [locked, setLocked] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    getPublicLicenseState().then((d) => {
-      if (!cancelled) setLocked(d.locked);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (locked) return <LicenseLock />;
-
   return (
     <div className="customer-type min-h-screen bg-gray-50 pb-20">
       <header className="bg-white border-b px-6 py-6 sticky top-0 z-20 backdrop-blur-md bg-white/80">

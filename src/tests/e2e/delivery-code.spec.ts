@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken, mintRiderToken } from './authTokens';
+import { mintAdminToken, mintRiderToken, adminSessionCookie } from './authTokens';
 
 /**
  * VC-4.4 (E2E): End-to-end customer-held delivery handover proof.
@@ -175,7 +175,7 @@ test.describe.serial('Delivery handover code end-to-end', () => {
       phone: TEST_RIDER_PHONE,
     });
     await context.addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
       { name: 'rider_session', value: riderToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
     ]);
 

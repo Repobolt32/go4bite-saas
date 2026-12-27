@@ -26,7 +26,6 @@ import {
   getOrdersForOwner,
   ownerRejectOrder,
   cancelOrderByOwner,
-  initiateRefund,
   recoverStuckRefunds,
   confirmFoodReturn,
   updateOperatingHours,
@@ -236,7 +235,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
   }
 
   function orderPatch(tenantId: string, patch: Record<string, unknown> = {}) {
-    return {
+    const base = {
       id: randomUUID(),
       restaurant_id: tenantId,
       customer_name: `A-vs-B ${tag}`,
@@ -251,10 +250,15 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       payment_method: 'online',
       payment_status: 'paid',
       order_status: 'confirmed',
-      created_at: new Date(Date.now() - 10 * 60_000).toISOString(),
-      paid_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+      paid_at: new Date(Date.now() - 60_000).toISOString(),
       ...patch,
     };
+    // The DB requires pickup proof on every out_for_delivery row.
+    if (base.order_status === 'out_for_delivery' && patch.pickup_otp_verified_at === undefined) {
+      base.pickup_otp_verified_at = new Date().toISOString();
+    }
+    return base;
   }
 
   async function seedOrder(tenantId: string, patch: Record<string, unknown> = {}) {
@@ -286,6 +290,13 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
     admin = makeAdmin();
     tenantA = await provisionTenant(admin, slugA, `${tag} A`);
     tenantB = await provisionTenant(admin, slugB, `${tag} B`);
+    // Path-tenant checkout prices from the restaurant's own coordinates;
+    // provision_tenant leaves them null until the owner configures location.
+    const { error: coordsError } = await admin
+      .from('restaurants')
+      .update({ latitude: 24.79, longitude: 85.01 })
+      .in('id', [tenantA, tenantB]);
+    if (coordsError) throw new Error(`tenant coordinates seed failed: ${coordsError.message}`);
 
     // Distinct money policies per tenant: A flat 30, B percentage 40.
     const { error: settingsError } = await admin.from('restaurant_settings_v2').upsert(
@@ -397,20 +408,20 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
           },
         ],
         total_amount: Number(item.price),
-        lat: 24.79,
-        lng: 85.01,
+        lat: 24.82,
+        lng: 85.03,
         idempotency_key: `same-key-${tag}`,
       });
 
       asTenantPath(slugA);
       const orderA = await createOrder(input(itemA.data!));
-      expect(orderA.success).toBe(true);
+      expect(orderA.success, orderA.success ? '' : orderA.error).toBe(true);
       if (!orderA.success) throw new Error(orderA.error);
       expect(orderA.data?.id).toBeTruthy();
 
       asTenantPath(slugB);
       const orderB = await createOrder(input(itemB.data!));
-      expect(orderB.success).toBe(true);
+      expect(orderB.success, orderB.success ? '' : orderB.error).toBe(true);
       if (!orderB.success) throw new Error(orderB.error);
       expect(orderB.data?.id).toBeTruthy();
       expect(orderB.data?.id).not.toBe(orderA.data?.id);
@@ -510,13 +521,13 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         order_status: 'cancelled',
         cancelled_by: 'customer',
         cancellation_stage: 0,
-        payment_status: 'requires_refund',
+        payment_status: 'refunded',
       });
       expect(Number(stored.cancellation_refund_amount)).toBe(340);
       expect(Number(stored.cancellation_fee_amount)).toBe(0);
 
-      const refund = await initiateRefund(orderId);
-      expect(refund.success).toBe(true);
+      // The cancellation executes the refund immediately for a captured,
+      // cancelable order (no separate initiateRefund step).
       expect(lastRefund()).toMatchObject({ tenantId: tenantA, amount: 34000 });
     }, 30000);
 
@@ -539,19 +550,24 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(cancel.success).toBe(true);
       const stored = await readOrder(orderId);
       expect(stored.cancellation_stage).toBe(1);
+      expect(stored.payment_status).toBe('refunded');
       expect(Number(stored.cancellation_fee_amount)).toBe(30);
       expect(Number(stored.cancellation_refund_amount)).toBe(310);
-
-      const refund = await initiateRefund(orderId);
-      expect(refund.success).toBe(true);
       expect(lastRefund()).toMatchObject({ tenantId: tenantA, amount: 31000 });
     }, 30000);
 
     it('owner reject: full refund with no fee', async () => {
       const paymentId = `pay_a_reject_${tag}`;
-      const orderId = await seedOrder(tenantA, { razorpay_payment_id: paymentId });
+      // The owner bell opens 30 seconds after payment and closes after 5
+      // minutes; seed an order inside that window.
+      const insideBell = new Date(Date.now() - 60_000).toISOString();
+      const orderId = await seedOrder(tenantA, {
+        razorpay_payment_id: paymentId,
+        created_at: insideBell,
+        paid_at: insideBell,
+      });
       const result = await ownerRejectOrder(orderId, 'Too busy right now');
-      expect(result.success).toBe(true);
+      expect(result.success, result.success ? '' : result.error).toBe(true);
 
       const stored = await readOrder(orderId);
       expect(stored).toMatchObject({ order_status: 'cancelled', cancelled_by: 'owner' });
@@ -636,10 +652,8 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       const cancel = await cancelOrder(orderId, 'Plans changed');
       expect(cancel.success).toBe(true);
       const stored = await readOrder(orderId);
+      expect(stored.payment_status).toBe('refunded');
       expect(Number(stored.cancellation_refund_amount)).toBe(220);
-
-      const refund = await initiateRefund(orderId);
-      expect(refund.success).toBe(true);
       expect(lastRefund()).toMatchObject({ tenantId: tenantB, amount: 22000 });
       asTenantPath(slugA);
     }, 30000);

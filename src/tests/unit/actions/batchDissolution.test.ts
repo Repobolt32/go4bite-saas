@@ -21,7 +21,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 }));
 
 import { tenantDb } from '@/lib/tenantDb';
-import { dissolveBatchForOrder, readSoloEtaSnapshot } from '@/lib/batchDissolution';
+import { dissolveBatchOnPreDispatchCancel, readSoloEtaSnapshot } from '@/lib/batchDissolution';
 
 const TENANT = 'tenant-A';
 const BATCH = 'batch-1';
@@ -38,7 +38,7 @@ function batchAuditChain(snapshot: unknown, error: unknown = null) {
   return node;
 }
 
-describe('dissolveBatchForOrder (S2-10)', () => {
+describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     dbMocks.select.mockReset();
@@ -87,7 +87,7 @@ describe('dissolveBatchForOrder (S2-10)', () => {
       throw new Error(`unexpected table: ${table}`);
     });
 
-    const result = await dissolveBatchForOrder({
+    const result = await dissolveBatchOnPreDispatchCancel({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,
@@ -136,7 +136,7 @@ describe('dissolveBatchForOrder (S2-10)', () => {
       delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
     }));
 
-    const result = await dissolveBatchForOrder({
+    const result = await dissolveBatchOnPreDispatchCancel({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,
@@ -174,7 +174,7 @@ describe('dissolveBatchForOrder (S2-10)', () => {
       delete: () => ({ eq: deleteEq }),
     }));
 
-    const result = await dissolveBatchForOrder({
+    const result = await dissolveBatchOnPreDispatchCancel({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,
@@ -212,7 +212,7 @@ describe('dissolveBatchForOrder (S2-10)', () => {
       delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
     }));
 
-    const result = await dissolveBatchForOrder({
+    const result = await dissolveBatchOnPreDispatchCancel({
       batchId: BATCH,
       cancelledOrderId: CANCELLED,
       restaurantId: TENANT,

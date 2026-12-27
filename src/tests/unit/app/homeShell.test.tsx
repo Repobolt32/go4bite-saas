@@ -25,9 +25,7 @@ vi.mock('@/hooks/useMenu', () => ({
 
 vi.mock('@/hooks/useCart', () => ({ useCart: () => h.cart }));
 
-vi.mock('@/app/actions/licenseActions', () => ({
-  getPublicLicenseState: () => Promise.resolve({ locked: false }),
-}));
+
 
 vi.mock('@/components/LiveOrderBanner', () => ({ default: () => null }));
 

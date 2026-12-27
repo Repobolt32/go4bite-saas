@@ -9,7 +9,7 @@ The codebase separates concerns by location:
 | Server Actions | Mutations, auth, pricing, order lifecycle, business rules | [`src/app/actions/`](../src/app/actions/) |
 | App Router | Pages, layouts, route handlers | [`src/app/`](../src/app/) |
 | Components | Customer, admin, rider, and tracking UI | [`src/components/`](../src/components/) |
-| Infrastructure | Supabase, Razorpay, Maps, licensing, fees, rate limits | [`src/lib/`](../src/lib/) |
+| Infrastructure | Supabase, Razorpay, Maps, fees, rate limits | [`src/lib/`](../src/lib/) |
 | Shared types | Database, order, payment, menu shapes | [`src/types/`](../src/types/) |
 | Schema | Canonical data model and RPCs | [`supabase/migrations/`](../supabase/migrations/) |
 
@@ -21,7 +21,6 @@ Owner browser ────┼──> Next.js App Router ──> Supabase Postgre
 Electron shell ───┤         │
 Rider APK ────────┘         ├──> Razorpay (orders, capture, refunds, webhooks)
 (Capacitor WebView)         ├──> Google Maps (routes, ETA, polylines, map UI)
-                            ├──> Central license database
                             └──> /api/cron/* (Vercel Cron)
 ```
 
@@ -32,7 +31,6 @@ Rider APK ────────┘         ├──> Razorpay (orders, captu
 | Supabase admin client | Server only | Service key, bypasses RLS | [`src/lib/supabaseAdmin.ts`](../src/lib/supabaseAdmin.ts) |
 | Razorpay | External | Order creation, payment capture, webhooks, refunds | [`src/lib/razorpay.ts`](../src/lib/razorpay.ts) |
 | Google Maps | External | Distance, duration, encoded routes | [`src/lib/distance.ts`](../src/lib/distance.ts) |
-| License service | External Supabase | Plan state fetched from central `restaurants` row | [`src/lib/license.ts`](../src/lib/license.ts) |
 | Vercel Cron | Vercel | Scheduled recovery and reconciliation | [`vercel.json`](../vercel.json) |
 | Electron | Desktop | Owner dashboard, tray, bell, receipt printing | [`electron/main.js`](../electron/main.js) |
 | Capacitor | Android WebView | Rider app plus native location foreground service | [`capacitor.config.ts`](../capacitor.config.ts) |
@@ -45,7 +43,7 @@ Order statuses are defined in [`src/types/payment.ts`](../src/types/payment.ts):
 
 1. **Menu read.** `/` renders a server component that loads menu data through the anonymous Supabase client and a short-lived cache ([`src/app/page.tsx`](../src/app/page.tsx), [`src/lib/homeMenu.ts`](../src/lib/homeMenu.ts)).
 2. **Checkout bootstrap.** `/checkout` loads restaurant coordinates and delivery-fee configuration, then renders the client form ([`src/app/checkout/page.tsx`](../src/app/checkout/page.tsx), [`src/components/CheckoutForm.tsx`](../src/components/CheckoutForm.tsx)).
-3. **Server quote.** `quoteOrder` validates input, checks the license, rate-limits by IP, reloads menu prices, and recomputes fees, distance, offers, and tax server-side ([`orderActions.ts`](../src/app/actions/orderActions.ts)). Client totals are never trusted.
+3. **Server quote.** `quoteOrder` validates input, rate-limits by IP, reloads menu prices, and recomputes fees, distance, offers, and tax server-side ([`orderActions.ts`](../src/app/actions/orderActions.ts)). Client totals are never trusted.
 4. **Order intent.** `createOrder` writes the order and its items atomically through the `create_order_with_items` RPC. Online orders start as `created` with payment `pending`; COD orders start as `confirmed` and are gated by `NEXT_PUBLIC_ENABLE_COD`. It also issues an httpOnly customer capability cookie ([`orderActions.ts`](../src/app/actions/orderActions.ts)).
 5. **Online payment.** `generateRazorpayOrder` resolves the tenant's Razorpay credentials and creates or reuses a provider order. The browser opens Razorpay Checkout, then `verifyPaymentSignature` validates the signature, captures status, and exact amount ([`orderActions.ts`](../src/app/actions/orderActions.ts)).
 6. **Webhook.** `/api/webhook/razorpay` verifies `x-razorpay-signature`, claims the stable `x-razorpay-event-id` in a ledger, then dispatches to the event handlers. Duplicate and in-flight events are acknowledged without double processing ([`route.ts`](../src/app/api/webhook/razorpay/route.ts), [`src/lib/webhookHandlers.ts`](../src/lib/webhookHandlers.ts)).
@@ -86,8 +84,8 @@ Status transitions are guarded updates or RPCs, not free-form writes:
 | Customer menu | `/` | Menu, cart, restaurant state | [`src/app/page.tsx`](../src/app/page.tsx) |
 | Customer checkout | `/checkout`, `/checkout/success` | Address, quote, payment, confirmation | [`src/app/checkout/page.tsx`](../src/app/checkout/page.tsx) |
 | Customer tracking | `/track`, `/track/[phone]`, `/track/order/[id]` | Order list, live status, rider map, cancel/help | [`src/app/track/order/[id]/page.tsx`](../src/app/track/order/[id]/page.tsx) |
-| Admin | `/admin/*` | Orders, menu, offers, reports, riders, settlements, plan, settings, cancellations, ratings | [`src/app/admin/layout.tsx`](../src/app/admin/layout.tsx) |
-| Admin login | `/admin/login` | Password login plus license lock screen | [`src/app/admin/login/page.tsx`](../src/app/admin/login/page.tsx) |
+| Admin | `/admin/*` | Orders, menu, offers, reports, riders, settlements, settings, cancellations, ratings | [`src/app/admin/layout.tsx`](../src/app/admin/layout.tsx) |
+| Admin login | `/admin/login` | Password login plus TOTP second factor | [`src/app/admin/login/page.tsx`](../src/app/admin/login/page.tsx) |
 | Rider | `/rider/login`, `/rider/dashboard` | Login, offers, active trip, pickup code, delivery | [`src/app/rider/login/page.tsx`](../src/app/rider/login/page.tsx) |
 | Internal setup | `/setup` | Local onboarding and menu import | [`src/app/setup/page.tsx`](../src/app/setup/page.tsx) |
 
@@ -100,7 +98,7 @@ Wrappers change the host, not the surface:
 ## Deployment model
 
 - **One clone, one restaurant.** Copy the repo, point it at a dedicated Supabase project, set its env, deploy it, and optionally build its own installations. This is documented in [`README.md`](../README.md) and [`docs/DEPLOY-CHECKLIST.md`](./DEPLOY-CHECKLIST.md).
-- **Identity is environment-driven.** `NEXT_PUBLIC_RESTO_ID` must match the clone's `restaurants.restaurant_id` row. `NEXT_PUBLIC_RESTO_NAME`, `NEXT_PUBLIC_ALLOWED_ORIGINS`, Supabase keys, Razorpay keys, Maps keys, and license settings are all per clone ([`.env.example`](../.env.example)).
+- **Identity is environment-driven.** `NEXT_PUBLIC_RESTO_ID` must match the clone's `restaurants.restaurant_id` row. `NEXT_PUBLIC_RESTO_NAME`, `NEXT_PUBLIC_ALLOWED_ORIGINS`, Supabase keys, Razorpay keys, and Maps keys are all per clone ([`.env.example`](../.env.example)).
 - **Schema is restaurant-neutral.** Migrations never carry names, coordinates, or seeds. Per-clone rows, coordinates, delivery radius, and tenant backfills are applied manually through [`docs/clone-config.sql`](./clone-config.sql).
 - **Vercel** hosts the web app in region `bom1`. `vercel.json` schedules refund recovery, payment reconciliation, return SLA, and webhook-ledger reconciliation. A stuck-order completion route also exists under `/api/cron/complete-stuck-orders` ([`vercel.json`](../vercel.json), [`src/app/api/cron/`](../src/app/api/cron/)).
 - **Electron** builds a local standalone server when `NEXT_OUTPUT=standalone`. Packaged installs never receive `.env`; owners supply an `env.json` in the per-user data directory ([`next.config.ts`](../next.config.ts), [`electron/main.js`](../electron/main.js)).
@@ -114,7 +112,6 @@ Wrappers change the host, not the surface:
 - **Three auth models.** Admin sessions are role-scoped HS256 cookies verified in the proxy and rechecked server-side, with a server-side token epoch for revocation ([`src/proxy.ts`](../src/proxy.ts), [`src/lib/auth.ts`](../src/lib/auth.ts)). Riders use a 7-day JWT cookie or bearer token checked against `is_active` and `token_version`. Customers use a capability JWT scoped to the order IDs that browser created, not a proven phone number.
 - **Tenant isolation.** `NEXT_PUBLIC_RESTO_ID` resolves a deployment tenant; payment calls reject mismatched order tenants. New schema work must preserve `restaurant_id`-style keys and must not assume exactly one restaurant forever.
 - **Origins and CSP.** Production Server Action origins come from `NEXT_PUBLIC_ALLOWED_ORIGINS` plus Vercel's production URL; development adds localhost and LAN origins. Rider routes get a relaxed CSP for the Capacitor WebView, and `/api/rider/*` gets a narrow CORS origin ([`next.config.ts`](../next.config.ts)).
-- **License gate.** `active` and `grace` allow ordering; `locked` refuses new orders; `fail_open` is time-bounded, and an unconfigured license fails closed in production unless explicitly opted out. Admin login performs a fresh check ([`src/lib/license.ts`](../src/lib/license.ts)).
 - **Cron authorization.** Cron routes require `CRON_SECRET` through a bearer or `x-cron-secret` header. A missing secret returns 503 and degrades `/api/health` instead of silently skipping work ([`src/lib/cronAuth.ts`](../src/lib/cronAuth.ts), [`src/app/api/health/route.ts`](../src/app/api/health/route.ts)).
 - **Action contract.** Server Actions return `{ success, data?, error? }`. Components call actions; they do not embed business rules. Actions own validation, authorization, idempotency, rate limits, and state transitions.
 - **Rate limits.** Order creation and quoting are limited by phone and IP; tracking reads, rider location writes, pickup-code reads, and payment verification are each limited separately.

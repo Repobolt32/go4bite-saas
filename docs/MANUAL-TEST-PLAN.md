@@ -38,7 +38,6 @@
 | 20 | Reports | 10 | agent |
 | 21 | Settlements | 14 | agent |
 | 22 | Settings | 30 | agent |
-| 23 | Plan & license | 14 | 12 agent / 2 human |
 | 24 | Webhooks | 14 | agent |
 | 25 | Cron & schedulers | 10 | 8 agent / 2 human |
 | 26 | DB invariants & RLS | 10 | agent |
@@ -63,7 +62,7 @@
 
 ## Phase 0 — Environment prep
 
-- [x] **ENV-001** `.env` exists with Supabase, Razorpay (test), Maps, JWT, CRON_SECRET, SETUP_TOKEN, license vars. *(verified 2026-11-22)*
+- [x] **ENV-001** `.env` exists with Supabase, Razorpay (test), Maps, JWT, CRON_SECRET, SETUP_TOKEN. *(verified 2026-11-22)*
 - [x] **ENV-002** Port 3000 free, dev server boots, `/api/health` returns `{"status":"ok","checks":{"cron":{"configured":true},"ipBuckets":...}}`. *(verified: pid 13268)*
 - [ ] **ENV-003** (P0) Start dev server with COD enabled via env override (do NOT edit `.env`): `$env:NEXT_PUBLIC_ENABLE_COD='true'; npm run dev`. Verify checkout shows both pay buttons.
 - [ ] **ENV-004** (P1) Three isolated browser profiles open: Customer, Admin, Rider.
@@ -72,7 +71,7 @@
   ```sql
   CREATE TABLE IF NOT EXISTS qa_backup AS SELECT * FROM restaurant_settings WHERE id=1;
   -- note current app_settings: SELECT * FROM app_settings WHERE id IN ('1','global');
-  -- central license row backup:
+  -- deployment tenant row backup:
   -- SELECT * FROM restaurants WHERE restaurant_id = '<NEXT_PUBLIC_RESTO_ID>';  (save output)
   ```
 - [ ] **ENV-007** (P1) Razorpay **test** mode confirmed: `NEXT_PUBLIC_RAZORPAY_KEY_ID` starts with `rzp_test_`. Checkout shows "Sandbox Mode" + UPI `success@razorpay` hint.
@@ -360,10 +359,8 @@
 ## Phase 16 — Admin auth & access control (AUT)
 
 - [ ] **AUT-001** (P0) `/admin` → redirect `/admin/orders`; logged-out `/admin/orders` → login redirect.
-- [ ] **AUT-002** (P0) Access every admin URL logged out; record redirect vs render: expect redirects for orders/offers/settings/cancelled-orders; **known leak: `/admin/menu`, `/admin/riders`, `/admin/reports`, `/admin/settlements`, `/admin/plan` render UI/empty-error states (GAP-006 area)** — verify writes fail.
+- [ ] **AUT-002** (P0) Access every admin URL logged out; record redirect vs render: expect redirects for orders/offers/settings/cancelled-orders; **known leak: `/admin/menu`, `/admin/riders`, `/admin/reports`, `/admin/settlements` render UI/empty-error states (GAP-006 area)** — verify writes fail.
 - [ ] **AUT-003** (P0) Wrong password 5× → `Too many login attempts. Please try again in 1 minute.`; correct password within window still blocked.
-- [ ] **AUT-004** (P1) Locked license at login → RenewalCard replaces form; submit blocked with license message.
-- [ ] **AUT-005** (P1) Grace license (expiry yesterday) → login allowed.
 - [ ] **AUT-006** (P0) Logout browser A → browser B action fails (epoch bump); B's already-rendered page looks alive until an action.
 - [ ] **AUT-007** (P0) Change password → all other sessions die immediately (UI note claims otherwise — GAP-009).
 - [ ] **AUT-008** (P1) Change-password validation: empty current → `Current password is required`; 7-char new → `New password must be at least 8 characters`; wrong current → `Current password is incorrect`; mismatch client-side.
@@ -470,23 +467,6 @@
 - [ ] **SET-014** (P2) Missing profile table message (`npx supabase db push` hint) — only if you point at a fresh DB.
 - [ ] **SET-015** (P2) Settings load failure disables save: `Could not load current delivery settings. Reload the page before saving.`
 
-## Phase 23 — Plan & license (LIC)
-
-- [ ] **LIC-001** (P0) Plan page: correct plan, included orders, overage math, IST day counter.
-- [ ] **LIC-002** (P1) Usage counts delivered, non-refunded, non-deleted only; boundary 250→251 overage kicks in (temporarily set `included_orders` via central SQL, restore).
-- [ ] **LIC-003** (P0) **License drill (backup row first!):** central `active=false` → admin login blocked + home banner `... is not accepting online orders right now.` + checkout full lock + order create server error. Restore immediately.
-- [ ] **LIC-004** (P0) Expiry yesterday → grace (orders + login allowed, renewal notice ≤3 days).
-- [ ] **LIC-005** (P0) Expiry 10 days ago → locked.
-- [ ] **LIC-006** (P0) **Blank/unparseable `plan_expiry` → fail-open (orders allowed indefinitely)** — verify + flag (GAP-015).
-- [ ] **LIC-007** (P1) Unreachable central URL (2nd instance, bogus `NEXT_PUBLIC_LICENSE_URL`) → fail-open ~6h budget then locked (use `LICENSE_FAIL_OPEN_MAX_MS=60000` + `LICENSE_CACHE_TTL_MS=1000` to shrink).
-- [ ] **LIC-008** (P1) Locked cache behavior: active cached 6h (suspension lags); locked never cached (unlock instant).
-- [ ] **LIC-009** (P2) Logged-in admin when license locks: dashboard still usable; customer order create blocked.
-- [ ] **LIC-010** (P1) Price-lock banner when `price_locked=true` + `locked_price_inr` set.
-- [ ] **LIC-011** (P2) Renewal card UPI/WhatsApp links from env.
-- [ ] **LIC-012** (P2, human) Vercel production behavior matches (deploy-checklist item).
-- [ ] **LIC-013** (P2) Usage meter never gates order placement (unit-tested; confirm manually with overage).
-- [ ] **LIC-014** (P2, human) License integration suite `npm run test:license` (needs central service key) — optional.
-
 ## Phase 24 — Webhooks (WEB) — via signed curl
 
 - [ ] **WEB-001** (P0) No signature header → 400 `Missing x-razorpay-signature header`.
@@ -590,7 +570,6 @@
 - [ ] **STP-004** (P1) DB not migrated → `Clone DB not ready — run 'npx supabase db push' first`.
 - [ ] **STP-005** (P1) Success result screen: slug, clone command, admin password, expiry, menu count, lat/lng amber note.
 - [ ] **STP-006** (P0) **Password gotcha:** result password ≠ clone password unless `CLONE_ADMIN_PASSWORD` set (GAP-016) — verify both values differ.
-- [ ] **STP-007** (P1) Central license row created active + trial expiry (SQL check; cleanup test row!).
 - [ ] **STP-008** (P1) Menu seed on empty `menu_items` only; existing menu untouched.
 - [ ] **STP-009** (P1) `npm run clone -- bad!slug` → slug error; missing onboarding json → error; existing dest → error.
 - [ ] **STP-010** (P1) `--dry-run` clone: package renames (name/appId/productName), .env regeneration, secret clearing (no SETUP_TOKEN/GEMINI/FCM in clone .env).
@@ -606,7 +585,7 @@
 - [ ] **GAP-003** `/checkout/success` with no/invalid `order_id` shows `Order Placed!`. *(untested)*
 - [x] **GAP-004** Confirmed: cached checkout pin auto-confirms without re-checking radius/delivery-enabled/route ("Using your last delivery location…"). Order still validated server-side.
 - [x] **GAP-005** **STALE** — server silently clamps qty to 20 (no `Invalid quantity`); total recomputed correctly. Tracked as defect #9.
-- [x] **GAP-006** **STALE** — logged-out request to every `/admin/*` URL (orders, menu, riders, reports, settlements, plan, offers, settings, cancelled-orders) returns 307 → `/admin/login`; no render leak.
+- [x] **GAP-006** **STALE** — logged-out request to every `/admin/*` URL (orders, menu, riders, reports, settlements, offers, settings, cancelled-orders) returns 307 → `/admin/login`; no render leak.
 - [x] **GAP-007** Confirmed: UI `max=100` accepts 100; server rejects with `discount_percent requires percent between 1 and 99`.
 - [x] **GAP-008** **STALE** — password placeholder now reads "min 8 characters"; validation is 8.
 - [x] **GAP-009** **STALE** — settings UI now states "Changing the password signs out every admin session, including this one."; matches server behavior.
@@ -615,13 +594,12 @@
 - [x] **GAP-012** Confirmed: owner manual dispatch stamps `manual_dispatch=true` + `pickup_otp_verified_at`; rider delivers without code (intended).
 - [ ] **GAP-013** No customer OTP; tracking dies on cookie loss/new device; phone recovery disabled with exact message. *(cookie-scope verified via TRK-002; phone recovery untested)*
 - [ ] **GAP-014** Push sent to all subscriptions incl. offline/inactive riders. *(untested — needs device/push setup)*
-- [x] **GAP-015** **STALE** — blank/unparseable `plan_expiry` fails CLOSED: login replaced by RenewalCard, ordering locked. No fail-open.
 - [ ] **GAP-016** Setup-screen admin password not persisted without `CLONE_ADMIN_PASSWORD`. *(untested)*
 
 ## Phase 32 — Cleanup & restore (CLN)
 
 - [x] **CLN-001** `restaurant_settings` restored from `qa_backup` (fee ₹0, auto-reject 5, min order 0, hours blank, prep 20).
-- [x] **CLN-002** Central license row restored: `active=true`, `plan_expiry=2027-10-15`, `plan_id=starter`, `included_orders=250`, `overage_rate=2.50`, `price_locked=false`; admin login verified.
+- [x] **CLN-002** Deployment tenant row restored; admin login verified.
 - [x] **CLN-003** QA dishes/categories/offers/ratings deleted; QA Rider One deactivated (`is_active=false`).
 - [x] **CLN-004** 11 QA orders soft-deleted (`deleted_at=now()`).
 - [x] **CLN-005** `qa_backup` and `qa_backup_app_settings` dropped.

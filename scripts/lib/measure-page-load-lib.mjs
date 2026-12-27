@@ -23,7 +23,6 @@ export const ADMIN_PATH_SUFFIXES = [
   '/admin/settings',
   '/admin/settlements',
   '/admin/offers',
-  '/admin/plan',
 ];
 
 export const PUBLIC_PATH_SUFFIXES = [

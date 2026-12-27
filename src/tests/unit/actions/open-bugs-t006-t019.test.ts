@@ -72,13 +72,10 @@ vi.mock('@/lib/razorpayCredentials', () => ({
   resolveRazorpayCredentials: credMocks.resolveRazorpayCredentials,
 }));
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 import { createOrder, cancelOrder } from '@/app/actions/orderActions';
 import { isWithinOperatingHours } from '@/lib/validation';
-import { getLicenseState } from '@/lib/license';
 
 /**
  * Null-result chain for tables a test does not explicitly stub. tenantDb
@@ -121,7 +118,6 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
       session: { phone: '9876543210', orderIds: ['order-cancel-1'] },
     });
     authMocks.signCustomerSession.mockResolvedValue('mock-token');
-    vi.mocked(getLicenseState).mockResolvedValue('active');
   });
 
   // ──────────────────────────────────────────
@@ -419,25 +415,6 @@ describe('Open Bugs Verification (T-006, T-010, T-011, T-012, T-015, T-019)', ()
       const result = await createOrder(baseOrderInput);
       expect(result.success).toBe(false);
       expect(result.error).toContain('Restaurant is currently closed');
-    });
-  });
-
-  // ──────────────────────────────────────────
-  // T-015: License Fail-Closed Gate
-  // ──────────────────────────────────────────
-  describe('T-015: License Fail-Closed Mode', () => {
-    it('fails closed when LICENSE_FAIL_MODE=closed and license check throws', async () => {
-      const prevMode = process.env.LICENSE_FAIL_MODE;
-      process.env.LICENSE_FAIL_MODE = 'closed';
-
-      try {
-        vi.mocked(getLicenseState).mockRejectedValueOnce(new Error('Network error'));
-        const result = await createOrder(baseOrderInput);
-        expect(result.success).toBe(false);
-        expect(result.error).toContain('Online ordering is temporarily unavailable');
-      } finally {
-        process.env.LICENSE_FAIL_MODE = prevMode;
-      }
     });
   });
 

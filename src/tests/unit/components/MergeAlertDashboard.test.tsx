@@ -39,9 +39,6 @@ vi.mock('@/app/actions/ownerActions', () => ({
   getRiderInfoById: vi.fn().mockResolvedValue({ name: 'Rider X', phone: '9999999999' }),
 }));
 
-vi.mock('@/app/actions/usageActions', () => ({
-  getMonthlyUsage: vi.fn().mockResolvedValue({ success: false }),
-}));
 
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { toOrderRecord, type OrderRow } from '@/types/orders';
@@ -125,7 +122,7 @@ describe('OwnerDashboardClient lost-batch alerts', () => {
           status: 200,
           json: async () => ({
             success: true,
-            data: { penaltyCandidates: [], usage: null },
+            data: { penaltyCandidates: [] },
           }),
         };
       }

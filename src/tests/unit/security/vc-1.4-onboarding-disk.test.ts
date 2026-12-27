@@ -26,8 +26,6 @@ describe('VC-1.4: retired onboarding writes no JSON (and no credentials) to disk
     process.env.NODE_ENV = 'development';
     delete process.env.VERCEL;
     process.env.SETUP_TOKEN = 'secure-setup-token-123';
-    process.env.NEXT_PUBLIC_LICENSE_URL = 'https://license.supabase.co';
-    process.env.CENTRAL_SUPABASE_SERVICE_ROLE_KEY = 'central-service-key';
   });
 
   afterEach(() => {

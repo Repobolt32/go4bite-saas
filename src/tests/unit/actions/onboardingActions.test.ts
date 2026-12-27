@@ -45,8 +45,6 @@ const KEYS = [
   'NODE_ENV',
   'VERCEL',
   'SETUP_TOKEN',
-  'NEXT_PUBLIC_LICENSE_URL',
-  'CENTRAL_SUPABASE_SERVICE_ROLE_KEY',
 ] as const;
 let saved: Record<string, string | undefined>;
 
@@ -57,8 +55,6 @@ beforeEach(() => {
   process.env.NODE_ENV = 'development';
   delete process.env.VERCEL;
   process.env.SETUP_TOKEN = 'test-token';
-  process.env.NEXT_PUBLIC_LICENSE_URL = 'https://license.supabase.co';
-  process.env.CENTRAL_SUPABASE_SERVICE_ROLE_KEY = 'central-key';
 });
 afterEach(() => {
   for (const k of KEYS) {

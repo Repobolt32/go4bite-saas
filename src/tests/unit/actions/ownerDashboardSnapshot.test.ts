@@ -34,7 +34,6 @@ const SNAPSHOT = {
   lostBatchAlerts: [],
   pendingReturnIds: ['ret-1'],
   penaltyCandidates: [],
-  usage: null,
 };
 
 describe('owner dashboard snapshot (action + GET route)', () => {
@@ -71,12 +70,11 @@ describe('owner dashboard snapshot (action + GET route)', () => {
   });
 
   it('forwards the path tenant and options from the Server Action', async () => {
-    const res = await getOwnerDashboardSnapshot({ query: 'Riya', includeUsage: true });
+    const res = await getOwnerDashboardSnapshot({ query: 'Riya' });
 
     expect(res).toEqual({ success: true, data: SNAPSHOT });
     expect(mocks.readOwnerDashboardSnapshot).toHaveBeenCalledWith('tenant-1', {
       query: 'Riya',
-      includeUsage: true,
     });
   });
 
@@ -90,7 +88,7 @@ describe('owner dashboard snapshot (action + GET route)', () => {
 
   it('GET route forwards query flags and sets the no-store header', async () => {
     const req = new NextRequest(
-      'http://localhost/api/admin/dashboard-snapshot?includeOrders=0&includeRecommendations=0&includeAlerts=0&includeReturns=1&includePenalties=0&includeUsage=1&q=Ananya&since=2026-12-18T00:00:00Z',
+      'http://localhost/api/admin/dashboard-snapshot?includeOrders=0&includeRecommendations=0&includeAlerts=0&includeReturns=1&includePenalties=0&q=Ananya&since=2026-12-18T00:00:00Z',
     );
     const res = await getDashboardSnapshotRoute(req);
 
@@ -104,14 +102,13 @@ describe('owner dashboard snapshot (action + GET route)', () => {
       includeLostBatchAlerts: false,
       includePendingReturns: true,
       includePenaltyCandidates: false,
-      includeUsage: true,
     });
 
     const json = await res.json();
     expect(json).toEqual({ success: true, data: SNAPSHOT });
   });
 
-  it('GET route defaults includeUsage off and every other section on', async () => {
+  it('GET route defaults every section on', async () => {
     const res = await getDashboardSnapshotRoute(
       new NextRequest('http://localhost/api/admin/dashboard-snapshot'),
     );
@@ -125,7 +122,6 @@ describe('owner dashboard snapshot (action + GET route)', () => {
       includeLostBatchAlerts: true,
       includePendingReturns: true,
       includePenaltyCandidates: true,
-      includeUsage: false,
     });
   });
 

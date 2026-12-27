@@ -30,6 +30,8 @@ const sharedExclude = [
   '**/release/**',
   '**/.next*/**',
   '**/.superpowers/**',
+  // Scratch notes / staged external skills (untracked, not part of the app).
+  '**/.scratch/**',
 ];
 
 const nodeInclude = [

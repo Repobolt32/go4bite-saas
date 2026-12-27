@@ -46,9 +46,7 @@ vi.mock('@/lib/supabaseAdmin', () => {
   return { supabaseAdmin: { from: vi.fn(() => chain), rpc } };
 });
 
-vi.mock('@/lib/license', () => ({
-  checkLicense: vi.fn().mockResolvedValue({ state: 'active' }),
-}));
+
 
 
 // --- orderActions / ownerActions: lazy Razorpay import (#22) ---

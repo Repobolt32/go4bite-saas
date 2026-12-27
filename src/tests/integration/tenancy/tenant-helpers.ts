@@ -21,6 +21,91 @@ export function tenantTag(): string {
   return `zzmt${Date.now().toString(36)}`;
 }
 
+/**
+ * Resolves the deployment tenant for legacy single-tenant fixtures that seed
+ * against the apex bridge (`NEXT_PUBLIC_RESTO_ID`). Used to drive the same
+ * tenant through path-routed owner actions without inventing a second tenant.
+ */
+export async function getDeploymentTenant(
+  admin: SupabaseClient,
+): Promise<{ id: string; slug: string }> {
+  const restoId = process.env.NEXT_PUBLIC_RESTO_ID?.trim();
+  if (!restoId) throw new Error('NEXT_PUBLIC_RESTO_ID is required for deployment tenant fixtures');
+  const { data, error } = await admin
+    .from('restaurants')
+    .select('id, slug')
+    .eq('restaurant_id', restoId)
+    .maybeSingle();
+  if (error || !data?.slug) {
+    throw new Error(
+      `deployment tenant not found for NEXT_PUBLIC_RESTO_ID=${restoId}: ${error?.message ?? 'missing slug'}`,
+    );
+  }
+  return { id: data.id as string, slug: data.slug as string };
+}
+
+export async function ensureRiderMembership(
+  admin: SupabaseClient,
+  riderId: string,
+  restaurantId: string,
+): Promise<void> {
+  const { error } = await admin
+    .from('rider_memberships')
+    .upsert(
+      { rider_id: riderId, restaurant_id: restaurantId, status: 'active' },
+      { onConflict: 'rider_id,restaurant_id' },
+    );
+  if (error) throw new Error(`ensureRiderMembership failed: ${error.message}`);
+}
+
+/**
+ * Legacy deployment tenants provisioned before per-tenant coordinates may
+ * carry null restaurant coordinates, while path-tenant checkout prices from
+ * `restaurants.latitude/longitude` and refuses an unconfigured location.
+ * Seeds the deployment location from the global app_settings coordinates and
+ * returns a restore function for the fixture's afterAll.
+ */
+export async function ensureTenantLocation(
+  admin: SupabaseClient,
+  tenantId: string,
+): Promise<() => Promise<void>> {
+  const [{ data: resto, error: restoError }, { data: globalRow }] = await Promise.all([
+    admin.from('restaurants').select('latitude, longitude').eq('id', tenantId).maybeSingle(),
+    admin.from('app_settings').select('resto_lat, resto_lng').eq('id', '1').maybeSingle(),
+  ]);
+  if (restoError) throw new Error(`ensureTenantLocation read failed: ${restoError.message}`);
+
+  const currentLat = Number(resto?.latitude);
+  const currentLng = Number(resto?.longitude);
+  if (
+    Number.isFinite(currentLat) &&
+    Number.isFinite(currentLng) &&
+    !(currentLat === 0 && currentLng === 0)
+  ) {
+    return async () => {};
+  }
+
+  const lat = Number(globalRow?.resto_lat ?? process.env.NEXT_PUBLIC_RESTO_LAT);
+  const lng = Number(globalRow?.resto_lng ?? process.env.NEXT_PUBLIC_RESTO_LNG);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    throw new Error('ensureTenantLocation: no global restaurant coordinates configured');
+  }
+  const { error } = await admin
+    .from('restaurants')
+    .update({ latitude: lat, longitude: lng })
+    .eq('id', tenantId);
+  if (error) throw new Error(`ensureTenantLocation update failed: ${error.message}`);
+
+  const previousLat = resto?.latitude ?? null;
+  const previousLng = resto?.longitude ?? null;
+  return async () => {
+    await admin
+      .from('restaurants')
+      .update({ latitude: previousLat, longitude: previousLng })
+      .eq('id', tenantId);
+  };
+}
+
 export interface ProvisionedTenant {
   restaurantId: string;
   accountId: string;

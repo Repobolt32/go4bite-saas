@@ -54,9 +54,15 @@ jobs:
 
   smoke:
     name: Playwright smoke
-    if: ${{ vars.E2E_ENABLED == 'true' }}
+    # Push/PR only (same-repo PRs: fork PRs cannot read secrets). The full
+    # Playwright suite and the DB integration suite are nightly/on-demand.
+    if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Shares one throwaway Supabase with the integration job — never overlap.
+    concurrency:
+      group: e2e-shared-db
+      cancel-in-progress: false
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
@@ -73,6 +79,14 @@ jobs:
       NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
       NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
+      - name: Preflight — required E2E secrets/vars
+        run: |
+          missing=0
+          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY JWT_SECRET ADMIN_PASSWORD E2E_VERIFICATION_SECRET; do
+            if [ -z "${!v}" ]; then echo "::error::Missing required secret: $v"; missing=1; fi
+          done
+          if [ -z "${{ vars.NEXT_PUBLIC_RESTO_ID }}" ]; then echo "::error::Missing required variable: NEXT_PUBLIC_RESTO_ID"; missing=1; fi
+          exit $missing
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -82,7 +96,8 @@ jobs:
       - run: npm run test:e2e:install
       - run: npm run test:e2e:smoke
       - uses: actions/upload-artifact@v4
-        if: failure()
+        # Traces/screenshots can contain tenant data — private repos only.
+        if: failure() && github.event.repository.private == true
         with:
           name: playwright-smoke-report
           path: |
@@ -92,17 +107,33 @@ jobs:
 
   integration:
     name: Integration tests
-    if: ${{ vars.INTEGRATION_ENABLED == 'true' }}
+    # Nightly + on demand only: the DB integration suite is slow and hits the
+    # same shared database the smoke job uses. Per-spec runs are targeted
+    # locally against the configured Supabase instead.
+    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Shares one throwaway Supabase with the smoke job — never overlap.
+    concurrency:
+      group: e2e-shared-db
+      cancel-in-progress: false
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID }}
     steps:
+      - name: Preflight — required integration secrets/vars
+        run: |
+          missing=0
+          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SECRET_KEY SUPABASE_DB_URL JWT_SECRET NEXT_PUBLIC_RESTO_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Missing required secret/var: $v"; missing=1; fi
+          done
+          exit $missing
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
