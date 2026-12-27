@@ -2860,6 +2860,18 @@ describe('ownerActions', () => {
         .mockReturnValueOnce(updateChain as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await bookForRapido('00000000-0000-0000-0000-000000000001');
       expect(result.success).toBe(true);
+      expect(selectChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+      expect(updateChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    });
+
+    it('rejects session/tenant mismatch before querying orders', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({
+        success: true,
+        session: { role: 'admin', tenantId: 'other-tenant' },
+      } as never);
+      const result = await bookForRapido('00000000-0000-0000-0000-000000000001');
+      expect(result).toMatchObject({ success: false, error: 'Unauthorized' });
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
     it('returns error when already booked for Rapido', async () => {
@@ -2918,6 +2930,18 @@ describe('ownerActions', () => {
         .mockReturnValueOnce(updateChain as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await unbookRapido('00000000-0000-0000-0000-000000000001');
       expect(result.success).toBe(true);
+      expect(selectChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+      expect(updateChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    });
+
+    it('rejects session/tenant mismatch before querying orders', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({
+        success: true,
+        session: { role: 'admin', tenantId: 'other-tenant' },
+      } as never);
+      const result = await unbookRapido('00000000-0000-0000-0000-000000000001');
+      expect(result).toMatchObject({ success: false, error: 'Unauthorized' });
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
     it('returns error for delivered status', async () => {
