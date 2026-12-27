@@ -36,4 +36,31 @@ describe('Header', () => {
     expect(screen.queryByLabelText('Track Order')).not.toBeInTheDocument();
     expect(screen.getByTestId('order-status-heading').textContent).toBe('out for delivery');
   });
+
+  it('leaves track headers without a location chip and renders one only when tenantId is provided', () => {
+    localStorage.clear();
+    localStorage.setItem(
+      'resto_addresses_v1:tenant-a',
+      JSON.stringify([
+        {
+          id: 'a1',
+          label: 'Home',
+          address: 'Flat 402, Sector 15, Rohini',
+          lat: 28.7041,
+          lng: 77.1025,
+          distanceKm: 4.6,
+          savedAt: 1,
+        },
+      ]),
+    );
+
+    const { rerender } = render(<Header variant="light" />);
+    expect(screen.queryByTestId('header-location-chip')).not.toBeInTheDocument();
+
+    rerender(<Header variant="light" tenantId={null} />);
+    expect(screen.queryByTestId('header-location-chip')).not.toBeInTheDocument();
+
+    rerender(<Header variant="light" tenantId="tenant-a" />);
+    expect(screen.getByTestId('header-location-chip')).toHaveTextContent('Delivery at Home');
+  });
 });
