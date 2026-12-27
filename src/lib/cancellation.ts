@@ -336,8 +336,8 @@ export function cancellationPolicyCopy(input: CancellationPolicyCopyInput): stri
 
   const postAccept =
     policy.value > 0
-      ? `After acceptance, a ${policy.type === 'flat' ? `₹${policy.value}` : `${policy.value}% of food value`} cancellation fee applies, and the delivery fee is retained once a rider is assigned or out for delivery.`
-      : 'After acceptance, no cancellation fee is charged, though the delivery fee is retained once a rider is assigned or out for delivery.';
+      ? `After acceptance, a ${policy.type === 'flat' ? `₹${policy.value}` : `${policy.value}% of food value`} cancellation fee applies, and the delivery fee is retained once the order is out for delivery.`
+      : 'After acceptance, no cancellation fee is charged, though the delivery fee is retained once the order is out for delivery.';
 
   const fullRefundActors =
     'Owner, admin, and unaccepted-timeout cancellations are fully refunded.';

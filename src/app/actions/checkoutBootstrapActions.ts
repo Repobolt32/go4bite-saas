@@ -67,8 +67,8 @@ export async function getCheckoutBootstrap(): Promise<{
   try {
     const [payment, checkoutRes, offersRes] = await Promise.all([
       getPublicPaymentConfig().catch(() => ({
-        onlinePayEnabled: Boolean(process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID),
-        keyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? null,
+        onlinePayEnabled: false,
+        keyId: null,
       })),
       getPublicCheckoutConfig().catch(() => ({
         success: true,
@@ -118,8 +118,8 @@ export async function getCheckoutBootstrap(): Promise<{
       success: true,
       data: {
         payment: {
-          onlinePayEnabled: Boolean(process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID),
-          keyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? null,
+          onlinePayEnabled: false,
+          keyId: null,
         },
         codEnabled: false,
         tax: { taxEnabled: false, gstRate: 5 },
@@ -155,12 +155,12 @@ export async function getPhoneOrderEligibility(phone: string): Promise<{
     return { success: false, error: 'Enter a valid 10-digit phone number' };
   }
 
-  if (!rateLimit(`cod_eligibility_${normalized}`, 20).allowed) {
-    return { success: false, error: 'Too many checks. Please try again in a minute.' };
-  }
-
   const tenantId = await resolveBootstrapTenantId();
   if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  if (!rateLimit(`cod_eligibility_${tenantId}_${normalized}`, 20).allowed) {
+    return { success: false, error: 'Too many checks. Please try again in a minute.' };
+  }
 
   const codConfig = await readCodConfig(tenantId);
   if (!codConfig) return { success: false, error: 'Could not check COD availability' };

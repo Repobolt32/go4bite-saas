@@ -854,4 +854,68 @@ describe('Checkout Add Address sheet (#140)', () => {
     expect(createOrder).toHaveBeenCalledTimes(2);
     delete (window as unknown as { Razorpay?: unknown }).Razorpay;
   });
+
+  it('does not fall back to estimateRoadRoute when quoteDeliveryFee returns outside_delivery_area, unconfirming and blocking save', async () => {
+    const { estimateRoadRoute } = await import('@/lib/batch');
+    installGoogleMaps();
+    seedCustomer(28.5355, 77.391, '221B Baker Street');
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      success: false,
+      error: 'outside_delivery_area',
+    });
+
+    await mount();
+    await openSheet();
+    expect(screen.getByTestId('save-address-row')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    await waitFor(() => expect(dragEndHandler).not.toBeNull());
+
+    const estimateCallsBeforeDrag = (estimateRoadRoute as ReturnType<typeof vi.fn>).mock.calls.length;
+    markerPosition = { lat: 28.9, lng: 77.9 };
+    await act(async () => {
+      await dragEndHandler!();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-status')).toHaveTextContent("Sorry, we don't deliver in this area.");
+    });
+    expect((estimateRoadRoute as ReturnType<typeof vi.fn>).mock.calls.length).toBe(estimateCallsBeforeDrag);
+    expect(latInputValue()).toBeNull();
+    expect(screen.queryByTestId('save-address-row')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('address-sheet-close'));
+    });
+    expect(codButton()).toBeDisabled();
+  });
+
+  it('still falls back to estimateRoadRoute when quoteDeliveryFee returns route_unavailable', async () => {
+    const { estimateRoadRoute } = await import('@/lib/batch');
+    installGoogleMaps();
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      success: false,
+      error: 'route_unavailable',
+    });
+
+    await mount();
+    await openSheet();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    await waitFor(() => expect(dragEndHandler).not.toBeNull());
+
+    markerPosition = { lat: 28.5355, lng: 77.391 };
+    await act(async () => {
+      await dragEndHandler!();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Location Verified & Fee Updated/i)).toBeInTheDocument();
+    });
+    expect(estimateRoadRoute).toHaveBeenCalled();
+    expect(latInputValue()).toBe('28.5355');
+  });
 });

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { _store as rateLimitStore } from '@/lib/rateLimit';
 
 const mocks = vi.hoisted(() => ({
   resolveOrderTenant: vi.fn(),
@@ -72,6 +73,7 @@ function chainForTenantSettings(
 describe('getCheckoutBootstrap cancellationPolicy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    rateLimitStore.clear();
     mocks.getPublicPaymentConfig.mockResolvedValue({
       onlinePayEnabled: true,
       keyId: 'rzp_test_123',
@@ -87,6 +89,7 @@ describe('getCheckoutBootstrap cancellationPolicy', () => {
   });
 
   afterEach(() => {
+    rateLimitStore.clear();
     vi.unstubAllEnvs();
     vi.resetModules();
   });
@@ -180,5 +183,82 @@ describe('getCheckoutBootstrap cancellationPolicy', () => {
       feeType: 'percentage',
       feeValue: 40,
     });
+  });
+
+  it('fails closed on payment when getPublicPaymentConfig rejects or outer bootstrap throws, ignoring NEXT_PUBLIC_RAZORPAY_KEY_ID', async () => {
+    vi.stubEnv('NEXT_PUBLIC_RAZORPAY_KEY_ID', 'rzp_test_env_leak');
+    mocks.resolveOrderTenant.mockResolvedValue({ tenantId: 'tenant-a', slug: 'a' });
+    mocks.from.mockImplementation(() => chainForTenantSettings({ 'tenant-a': { cod_enabled: true } }));
+
+    const { getCheckoutBootstrap } = await import('@/app/actions/checkoutBootstrapActions');
+
+    mocks.getPublicPaymentConfig.mockRejectedValueOnce(new Error('payment config unavailable'));
+    const rejectedRes = await getCheckoutBootstrap();
+    expect(rejectedRes.success).toBe(true);
+    expect(rejectedRes.data?.payment).toEqual({ onlinePayEnabled: false, keyId: null });
+
+    mocks.getPublicPaymentConfig.mockImplementationOnce(() => {
+      throw new Error('sync boom');
+    });
+    const outerCatchRes = await getCheckoutBootstrap();
+    expect(outerCatchRes.success).toBe(true);
+    expect(outerCatchRes.data?.payment).toEqual({ onlinePayEnabled: false, keyId: null });
+    expect(outerCatchRes.data?.codEnabled).toBe(false);
+  });
+});
+
+describe('getPhoneOrderEligibility', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    rateLimitStore.clear();
+  });
+
+  afterEach(() => {
+    rateLimitStore.clear();
+  });
+
+  it('resolves tenant before rate-limiting and scopes the rate-limit bucket per tenant', async () => {
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'restaurant_settings_v2') {
+        return chainForTenantSettings({
+          'tenant-a': { cod_enabled: true },
+          'tenant-b': { cod_enabled: true },
+        });
+      }
+      if (table === 'customers') {
+        const q: Record<string, unknown> = {};
+        q.select = vi.fn(() => q);
+        q.eq = vi.fn(() => q);
+        q.maybeSingle = vi.fn(async () => ({ data: { prepaid_only: false }, error: null }));
+        return q;
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    });
+
+    const { getPhoneOrderEligibility } = await import('@/app/actions/checkoutBootstrapActions');
+
+    mocks.resolveOrderTenant.mockResolvedValue({ tenantId: 'tenant-a', slug: 'a' });
+    for (let i = 0; i < 20; i++) {
+      const ok = await getPhoneOrderEligibility('9876543210');
+      expect(ok.success).toBe(true);
+    }
+    const blockedA = await getPhoneOrderEligibility('9876543210');
+    expect(blockedA).toEqual({
+      success: false,
+      error: 'Too many checks. Please try again in a minute.',
+    });
+
+    // Same phone on tenant-b must have its own bucket and remain allowed.
+    mocks.resolveOrderTenant.mockResolvedValue({ tenantId: 'tenant-b', slug: 'b' });
+    const allowedB = await getPhoneOrderEligibility('9876543210');
+    expect(allowedB).toEqual({
+      success: true,
+      data: { codEnabled: true, prepaidOnly: false, codAllowed: true },
+    });
+
+    // Unresolvable tenant returns Unknown restaurant without touching rate limit.
+    mocks.resolveOrderTenant.mockResolvedValueOnce(null);
+    const unknownTenant = await getPhoneOrderEligibility('9876543210');
+    expect(unknownTenant).toEqual({ success: false, error: 'Unknown restaurant' });
   });
 });

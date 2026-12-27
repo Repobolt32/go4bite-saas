@@ -403,6 +403,8 @@ describe('cancellationPolicyCopy', () => {
     expect(copy).not.toContain('30');
     expect(copy).toContain('40%');
     expect(copy.toLowerCase()).toContain('delivery fee');
+    expect(copy.toLowerCase()).toContain('out for delivery');
+    expect(copy.toLowerCase()).not.toContain('rider is assigned');
     expect(copy.toLowerCase()).toContain('owner');
     expect(copy.toLowerCase()).toContain('admin');
     expect(copy.toLowerCase()).not.toContain('unreachable');
@@ -428,6 +430,8 @@ describe('cancellationPolicyCopy', () => {
     expect(copy).toContain('20 seconds');
     expect(copy.toLowerCase()).toContain('no cancellation fee');
     expect(copy.toLowerCase()).toContain('delivery fee');
+    expect(copy.toLowerCase()).toContain('out for delivery');
+    expect(copy.toLowerCase()).not.toContain('rider is assigned');
     expect(copy).not.toContain('₹0');
     expect(copy).not.toContain('0%');
   });

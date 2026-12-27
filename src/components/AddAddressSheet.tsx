@@ -317,19 +317,28 @@ function AddAddressSheetDialog({
     };
   }, []);
 
-  const resolveLocationFee = useCallback(async (lat: number, lng: number): Promise<number | null> => {
+  type LocationDistanceResult =
+    | { kind: 'ok'; distanceKm: number }
+    | { kind: 'outside_area' }
+    | { kind: 'unavailable' };
+
+  const resolveLocationDistance = useCallback(async (lat: number, lng: number): Promise<LocationDistanceResult> => {
     try {
       const res = await quoteDeliveryFee(lat, lng);
-      if (res.success) return res.data.distanceKm;
+      if (res.success) return { kind: 'ok', distanceKm: res.data.distanceKm };
+      if (res.error === 'outside_delivery_area') return { kind: 'outside_area' };
     } catch (err) {
       console.error('[AddAddressSheet] server quote failed, falling back to estimate:', err);
     }
     try {
       const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
-      return estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat, lng }).distanceKm;
+      return {
+        kind: 'ok',
+        distanceKm: estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat, lng }).distanceKm,
+      };
     } catch (err) {
       console.error('[AddAddressSheet] estimate fallback failed:', err);
-      return null;
+      return { kind: 'unavailable' };
     }
   }, []);
 
@@ -392,11 +401,24 @@ function AddAddressSheetDialog({
         const settingsRes = await getAppSettings();
         if (!isLatestQuoteRequest(session, requestId)) return;
         const settings = settingsRes.data;
-        const distance = await resolveLocationFee(newLat, newLng);
-        if (distance === null) throw new Error('No distance source');
-        const maxRadius = settings?.max_delivery_radius || 10;
-
+        const result = await resolveLocationDistance(newLat, newLng);
         if (!isLatestQuoteRequest(session, requestId)) return;
+
+        if (result.kind === 'outside_area') {
+          setMapPreview({ lat: newLat, lng: newLng });
+          setDraft({
+            lat: null,
+            lng: null,
+            selectedAddressId: null,
+            confirmed: false,
+            deliveryFee: 0,
+            status: { type: 'error', message: "Sorry, we don't deliver in this area." },
+          });
+          return;
+        }
+        if (result.kind === 'unavailable') throw new Error('No distance source');
+        const distance = result.distanceKm;
+        const maxRadius = settings?.max_delivery_radius || 10;
 
         if (distance > maxRadius) {
           setMapPreview({ lat: newLat, lng: newLng });
@@ -434,7 +456,7 @@ function AddAddressSheetDialog({
       }
     });
     dragListenerRef.current = handle;
-  }, [mapVisible, isMapScriptLoaded, draft.lat, draft.lng, mapPreview, resolveLocationFee, setDraft, setDraftLocal, isActiveSession, beginQuoteRequest, isLatestQuoteRequest]);
+  }, [mapVisible, isMapScriptLoaded, draft.lat, draft.lng, mapPreview, resolveLocationDistance, setDraft, setDraftLocal, isActiveSession, beginQuoteRequest, isLatestQuoteRequest]);
 
   useEffect(() => {
     if (!mapVisible) return;
@@ -537,9 +559,21 @@ function AddAddressSheetDialog({
         try {
           const userLat = position.coords.latitude;
           const userLng = position.coords.longitude;
-          const distance = await resolveLocationFee(userLat, userLng);
+          const result = await resolveLocationDistance(userLat, userLng);
           if (!isLatestQuoteRequest(session, resolutionRequestId)) return;
-          if (distance === null) {
+          if (result.kind === 'outside_area') {
+            setDraft({
+              lat: null,
+              lng: null,
+              selectedAddressId: null,
+              confirmed: false,
+              deliveryFee: 0,
+              status: { type: 'error', message: "Sorry, we don't deliver in this area." },
+            });
+            setIsLocating(false);
+            return;
+          }
+          if (result.kind === 'unavailable') {
             setDraft({
               lat: null,
               lng: null,
@@ -551,6 +585,7 @@ function AddAddressSheetDialog({
             setIsLocating(false);
             return;
           }
+          const distance = result.distanceKm;
           const maxRadius = settings?.max_delivery_radius || 10;
           if (distance > maxRadius) {
             setDraft({
@@ -691,35 +726,23 @@ function AddAddressSheetDialog({
     };
     setSaving(true);
     setSaveError(null);
-    let distanceKm: number;
-    try {
-      const res = await quoteDeliveryFee(savedLat, savedLng);
-      if (res.success) distanceKm = res.data.distanceKm;
-      else throw new Error(res.error);
-    } catch {
-      try {
-        const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
-        distanceKm = estimateRoadRoute(
-          { lat: restoLat, lng: restoLng },
-          { lat: savedLat, lng: savedLng },
-        ).distanceKm;
-      } catch (err) {
-        console.error('[AddAddressSheet] save-address estimate fallback failed:', err);
-        if (!mountedRef.current) return;
-        if (!draftStillMatches()) {
-          setSaving(false);
-          return;
-        }
-        setSaveError('Could not reach pricing — try again.');
-        setSaving(false);
-        return;
-      }
-    }
+    const result = await resolveLocationDistance(savedLat, savedLng);
     if (!mountedRef.current) return;
     if (!draftStillMatches()) {
       setSaving(false);
       return;
     }
+    if (result.kind === 'outside_area') {
+      setSaveError("Sorry, we don't deliver in this area.");
+      setSaving(false);
+      return;
+    }
+    if (result.kind === 'unavailable') {
+      setSaveError('Could not reach pricing — try again.');
+      setSaving(false);
+      return;
+    }
+    const distanceKm = result.distanceKm;
     const entry = upsertAddress(activeTenantId, {
       label: saveLabel.trim(),
       address: current.address.trim(),
