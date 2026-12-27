@@ -814,8 +814,10 @@ describe('settleWeeklyPayout', () => {
       {
         id: 'o-1',
         rider_id: VALID_RIDER_ID,
-        rider_earning: 36,
+        rider_earning: 45,
         rider_base_pay: 36,
+        rider_return_pay: 9,
+        rider_peak_pay: 0,
         distance_km: 3.0,
         delivered_at: '2026-06-15T10:00:00.000Z',
       },
@@ -855,7 +857,7 @@ describe('settleWeeklyPayout', () => {
         data: {
           id: 'settlement-1',
           delivered_base_pay: 66,
-          delivered_return_pay: 0,
+          delivered_return_pay: 9,
           delivered_peak_pay: 0,
         },
         error: null,
@@ -877,18 +879,20 @@ describe('settleWeeklyPayout', () => {
 
     expect(result.success).toBe(true);
     expect(selectedCols[0]).toContain('rider_base_pay');
+    expect(selectedCols[0]).toContain('rider_return_pay');
+    expect(selectedCols[0]).toContain('rider_peak_pay');
     expect(supabaseMocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', {
       p_restaurant_id: TENANT_ID,
       p_rider_id: VALID_RIDER_ID,
       p_week_start: '2026-06-15',
       p_week_end: '2026-06-21',
       p_total_deliveries: 2,
-      p_total_earnings: 66,
+      p_total_earnings: 75,
       p_total_bonus: 0,
-      p_total_amount: 66,
+      p_total_amount: 75,
       p_notes: null,
       p_delivered_base_pay: 66,
-      p_delivered_return_pay: 0,
+      p_delivered_return_pay: 9,
       p_delivered_peak_pay: 0,
     });
   });

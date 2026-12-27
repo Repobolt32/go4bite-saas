@@ -1,6 +1,6 @@
 import { tenantDb } from '@/lib/tenantDb';
 import {
-  calculateRiderPayout,
+  calculateTripPayout,
   computeSettlementBreakdown,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
@@ -65,6 +65,9 @@ interface RiderDeliveredRow {
   id: string;
   friendly_id: string | null;
   rider_earning: number | null;
+  rider_base_pay?: number | null;
+  rider_return_pay?: number | null;
+  rider_peak_pay?: number | null;
   distance_km: number | null;
   delivered_at: string | null;
 }
@@ -200,7 +203,10 @@ export async function readRiderEarningsHistory(
   if (db && tenantId) {
     [deliveredRes, returnsRes, cancelledRes, settlementRes] = await Promise.all([
       db
-        .select('orders', 'id, friendly_id, rider_earning, distance_km, delivered_at')
+        .select(
+          'orders',
+          'id, friendly_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at',
+        )
         .is('deleted_at', null)
         .eq('rider_id', riderId)
         .eq('order_status', 'delivered')
@@ -355,7 +361,7 @@ export async function readRiderEarningsHistory(
       at: row.delivered_at as string,
       amount:
         row.rider_earning ??
-        (row.distance_km != null ? calculateRiderPayout(row.distance_km, payoutConfig) : 0),
+        (row.distance_km != null ? calculateTripPayout(row.distance_km, payoutConfig).total : 0),
     }));
 
   const settlement: RiderEarningsSettlement | null = settlementRow

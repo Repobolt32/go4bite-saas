@@ -30,19 +30,25 @@ describe('getRiderPayoutConfig', () => {
     mocks.mockSelect.mockReturnValue({ maybeSingle: mocks.mockMaybeSingle });
   });
 
-  it('reads rider_base_rate_per_km from restaurant_settings_v2 via tenantDb(tenantId)', async () => {
+  it('reads rider_base_rate_per_km and return pay columns from restaurant_settings_v2 via tenantDb(tenantId)', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
-      data: { rider_base_rate_per_km: 18 },
+      data: {
+        rider_base_rate_per_km: 18,
+        return_pay_enabled: true,
+        return_pay_per_km: 5,
+      },
       error: null,
     });
 
     await expect(getRiderPayoutConfig('tenant-1')).resolves.toEqual({
       perKmRate: 18,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
     });
     expect(mocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
     expect(mocks.mockSelect).toHaveBeenCalledWith(
       'restaurant_settings_v2',
-      'rider_base_rate_per_km',
+      'rider_base_rate_per_km, return_pay_enabled, return_pay_per_km',
     );
     expect(mocks.mockAdminFrom).not.toHaveBeenCalled();
   });

@@ -17,7 +17,10 @@ import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
 import {
   calculateRiderPayout,
+  calculateTripPayout,
   payoutConfigFromRow,
+  stripReturnPayOnCancel,
+  type TripPayoutBreakdown,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
@@ -191,7 +194,7 @@ type ComputedOrderPricing =
       ok: true;
       serverTotal: number;
       deliveryFee: number;
-      riderBasePay: number;
+      riderTripPayout: TripPayoutBreakdown;
       distanceKm: number;
       durationSeconds: number;
       routePolyline: string | null;
@@ -239,7 +242,7 @@ async function computeOrderPricing(
       tenant
         .select(
           'restaurant_settings_v2',
-          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km, rider_base_rate_per_km'
+          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km'
         )
         .maybeSingle(),
       legacySettingsPromise,
@@ -341,6 +344,8 @@ async function computeOrderPricing(
     max_delivery_radius?: number | string | null;
     delivery_rate_per_km?: number | string | null;
     rider_base_rate_per_km?: number | string | null;
+    return_pay_enabled?: boolean | null;
+    return_pay_per_km?: number | string | null;
   } | null;
 
   if (tenantSettings) {
@@ -423,7 +428,7 @@ async function computeOrderPricing(
   }
 
   let deliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
-  const riderBasePay = calculateRiderPayout(distanceKm, payoutConfig);
+  const riderTripPayout = calculateTripPayout(distanceKm, payoutConfig);
 
   // Enforce max delivery radius: the tenant's v2 radius wins; the global row is
   // the deployment-tenant fallback for pre-v2 deployments.
@@ -453,7 +458,7 @@ async function computeOrderPricing(
     ok: true,
     serverTotal: finalTotal,
     deliveryFee,
-    riderBasePay,
+    riderTripPayout,
     distanceKm,
     durationSeconds,
     routePolyline,
@@ -721,8 +726,10 @@ export async function createOrder(input: OrderInput) {
       duration_seconds: pricing.durationSeconds,
       discount_amount: pricing.discountAmount,
       delivery_fee: pricing.deliveryFee,
-      rider_earning: pricing.riderBasePay,
-      rider_base_pay: pricing.riderBasePay,
+      rider_earning: pricing.riderTripPayout.total,
+      rider_base_pay: pricing.riderTripPayout.basePay,
+      rider_return_pay: pricing.riderTripPayout.returnPay,
+      rider_peak_pay: pricing.riderTripPayout.peakPay,
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
       delivery_code_required: true,
@@ -1269,7 +1276,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     const { data: order, error: fetchError } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, accepted_at, rider_id, total_amount, items, delivery_fee, rider_earning, rider_base_pay, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
+      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, accepted_at, rider_id, total_amount, items, delivery_fee, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
 
@@ -1390,16 +1397,17 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
     };
-    // #148: stage-3 cancel pays the rider's frozen base pay (or preserves
-    // existing legacy rider_earning when rider_base_pay is null; falls back to
-    // tenant rider config if both are null) — never delivery_fee. Customer
-    // stage-2 cancel pays nothing.
+    // #148 / #150: stage-3 cancel strips return & peak pay and keeps frozen
+    // rider_base_pay (or legacy rider_earning when rider_base_pay is null;
+    // falls back to tenant rider config if both are null). Customer stage-2
+    // cancel with an assigned rider zeroes earning, return pay, and peak pay.
     if (stage === 3 && order.rider_id) {
-      const existingBase = (order as { rider_base_pay?: number | null }).rider_base_pay;
-      const existingEarning = (order as { rider_earning?: number | null }).rider_earning;
-      if (existingBase != null && Number.isFinite(Number(existingBase)) && Number(existingBase) > 0) {
-        updatePayload.rider_earning = Number(existingBase);
-      } else if (existingEarning == null && order.distance_km != null) {
+      const stripped = stripReturnPayOnCancel({
+        rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
+        rider_earning: (order as { rider_earning?: number | null }).rider_earning,
+      });
+      Object.assign(updatePayload, stripped);
+      if (stripped.rider_earning === undefined && order.distance_km != null) {
         const payoutConfig = await getRiderPayoutConfig(order.restaurant_id);
         const computed = calculateRiderPayout(Number(order.distance_km), payoutConfig);
         if (computed > 0) {
@@ -1408,6 +1416,8 @@ export async function cancelOrder(orderId: string, reason?: string) {
       }
     } else if (stage === 2 && order.rider_id) {
       updatePayload.rider_earning = 0;
+      updatePayload.rider_return_pay = 0;
+      updatePayload.rider_peak_pay = 0;
     }
     // BUG-4/BUG-5: one atomic decision for the money state, folded into the
     // primary write. `requires_refund` only when a refund is actually owed

@@ -3,7 +3,7 @@
 import { motion } from 'framer-motion';
 import { Clock, User, MapPin, Route, Calendar, AlertCircle, RefreshCw } from 'lucide-react';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
-import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { DEFAULT_RIDER_PAYOUT, calculateTripPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import type { RiderHistoryRow } from '@/lib/riderHistoryRead';
 
 interface HistoryViewProps {
@@ -101,7 +101,7 @@ export default function HistoryView({ orders, loading, error, onRetry, payoutCon
           const distance = order.distance_km != null ? `${order.distance_km} km` : '—';
           const earningValue =
             order.rider_earning ??
-            (order.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : 0);
+            (order.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : 0);
           const earning = `₹${earningValue}`;
           // A cancelled trip has no delivered_at — its paid timestamp is updated_at.
           const timeLabel = formatTripTime(order.delivered_at ?? order.updated_at);

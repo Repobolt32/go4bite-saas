@@ -127,7 +127,10 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
   }
 
   const { data: orders, error: ordersError } = await db
-    .select('orders', 'id, rider_id, rider_earning, rider_base_pay, distance_km, delivered_at, batch_id')
+    .select(
+      'orders',
+      'id, rider_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at, batch_id',
+    )
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .eq('rider_id', riderId)
@@ -165,6 +168,8 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
     id?: string;
     rider_earning?: number | null;
     rider_base_pay?: number | null;
+    rider_return_pay?: number | null;
+    rider_peak_pay?: number | null;
     distance_km?: number | null;
     delivered_at?: string | null;
     batch_id?: string | null;

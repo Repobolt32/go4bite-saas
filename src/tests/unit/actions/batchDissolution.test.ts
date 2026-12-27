@@ -160,12 +160,16 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
 
   it('falls back to tenant rider config when rider_base_pay and rider_earning are null', async () => {
     const capturedPatches: Record<string, unknown>[] = [];
-    payoutConfigMocks.getRiderPayoutConfig.mockResolvedValueOnce({ perKmRate: 15 });
+    payoutConfigMocks.getRiderPayoutConfig.mockResolvedValueOnce({
+      perKmRate: 15,
+      returnPayEnabled: true,
+      returnPayPerKm: 4,
+    });
 
     const survivorQuery: Record<string, unknown> = {
       neq: () =>
         Promise.resolve({
-          data: [{ id: SURVIVOR, order_status: 'ready', rider_base_pay: null, rider_earning: null, distance_km: 3, delivery_fee: 99 }],
+          data: [{ id: SURVIVOR, order_status: 'ready', rider_base_pay: null, rider_earning: null, rider_peak_pay: 10, distance_km: 3, delivery_fee: 99 }],
           error: null,
         }),
     };
@@ -198,7 +202,68 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
     expect(capturedPatches[1]).toEqual({
       batch_id: null,
       batch_index: null,
-      rider_earning: 45,
+      rider_base_pay: 45,
+      rider_return_pay: 12,
+      rider_earning: 67,
+    });
+  });
+
+  it('restores return pay on a stop-1 survivor when return pay is enabled, preserving frozen base and peak pay', async () => {
+    const capturedPatches: Record<string, unknown>[] = [];
+    payoutConfigMocks.getRiderPayoutConfig.mockResolvedValueOnce({
+      perKmRate: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+    });
+
+    const survivorQuery: Record<string, unknown> = {
+      neq: () =>
+        Promise.resolve({
+          data: [{
+            id: SURVIVOR,
+            order_status: 'ready',
+            rider_base_pay: 36,
+            rider_return_pay: 0,
+            rider_peak_pay: 15,
+            rider_earning: 51,
+            distance_km: 3.4,
+            delivery_fee: 99,
+          }],
+          error: null,
+        }),
+    };
+    survivorQuery.eq = () => survivorQuery;
+    dbMocks.select.mockReturnValue(survivorQuery);
+
+    const updateQuery: Record<string, unknown> = {
+      eq: () => updateQuery,
+      neq: () => updateQuery,
+      then: (resolve: (value: unknown) => void) => resolve({ error: null }),
+    };
+    dbMocks.update.mockImplementation((_table: string, patch: Record<string, unknown>) => {
+      capturedPatches.push(patch);
+      return updateQuery;
+    });
+
+    adminMocks.from.mockImplementation(() => ({
+      select: () => batchAuditChain(null),
+      delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
+    }));
+
+    const result = await dissolveBatchOnPreDispatchCancel({
+      batchId: BATCH,
+      cancelledOrderId: CANCELLED,
+      restaurantId: TENANT,
+    });
+
+    expect(result.success).toBe(true);
+    expect(payoutConfigMocks.getRiderPayoutConfig).toHaveBeenCalledWith(TENANT);
+    expect(capturedPatches[1]).toEqual({
+      batch_id: null,
+      batch_index: null,
+      rider_base_pay: 36,
+      rider_return_pay: 10,
+      rider_earning: 61,
     });
   });
 

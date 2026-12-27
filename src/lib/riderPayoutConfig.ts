@@ -7,20 +7,23 @@ import {
 } from '@/lib/riderPayout';
 
 /**
- * Reads the tenant's rider base payout configuration from
- * `restaurant_settings_v2.rider_base_rate_per_km` via `tenantDb(tenantId)`.
- * Never reads global `app_settings`.
+ * Reads the tenant's rider payout configuration (`rider_base_rate_per_km`,
+ * `return_pay_enabled`, `return_pay_per_km`) from `restaurant_settings_v2`
+ * via `tenantDb(tenantId)`. Never reads global `app_settings`.
  */
 export async function getRiderPayoutConfig(
   tenantId?: string | null,
-): Promise<RiderPayoutConfig> {
+): Promise<Required<RiderPayoutConfig>> {
   if (!tenantId) {
     return { ...DEFAULT_RIDER_PAYOUT };
   }
 
   try {
     const { data, error } = await tenantDb(tenantId)
-      .select('restaurant_settings_v2', 'rider_base_rate_per_km')
+      .select(
+        'restaurant_settings_v2',
+        'rider_base_rate_per_km, return_pay_enabled, return_pay_per_km',
+      )
       .maybeSingle();
 
     if (error) {
