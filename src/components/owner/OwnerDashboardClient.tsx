@@ -670,7 +670,7 @@ export default function OwnerDashboardClient({
   }, [push, reloadAfterBatchChange, invalidateInflightOrdersPoll]);
 
   const handleUnbookRapido = useCallback(
-    async (orderId: string) => {
+    async (orderId: string): Promise<{ success: boolean; error?: string }> => {
       pendingOrderIdsRef.current.add(orderId);
       invalidateInflightOrdersPoll();
       setUpdating(orderId);
@@ -685,13 +685,15 @@ export default function OwnerDashboardClient({
         if (!result.success) {
           setOrders((prev) => prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: prevTime } as OrderRecord) : o)));
           push(result.error ? `Failed to unbook Rapido: ${result.error}` : 'Unbook failed', 'error');
-        } else {
-          push('Rapido booking removed', 'success');
+          return { success: false, error: result.error || 'Failed to unbook Rapido' };
         }
+        push('Rapido booking removed', 'success');
+        return { success: true };
       } catch (err) {
         logger.error('unbookRapido failed', err);
         setOrders((prev) => prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: prevTime } as OrderRecord) : o)));
         push('Failed to unbook Rapido', 'error');
+        return { success: false, error: 'Failed to unbook Rapido' };
       } finally {
         invalidateInflightOrdersPoll();
         pendingOrderIdsRef.current.delete(orderId);
@@ -701,8 +703,7 @@ export default function OwnerDashboardClient({
     [push, invalidateInflightOrdersPoll]
   );
 
-  const handleBookRapido = useCallback(async (orderId: string) => {
-    if (!window.confirm('Book this order for Rapido delivery?')) return;
+  const handleBookRapido = useCallback(async (orderId: string): Promise<{ success: boolean; error?: string }> => {
     pendingOrderIdsRef.current.add(orderId);
     invalidateInflightOrdersPoll();
     setUpdating(orderId);
@@ -717,17 +718,19 @@ export default function OwnerDashboardClient({
           prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: null } as OrderRecord) : o))
         );
         push('Failed to book Rapido: ' + result.error, 'error');
-      } else {
-        push('Order booked for Rapido', 'success', {
-          label: 'Undo',
-          onClick: () => { void handleUnbookRapido(orderId); },
-        });
+        return { success: false, error: result.error || 'Failed to book Rapido' };
       }
+      push('Order booked for Rapido', 'success', {
+        label: 'Undo',
+        onClick: () => { void handleUnbookRapido(orderId); },
+      });
+      return { success: true };
     } catch {
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: null } as OrderRecord) : o))
       );
       push('Failed to book Rapido', 'error');
+      return { success: false, error: 'Failed to book Rapido' };
     } finally {
       invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
