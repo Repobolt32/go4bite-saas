@@ -70,6 +70,7 @@ interface RiderDeliveredRow {
   rider_peak_pay?: number | null;
   distance_km: number | null;
   delivered_at: string | null;
+  created_at?: string | null;
 }
 
 interface RiderCancelledRow {
@@ -205,7 +206,7 @@ export async function readRiderEarningsHistory(
       db
         .select(
           'orders',
-          'id, friendly_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at',
+          'id, friendly_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at, created_at',
         )
         .is('deleted_at', null)
         .eq('rider_id', riderId)
@@ -361,7 +362,11 @@ export async function readRiderEarningsHistory(
       at: row.delivered_at as string,
       amount:
         row.rider_earning ??
-        (row.distance_km != null ? calculateTripPayout(row.distance_km, payoutConfig).total : 0),
+        (row.distance_km != null
+          ? calculateTripPayout(row.distance_km, payoutConfig, {
+              placedAt: row.created_at ?? undefined,
+            }).total
+          : 0),
     }));
 
   const settlement: RiderEarningsSettlement | null = settlementRow

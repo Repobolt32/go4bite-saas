@@ -13,6 +13,7 @@ export interface RiderHistoryRow {
   order_status: string | null;
   cancellation_stage?: number | null;
   utf_at?: string | null;
+  created_at?: string | null;
 }
 
 /**
@@ -35,7 +36,7 @@ export async function readRider24HHistory(
   const { data, error } = await tenantDb(tenantId)
     .select(
       'orders',
-      'id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at, updated_at, order_status, cancellation_stage, utf_at',
+      'id, friendly_id, customer_name, delivery_address, distance_km, rider_earning, delivered_at, updated_at, order_status, cancellation_stage, utf_at, created_at',
     )
     .eq('rider_id', riderId)
     .in('order_status', ['delivered', 'cancelled'])

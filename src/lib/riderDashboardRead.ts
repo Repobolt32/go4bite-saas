@@ -194,7 +194,7 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
 }
 
 export const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method, created_at';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
@@ -214,6 +214,7 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'rider_id',
   'delivery_code_required',
   'payment_method',
+  'created_at',
   'unreachable_report',
   'leave_at_door_enabled',
 ] as const;
@@ -268,7 +269,7 @@ async function fetchActiveOrdersWithConfig(
       tenantDb(tenantId)
         .select(
           'restaurant_settings_v2',
-          'leave_at_door_enabled, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km',
+          'leave_at_door_enabled, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
         )
         .maybeSingle(),
       rows.length > 0

@@ -5,6 +5,7 @@ import {
   getRestaurantSettings,
   updateDeliveryRate,
   updateOperatingHours,
+  updatePeakPaySettings,
   updateReturnPaySettings,
   updateRiderBaseRate,
 } from '@/app/actions/ownerActions';
@@ -15,6 +16,7 @@ import {
   type DeliveryFeeConfig,
 } from '@/lib/deliveryFee';
 import {
+  DEFAULT_PEAK_PAY_AMOUNT,
   DEFAULT_RETURN_PAY_PER_KM,
   DEFAULT_RIDER_PAYOUT,
   calculateTripPayout,
@@ -55,11 +57,29 @@ export default function DeliverySettingsForm() {
         const riderRate = Number(d.rider_base_rate_per_km ?? customerRate ?? DEFAULT_RIDER_PAYOUT.perKmRate);
         const returnPayEnabled = d.return_pay_enabled === true;
         const returnPayPerKm = Number(d.return_pay_per_km ?? DEFAULT_RETURN_PAY_PER_KM);
+        const peakPayEnabled = d.peak_pay_enabled === true;
+        const peakPayStart =
+          typeof d.peak_pay_start === 'string' && d.peak_pay_start.trim()
+            ? d.peak_pay_start.slice(0, 5)
+            : null;
+        const peakPayEnd =
+          typeof d.peak_pay_end === 'string' && d.peak_pay_end.trim()
+            ? d.peak_pay_end.slice(0, 5)
+            : null;
+        const rawPeakAmount = d.peak_pay_amount;
+        const peakPayAmount =
+          rawPeakAmount === undefined || rawPeakAmount === null || rawPeakAmount === ''
+            ? DEFAULT_PEAK_PAY_AMOUNT
+            : Number(rawPeakAmount);
         setCustomerConfig({ perKmRate: customerRate });
         setRiderConfig({
           perKmRate: riderRate,
           returnPayEnabled,
           returnPayPerKm,
+          peakPayEnabled,
+          peakPayStart,
+          peakPayEnd,
+          peakPayAmount,
         });
         setOpenAt(typeof d.open_time === 'string' ? d.open_time.slice(0, 5) : '');
         setCloseAt(typeof d.close_time === 'string' ? d.close_time.slice(0, 5) : '');
@@ -87,6 +107,30 @@ export default function DeliverySettingsForm() {
   const setReturnPayRate = (event: React.ChangeEvent<HTMLInputElement>) => {
     const raw = event.target.value;
     setRiderConfig((prev) => ({ ...prev, returnPayPerKm: raw === '' ? NaN : Number(raw) }));
+  };
+
+  const setPeakPayEnabled = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const checked = event.target.checked;
+    setRiderConfig((prev) => ({
+      ...prev,
+      peakPayEnabled: checked,
+      peakPayAmount: checked ? prev.peakPayAmount : 0,
+    }));
+  };
+
+  const setPeakPayStart = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = event.target.value;
+    setRiderConfig((prev) => ({ ...prev, peakPayStart: raw || null }));
+  };
+
+  const setPeakPayEnd = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = event.target.value;
+    setRiderConfig((prev) => ({ ...prev, peakPayEnd: raw || null }));
+  };
+
+  const setPeakPayAmount = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = event.target.value;
+    setRiderConfig((prev) => ({ ...prev, peakPayAmount: raw === '' ? NaN : Number(raw) }));
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -126,6 +170,13 @@ export default function DeliverySettingsForm() {
         perKmRate: Number(riderConfig.returnPayPerKm),
       });
       if (!returnRes.success) { setError(returnRes.error ?? 'Failed to save return pay settings'); return; }
+      const peakRes = await updatePeakPaySettings({
+        enabled: Boolean(riderConfig.peakPayEnabled),
+        startTime: riderConfig.peakPayStart ?? null,
+        endTime: riderConfig.peakPayEnd ?? null,
+        amount: Number(riderConfig.peakPayAmount),
+      });
+      if (!peakRes.success) { setError(peakRes.error ?? 'Failed to save peak pay settings'); return; }
       const hoursRes = await updateOperatingHours(openNorm || null, closeNorm || null);
       if (!hoursRes.success) { setError(hoursRes.error ?? 'Failed to save operating hours'); return; }
       push('Delivery settings saved.', 'success');
@@ -140,6 +191,13 @@ export default function DeliverySettingsForm() {
   const previewValid =
     validateDeliveryFeeConfig(customerConfig) === null &&
     validateRiderPayoutConfig(riderConfig) === null;
+  const previewPeakPay =
+    riderConfig.peakPayEnabled &&
+    Number.isInteger(riderConfig.peakPayAmount) &&
+    (riderConfig.peakPayAmount ?? 0) >= 1 &&
+    (riderConfig.peakPayAmount ?? 0) <= 1000
+      ? riderConfig.peakPayAmount
+      : 0;
 
   return (
     <form onSubmit={handleSubmit} noValidate className="max-w-xl space-y-5 bg-white p-6 rounded-2xl border border-slate-200">
@@ -232,6 +290,61 @@ export default function DeliverySettingsForm() {
             />
           </label>
         </div>
+
+        <div className="border-t border-slate-200/80 pt-3 space-y-3">
+          <label className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 cursor-pointer">
+            <input
+              aria-label="Enable peak pay"
+              type="checkbox"
+              checked={Boolean(riderConfig.peakPayEnabled)}
+              onChange={setPeakPayEnabled}
+              disabled={controlsDisabled}
+              className="h-4 w-4 rounded border-slate-300 text-primary focus:ring-primary"
+            />
+            <span>Enable peak pay</span>
+          </label>
+          <p className="text-xs text-slate-500">
+            Add a fixed bonus per order placed inside one daily IST peak window.
+          </p>
+          <div className="grid grid-cols-2 gap-4">
+            <label className="block text-xs font-bold uppercase text-slate-500">
+              Peak pay start time
+              <input
+                aria-label="Peak pay start time"
+                type="time"
+                value={riderConfig.peakPayStart ?? ''}
+                onChange={setPeakPayStart}
+                disabled={controlsDisabled}
+                className="w-full mt-1 p-3 bg-white border border-slate-200 rounded-xl text-slate-900"
+              />
+            </label>
+            <label className="block text-xs font-bold uppercase text-slate-500">
+              Peak pay end time
+              <input
+                aria-label="Peak pay end time"
+                type="time"
+                value={riderConfig.peakPayEnd ?? ''}
+                onChange={setPeakPayEnd}
+                disabled={controlsDisabled}
+                className="w-full mt-1 p-3 bg-white border border-slate-200 rounded-xl text-slate-900"
+              />
+            </label>
+          </div>
+          <label className="block text-xs font-bold uppercase text-slate-500">
+            Peak pay amount (₹/order)
+            <input
+              aria-label="Peak pay amount (₹/order)"
+              type="number"
+              min={0}
+              max={1000}
+              step={1}
+              value={Number.isNaN(riderConfig.peakPayAmount) ? '' : (riderConfig.peakPayAmount ?? DEFAULT_PEAK_PAY_AMOUNT)}
+              onChange={setPeakPayAmount}
+              disabled={controlsDisabled}
+              className="w-full mt-1 p-3 bg-white border border-slate-200 rounded-xl text-slate-900"
+            />
+          </label>
+        </div>
       </div>
 
       {previewValid && (
@@ -245,7 +358,7 @@ export default function DeliverySettingsForm() {
           <div className="space-y-1.5 text-xs text-slate-600">
             {PREVIEW_DISTANCES_KM.map((km) => {
               const customerPays = calculateDeliveryFee(km, customerConfig);
-              const trip = calculateTripPayout(km, riderConfig);
+              const trip = calculateTripPayout(km, riderConfig, { frozenPeakPay: previewPeakPay });
               const diff = trip.total - customerPays;
               return (
                 <div key={km} className="flex items-center justify-between gap-2">
@@ -256,7 +369,7 @@ export default function DeliverySettingsForm() {
                     Rider earns <strong className="text-slate-900">₹{trip.total}</strong>
                     {' '}
                     <span className="text-slate-500">
-                      (Base ₹{trip.basePay} + Return ₹{trip.returnPay})
+                      (Base ₹{trip.basePay} + Return ₹{trip.returnPay} + Peak ₹{trip.peakPay})
                     </span>
                     {' · '}
                     {diff > 0 ? (

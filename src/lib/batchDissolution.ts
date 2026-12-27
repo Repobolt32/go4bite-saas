@@ -143,7 +143,7 @@ export async function dissolveBatchOnPreDispatchCancel(
       if (Number.isFinite(dist) && dist >= 0) {
         cachedPayoutConfig ??= await getRiderPayoutConfig(restaurantId);
         const trip = calculateTripPayout(dist, cachedPayoutConfig, {
-          frozenPeakPay: survivor.rider_peak_pay,
+          frozenPeakPay: survivor.rider_peak_pay ?? 0,
         });
         const basePay = frozenBase ?? trip.basePay;
         const returnPay = trip.returnPay;

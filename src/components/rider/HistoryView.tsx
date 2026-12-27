@@ -101,7 +101,11 @@ export default function HistoryView({ orders, loading, error, onRetry, payoutCon
           const distance = order.distance_km != null ? `${order.distance_km} km` : '—';
           const earningValue =
             order.rider_earning ??
-            (order.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : 0);
+            (order.distance_km != null
+              ? calculateTripPayout(order.distance_km, payoutConfig, {
+                  placedAt: order.created_at ?? undefined,
+                }).total
+              : 0);
           const earning = `₹${earningValue}`;
           // A cancelled trip has no delivered_at — its paid timestamp is updated_at.
           const timeLabel = formatTripTime(order.delivered_at ?? order.updated_at);

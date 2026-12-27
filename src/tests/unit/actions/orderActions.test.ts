@@ -1754,6 +1754,72 @@ describe('orderActions', () => {
       expect(rpcCall.p_order.rider_earning).toBe(52);
     });
 
+    it('freezes rider_peak_pay and rider_earning inside IST peak window and 0 at end-exclusive boundary', async () => {
+      vi.useFakeTimers();
+      try {
+        // 19:30 IST = 14:00 UTC (inside [19:00, 22:00) IST)
+        vi.setSystemTime(new Date('2026-12-27T14:00:00.000Z'));
+        mocks.mockIn.mockResolvedValueOnce({
+          data: [{ id: 'item1', price: 200, name: 'Pizza' }],
+          error: null,
+        });
+        mocks.mockMaybeSingle.mockImplementation(() => {
+          if (currentTable === 'restaurants') {
+            return Promise.resolve({ data: { latitude: 24.79, longitude: 85.01 }, error: null });
+          }
+          if (currentTable === 'restaurant_settings_v2') {
+            return Promise.resolve({
+              data: {
+                delivery_rate_per_km: 20,
+                rider_base_rate_per_km: 14,
+                return_pay_enabled: true,
+                return_pay_per_km: 4,
+                peak_pay_enabled: true,
+                peak_pay_start: '19:00',
+                peak_pay_end: '22:00',
+                peak_pay_amount: 25,
+                delivery_enabled: true,
+              },
+              error: null,
+            });
+          }
+          return Promise.resolve({ data: null, error: null });
+        });
+
+        const insideResult = await createOrder(validInput);
+        expect(insideResult.success).toBe(true);
+        expect(mocks.mockSelect).toHaveBeenCalledWith(
+          expect.stringMatching(/peak_pay_enabled.*peak_pay_start.*peak_pay_end.*peak_pay_amount/),
+        );
+        const insideRpc = mocks.mockRpc.mock.calls[0][1];
+        expect(insideRpc.p_order.rider_base_pay).toBe(42);
+        expect(insideRpc.p_order.rider_return_pay).toBe(10);
+        expect(insideRpc.p_order.rider_peak_pay).toBe(25);
+        expect(insideRpc.p_order.rider_earning).toBe(77);
+
+        // 22:00 IST = 16:30 UTC (end-exclusive -> outside peak window)
+        vi.setSystemTime(new Date('2026-12-27T16:30:00.000Z'));
+        mocks.mockRpc.mockClear();
+        mocks.mockIn.mockResolvedValueOnce({
+          data: [{ id: 'item1', price: 200, name: 'Pizza' }],
+          error: null,
+        });
+
+        const outsideResult = await createOrder({
+          ...validInput,
+          idempotency_key: '123e4567-e89b-12d3-a456-426614174099',
+        });
+        expect(outsideResult.success).toBe(true);
+        const outsideRpc = mocks.mockRpc.mock.calls[0][1];
+        expect(outsideRpc.p_order.rider_base_pay).toBe(42);
+        expect(outsideRpc.p_order.rider_return_pay).toBe(10);
+        expect(outsideRpc.p_order.rider_peak_pay).toBe(0);
+        expect(outsideRpc.p_order.rider_earning).toBe(52);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('fails closed when restaurant_settings_v2 read returns an error', async () => {
       mocks.mockIn.mockResolvedValueOnce({
         data: [{ id: 'item1', price: 200, name: 'Pizza' }],

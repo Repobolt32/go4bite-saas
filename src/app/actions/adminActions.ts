@@ -110,7 +110,7 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
       if (Number.isFinite(dist) && dist >= 0) {
         const payoutConfig = await getRiderPayoutConfig(survivor.restaurant_id);
         const trip = calculateTripPayout(dist, payoutConfig, {
-          frozenPeakPay: survivor.rider_peak_pay,
+          frozenPeakPay: survivor.rider_peak_pay ?? 0,
         });
         const basePay = frozenBase ?? trip.basePay;
         updateData.rider_base_pay = basePay;

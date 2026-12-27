@@ -584,7 +584,9 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     earning = frozenEarning;
   } else if (distanceKm != null && Number.isFinite(distanceKm) && distanceKm >= 0) {
     const payoutConfig = await getRiderPayoutConfig(tenantId);
-    earning = calculateTripPayout(distanceKm, payoutConfig).total;
+    earning = calculateTripPayout(distanceKm, payoutConfig, {
+      placedAt: order.created_at ?? undefined,
+    }).total;
   }
 
   if (earning === null) {
@@ -1803,7 +1805,9 @@ export async function getOffersForRider(
       if (order.rider_earning != null && Number.isFinite(Number(order.rider_earning))) {
         proj.rider_earning = Number(order.rider_earning);
       } else if (typeof order.distance_km === 'number' && offerPayoutConfig) {
-        proj.rider_earning = calculateTripPayout(order.distance_km, offerPayoutConfig).total;
+        proj.rider_earning = calculateTripPayout(order.distance_km, offerPayoutConfig, {
+          placedAt: typeof order.created_at === 'string' ? order.created_at : undefined,
+        }).total;
       }
       return proj;
     };

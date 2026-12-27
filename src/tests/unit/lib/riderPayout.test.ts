@@ -1,14 +1,21 @@
 import { describe, it, expect } from 'vitest';
 import {
+  DEFAULT_PEAK_PAY_AMOUNT,
+  DEFAULT_PEAK_PAY_ENABLED,
+  DEFAULT_PEAK_PAY_END,
+  DEFAULT_PEAK_PAY_START,
   DEFAULT_RIDER_PAYOUT,
+  calculatePeakPay,
   calculateReturnPay,
   calculateRiderPayout,
   calculateTripPayout,
   computeSettlementBreakdown,
   hasSettlementActivity,
+  isInPeakWindow,
   payoutConfigFromRow,
   resolveOrderBasePay,
   stripReturnPayOnCancel,
+  validatePeakPayConfig,
   validateReturnPayConfig,
   validateRiderPayoutConfig,
   type RiderPayoutConfig,
@@ -83,10 +90,33 @@ describe('validateRiderPayoutConfig', () => {
 
 describe('payoutConfigFromRow', () => {
   it('maps rider_base_rate_per_km and return pay columns from restaurant_settings_v2', () => {
+    expect(
+      payoutConfigFromRow({
+        rider_base_rate_per_km: 18,
+        return_pay_enabled: true,
+        return_pay_per_km: 5,
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 20,
+      }),
+    ).toEqual({
+      perKmRate: 18,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '22:00',
+      peakPayAmount: 20,
+    });
     expect(payoutConfigFromRow({ rider_base_rate_per_km: 18 })).toEqual({
       perKmRate: 18,
       returnPayEnabled: false,
       returnPayPerKm: 3,
+      peakPayEnabled: DEFAULT_PEAK_PAY_ENABLED,
+      peakPayStart: DEFAULT_PEAK_PAY_START,
+      peakPayEnd: DEFAULT_PEAK_PAY_END,
+      peakPayAmount: DEFAULT_PEAK_PAY_AMOUNT,
     });
     expect(
       payoutConfigFromRow({
@@ -98,6 +128,10 @@ describe('payoutConfigFromRow', () => {
       perKmRate: 22,
       returnPayEnabled: true,
       returnPayPerKm: 5,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
   });
 
@@ -118,6 +152,47 @@ describe('payoutConfigFromRow', () => {
       perKmRate: 15,
       returnPayEnabled: false,
       returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    // Invalid peak pay falls back to peak pay off without breaking return pay
+    expect(
+      payoutConfigFromRow({
+        rider_base_rate_per_km: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 5,
+        peak_pay_enabled: true,
+        peak_pay_start: '22:00',
+        peak_pay_end: '19:00',
+        peak_pay_amount: 20,
+      }),
+    ).toEqual({
+      perKmRate: 15,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
+    });
+    expect(
+      payoutConfigFromRow({
+        rider_base_rate_per_km: 15,
+        peak_pay_enabled: false,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 20,
+      }),
+    ).toEqual({
+      perKmRate: 15,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+      peakPayEnabled: false,
+      peakPayStart: null,
+      peakPayEnd: null,
+      peakPayAmount: 0,
     });
   });
 });
@@ -156,6 +231,191 @@ describe('calculateReturnPay and calculateTripPayout', () => {
       peakPay: 15,
       total: 63,
     });
+  });
+
+  it('evaluates peak pay from placedAt in IST when frozenPeakPay is not supplied', () => {
+    const cfg: RiderPayoutConfig = {
+      perKmRate: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '22:00',
+      peakPayAmount: 25,
+    };
+    // 19:00 IST (13:30 UTC) -> in window
+    expect(
+      calculateTripPayout(3.4, cfg, { placedAt: '2026-12-27T13:30:00.000Z' }),
+    ).toEqual({
+      basePay: 48,
+      returnPay: 10,
+      peakPay: 25,
+      total: 83,
+    });
+    // 22:00 IST (16:30 UTC) -> end exclusive, outside window
+    expect(
+      calculateTripPayout(3.4, cfg, { placedAt: '2026-12-27T16:30:00.000Z' }),
+    ).toEqual({
+      basePay: 48,
+      returnPay: 10,
+      peakPay: 0,
+      total: 58,
+    });
+    // Explicit frozenPeakPay = 0 overrides current window
+    expect(
+      calculateTripPayout(3.4, cfg, {
+        placedAt: '2026-12-27T13:30:00.000Z',
+        frozenPeakPay: 0,
+      }),
+    ).toEqual({
+      basePay: 48,
+      returnPay: 10,
+      peakPay: 0,
+      total: 58,
+    });
+  });
+});
+
+describe('isInPeakWindow and calculatePeakPay (Asia/Kolkata [start, end))', () => {
+  it('treats start as inclusive and end as exclusive in IST (UTC+05:30)', () => {
+    // 18:59 IST = 13:29 UTC -> before window
+    expect(isInPeakWindow('2026-12-27T13:29:59.000Z', '19:00', '22:00')).toBe(false);
+    // 19:00 IST = 13:30 UTC -> start inclusive
+    expect(isInPeakWindow('2026-12-27T13:30:00.000Z', '19:00', '22:00')).toBe(true);
+    // 21:59 IST = 16:29 UTC -> inside
+    expect(isInPeakWindow('2026-12-27T16:29:00.000Z', '19:00', '22:00')).toBe(true);
+    // 22:00 IST = 16:30 UTC -> end exclusive
+    expect(isInPeakWindow('2026-12-27T16:30:00.000Z', '19:00', '22:00')).toBe(false);
+    // Midnight rollover in IST: 00:00 IST = 18:30 UTC previous day
+    expect(isInPeakWindow(new Date('2026-12-26T18:30:00.000Z'), '00:00', '02:00')).toBe(true);
+    expect(isInPeakWindow(new Date('2026-12-26T20:30:00.000Z'), '00:00', '02:00')).toBe(false);
+  });
+
+  it('returns false for missing, malformed, or inverted windows and invalid timestamps', () => {
+    expect(isInPeakWindow('2026-12-27T14:00:00.000Z', null, '22:00')).toBe(false);
+    expect(isInPeakWindow('2026-12-27T14:00:00.000Z', '19:00', null)).toBe(false);
+    expect(isInPeakWindow('2026-12-27T14:00:00.000Z', '22:00', '19:00')).toBe(false);
+    expect(isInPeakWindow('2026-12-27T14:00:00.000Z', '19:00', '19:00')).toBe(false);
+    expect(isInPeakWindow('not-a-date', '19:00', '22:00')).toBe(false);
+  });
+
+  it('computes peak bonus only when enabled, valid amount, and inside IST window', () => {
+    const enabledCfg = {
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '22:00',
+      peakPayAmount: 30,
+    };
+    expect(calculatePeakPay(enabledCfg, '2026-12-27T14:00:00.000Z')).toBe(30);
+    expect(calculatePeakPay(enabledCfg, '2026-12-27T17:00:00.000Z')).toBe(0);
+    expect(calculatePeakPay({ ...enabledCfg, peakPayEnabled: false }, '2026-12-27T14:00:00.000Z')).toBe(0);
+  });
+});
+
+describe('validatePeakPayConfig', () => {
+  it('accepts valid enabled and disabled configs', () => {
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: false,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 0,
+      }),
+    ).toBeNull();
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: false,
+        peakPayStart: '19:00',
+        peakPayEnd: '22:00',
+        peakPayAmount: 0,
+      }),
+    ).toBeNull();
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '22:00',
+        peakPayAmount: 1,
+      }),
+    ).toBeNull();
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '00:00',
+        peakPayEnd: '23:59',
+        peakPayAmount: 1000,
+      }),
+    ).toBeNull();
+  });
+
+  it('rejects missing times, bad 24h format, start >= end, and out-of-range amounts', () => {
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 20,
+      }),
+    ).toMatch(/required/i);
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: false,
+        peakPayStart: '19:00',
+        peakPayEnd: null,
+        peakPayAmount: 0,
+      }),
+    ).toMatch(/together/i);
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '24:00',
+        peakPayAmount: 20,
+      }),
+    ).toMatch(/HH:MM/i);
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '22:00',
+        peakPayEnd: '19:00',
+        peakPayAmount: 20,
+      }),
+    ).toMatch(/after start time/i);
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '19:00',
+        peakPayAmount: 20,
+      }),
+    ).toMatch(/after start time/i);
+    for (const bad of [0, -1, 10.5, 1001, Number.NaN]) {
+      expect(
+        validatePeakPayConfig({
+          peakPayEnabled: true,
+          peakPayStart: '19:00',
+          peakPayEnd: '22:00',
+          peakPayAmount: bad,
+        }),
+      ).toMatch(/between ₹1 and ₹1,?000/i);
+    }
+    expect(
+      validatePeakPayConfig({
+        peakPayEnabled: false,
+        peakPayStart: null,
+        peakPayEnd: null,
+        peakPayAmount: 20,
+      }),
+    ).toMatch(/₹0 when peak pay is disabled/i);
+    expect(
+      validateRiderPayoutConfig({
+        perKmRate: 12,
+        peakPayEnabled: true,
+        peakPayStart: '22:00',
+        peakPayEnd: '19:00',
+        peakPayAmount: 20,
+      }),
+    ).toMatch(/after start time/i);
   });
 });
 

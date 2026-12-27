@@ -808,21 +808,31 @@ describe('settleWeeklyPayout', () => {
     }));
   });
 
-  it('passes snapshotted delivered_base_pay with legacy fallback to settle_rider_week', async () => {
+  it('passes snapshotted delivered_base_pay, delivered_return_pay, and delivered_peak_pay with legacy fallback to settle_rider_week', async () => {
     const selectedCols: string[] = [];
     const mockOrders = [
       {
         id: 'o-1',
         rider_id: VALID_RIDER_ID,
-        rider_earning: 45,
+        rider_earning: 60,
         rider_base_pay: 36,
         rider_return_pay: 9,
-        rider_peak_pay: 0,
+        rider_peak_pay: 15,
         distance_km: 3.0,
         delivered_at: '2026-06-15T10:00:00.000Z',
       },
       {
         id: 'o-2',
+        rider_id: VALID_RIDER_ID,
+        rider_earning: 50,
+        rider_base_pay: 30,
+        rider_return_pay: 0,
+        rider_peak_pay: 20,
+        distance_km: 2.5,
+        delivered_at: '2026-06-15T11:00:00.000Z',
+      },
+      {
+        id: 'o-3',
         rider_id: VALID_RIDER_ID,
         rider_earning: 30,
         rider_base_pay: null,
@@ -856,9 +866,9 @@ describe('settleWeeklyPayout', () => {
       single: () => Promise.resolve({
         data: {
           id: 'settlement-1',
-          delivered_base_pay: 66,
+          delivered_base_pay: 96,
           delivered_return_pay: 9,
-          delivered_peak_pay: 0,
+          delivered_peak_pay: 35,
         },
         error: null,
       }),
@@ -886,14 +896,14 @@ describe('settleWeeklyPayout', () => {
       p_rider_id: VALID_RIDER_ID,
       p_week_start: '2026-06-15',
       p_week_end: '2026-06-21',
-      p_total_deliveries: 2,
-      p_total_earnings: 75,
+      p_total_deliveries: 3,
+      p_total_earnings: 140,
       p_total_bonus: 0,
-      p_total_amount: 75,
+      p_total_amount: 140,
       p_notes: null,
-      p_delivered_base_pay: 66,
+      p_delivered_base_pay: 96,
       p_delivered_return_pay: 9,
-      p_delivered_peak_pay: 0,
+      p_delivered_peak_pay: 35,
     });
   });
 });

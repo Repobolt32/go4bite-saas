@@ -740,6 +740,55 @@ describe('riderActions', () => {
       expect(capturedUpdate).not.toHaveProperty('rider_earning');
     });
 
+    it('#151: threads order.created_at as placedAt on legacy null-earning fallback in acceptOrder', async () => {
+      vi.useFakeTimers();
+      // Current clock is 22:05 IST (16:35 UTC), OUTSIDE peak window [19:00, 22:00) IST
+      vi.setSystemTime(new Date('2026-12-27T16:35:00.000Z'));
+      try {
+        const { getRiderPayoutConfig } = await import('@/lib/riderPayoutConfig');
+        vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+          perKmRate: 12,
+          returnPayEnabled: false,
+          returnPayPerKm: 3,
+          peakPayEnabled: true,
+          peakPayStart: '19:00',
+          peakPayEnd: '22:00',
+          peakPayAmount: 25,
+        });
+        // Order was placed at 21:55 IST (16:25 UTC), INSIDE peak window (and not stale)
+        const mockOrder = {
+          distance_km: 5.2,
+          duration_seconds: 600,
+          lat: 24.79,
+          lng: 85.01,
+          created_at: '2026-12-27T16:25:00.000Z',
+          rider_earning: null,
+          delivery_fee: 99,
+        };
+        const mockRider = { phone: '8888888888', is_online: true };
+
+        mocks.mockFrom
+          .mockReturnValueOnce(mockRiderQuery)
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { rider_id: null, rapido_booked_at: null, restaurant_id: TENANT_A }, error: null }) }) }) })
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockOrder, error: null }) }) }) })
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: mockRider, error: null }) }) }) })
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
+          .mockReturnValueOnce({
+            update: () => ({
+              eq: () => ({ is: () => ({ is: () => ({ in: () => ({ eq: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }),
+            }),
+          });
+
+        const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+        expect(result.success).toBe(true);
+        // ceil(5.2)*12 = 72 + 25 peak = 97
+        expect((result as unknown as AcceptOrderSuccess).earning).toBe(97);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('should use estimateRoadRoute when distance_km is missing (zero Google calls)', async () => {
       const mockOrder = { distance_km: null, duration_seconds: null, lat: 24.79, lng: 85.01, prep_deadline: null, created_at: new Date().toISOString(), rider_earning: null, delivery_fee: 24 };
       const mockRider = { phone: '8888888888', is_online: true };
@@ -2851,6 +2900,94 @@ describe('riderActions', () => {
       expect(result.success).toBe(true);
       expect(result.data).toEqual([]);
       expect(mocks.mockFrom).toHaveBeenCalledTimes(1);
+    });
+
+    it('#151: threads order.created_at as placedAt on legacy null-earning offer projection', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-27T16:35:00.000Z')); // 22:05 IST (outside peak)
+      try {
+        const { getRiderPayoutConfig } = await import('@/lib/riderPayoutConfig');
+        vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+          perKmRate: 12,
+          returnPayEnabled: false,
+          returnPayPerKm: 3,
+          peakPayEnabled: true,
+          peakPayStart: '19:00',
+          peakPayEnd: '22:00',
+          peakPayAmount: 25,
+        });
+
+        const riderChain = {
+          select: () => ({
+            eq: () => ({
+              single: () =>
+                Promise.resolve({
+                  data: {
+                    is_online: true,
+                    rider_memberships: [{ id: 'm1', restaurant_id: TENANT_A, status: 'active' }],
+                  },
+                  error: null,
+                }),
+            }),
+          }),
+        };
+        let ordersCall = 0;
+        const ordersChain = (kind: 'active' | 'candidates') => {
+          const chain: Record<string, unknown> = {
+            select: () => chain,
+            eq: () => chain,
+            is: () => chain,
+            in: () => chain,
+            not: () => chain,
+            order: () =>
+              Promise.resolve({
+                data:
+                  kind === 'candidates'
+                    ? [
+                        {
+                          id: 'o-legacy',
+                          order_status: 'ready',
+                          rider_id: null,
+                          lat: 24.79,
+                          lng: 85.01,
+                          distance_km: 3,
+                          duration_seconds: 600,
+                          prep_deadline: null,
+                          created_at: '2026-12-27T16:25:00.000Z', // 21:55 IST (inside peak, not stale)
+                          rapido_booked_at: null,
+                          rider_earning: null,
+                        },
+                      ]
+                    : [],
+                error: null,
+              }),
+            limit: () => Promise.resolve({ data: [], error: null }),
+          };
+          return chain;
+        };
+        const rejectionChain: Record<string, unknown> = {
+          select: () => rejectionChain,
+          eq: () => rejectionChain,
+          then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }),
+        };
+
+        mocks.mockFrom.mockImplementation((table: string) => {
+          if (table === 'riders') return riderChain;
+          if (table === 'rider_offer_rejections') return rejectionChain;
+          if (table === 'orders') {
+            ordersCall += 1;
+            return ordersChain(ordersCall === 1 ? 'active' : 'candidates');
+          }
+          throw new Error(`unexpected table: ${table}`);
+        });
+
+        const result = await getOffersForRider('valid_token');
+        expect(result.success).toBe(true);
+        // 3 * 12 = 36 + 25 peak = 61
+        expect((result.data?.[0] as { rider_earning?: number }).rider_earning).toBe(61);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('active orders expose the customer phone after accept; offers never do', async () => {

@@ -18,18 +18,35 @@ export const DEFAULT_RETURN_PAY_PER_KM = 3;
 export const MIN_RETURN_PAY_PER_KM = 1;
 export const MAX_RETURN_PAY_PER_KM = 1000;
 
+export const DEFAULT_PEAK_PAY_ENABLED = false;
+export const DEFAULT_PEAK_PAY_START: string | null = null;
+export const DEFAULT_PEAK_PAY_END: string | null = null;
+export const DEFAULT_PEAK_PAY_AMOUNT = 0;
+export const MIN_PEAK_PAY_AMOUNT = 1;
+export const MAX_PEAK_PAY_AMOUNT = 1000;
+
 const STARTED_KM_EPSILON = 1e-9;
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const TIME_24H_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export interface RiderPayoutConfig {
   perKmRate: number;
   returnPayEnabled?: boolean;
   returnPayPerKm?: number;
+  peakPayEnabled?: boolean;
+  peakPayStart?: string | null;
+  peakPayEnd?: string | null;
+  peakPayAmount?: number;
 }
 
 export const DEFAULT_RIDER_PAYOUT: Required<RiderPayoutConfig> = {
   perKmRate: DEFAULT_RIDER_BASE_RATE_PER_KM,
   returnPayEnabled: DEFAULT_RETURN_PAY_ENABLED,
   returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
+  peakPayEnabled: DEFAULT_PEAK_PAY_ENABLED,
+  peakPayStart: DEFAULT_PEAK_PAY_START,
+  peakPayEnd: DEFAULT_PEAK_PAY_END,
+  peakPayAmount: DEFAULT_PEAK_PAY_AMOUNT,
 };
 
 function isWholeRupee(value: number): boolean {
@@ -90,6 +107,60 @@ export function calculateReturnPay(
   return Math.round(distanceKm * rate);
 }
 
+function parseTimeMinutes(value: string | null | undefined): number | null {
+  if (typeof value !== 'string') return null;
+  const match = TIME_24H_RE.exec(value);
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+/**
+ * Checks whether `placedAt` falls inside the single daily IST peak window
+ * (`[start, end)`, start inclusive, end exclusive) using UTC+05:30 minutes-of-day.
+ */
+export function isInPeakWindow(
+  placedAt: Date | string,
+  start: string | null,
+  end: string | null,
+): boolean {
+  const startMin = parseTimeMinutes(start);
+  const endMin = parseTimeMinutes(end);
+  if (startMin === null || endMin === null || startMin >= endMin) return false;
+
+  const date = placedAt instanceof Date ? placedAt : new Date(placedAt);
+  const utcMs = date.getTime();
+  if (!Number.isFinite(utcMs)) return false;
+
+  const ist = new Date(utcMs + IST_OFFSET_MS);
+  const minuteOfDay = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return minuteOfDay >= startMin && minuteOfDay < endMin;
+}
+
+/**
+ * Fixed per-order peak bonus when peak pay is enabled and `placedAt` falls
+ * inside the configured IST peak window.
+ */
+export function calculatePeakPay(
+  config: Pick<
+    RiderPayoutConfig,
+    'peakPayEnabled' | 'peakPayStart' | 'peakPayEnd' | 'peakPayAmount'
+  >,
+  placedAt: Date | string = new Date(),
+): number {
+  if (config?.peakPayEnabled !== true) return 0;
+  const amount = Number(config.peakPayAmount);
+  if (
+    !Number.isInteger(amount) ||
+    amount < MIN_PEAK_PAY_AMOUNT ||
+    amount > MAX_PEAK_PAY_AMOUNT
+  ) {
+    return 0;
+  }
+  return isInPeakWindow(placedAt, config.peakPayStart ?? null, config.peakPayEnd ?? null)
+    ? amount
+    : 0;
+}
+
 export interface TripPayoutBreakdown {
   basePay: number;
   returnPay: number;
@@ -99,11 +170,13 @@ export interface TripPayoutBreakdown {
 
 export interface CalculateTripPayoutOptions {
   includeReturnPay?: boolean;
+  placedAt?: Date | string;
   frozenPeakPay?: number | string | null;
 }
 
 /**
- * Computes trip payout breakdown: base pay + return pay + frozen peak pay (0 until peak lands).
+ * Computes trip payout breakdown: base pay + return pay (unless suppressed) +
+ * peak pay (frozen override when supplied, else evaluated from placedAt in IST).
  */
 export function calculateTripPayout(
   distanceKm: number,
@@ -117,7 +190,7 @@ export function calculateTripPayout(
   const peakPay =
     rawFrozen != null && Number.isFinite(Number(rawFrozen)) && Number(rawFrozen) >= 0
       ? Number(rawFrozen)
-      : 0;
+      : calculatePeakPay(config, options?.placedAt);
   return {
     basePay,
     returnPay,
@@ -307,18 +380,186 @@ export function validateReturnPayConfig(config: {
   return null;
 }
 
+export function validatePeakPayConfig(config: {
+  peakPayEnabled?: unknown;
+  peakPayStart?: unknown;
+  peakPayEnd?: unknown;
+  peakPayAmount?: unknown;
+}): string | null {
+  if (typeof config?.peakPayEnabled !== 'boolean') {
+    return 'Peak pay toggle must be enabled or disabled.';
+  }
+
+  const start =
+    config.peakPayStart === '' || config.peakPayStart === undefined
+      ? null
+      : config.peakPayStart;
+  const end =
+    config.peakPayEnd === '' || config.peakPayEnd === undefined
+      ? null
+      : config.peakPayEnd;
+  const hasStart = start !== null;
+  const hasEnd = end !== null;
+
+  if ((hasStart && typeof start !== 'string') || (hasEnd && typeof end !== 'string')) {
+    return 'Peak pay times must use the 24-hour HH:MM format.';
+  }
+
+  if (hasStart !== hasEnd) {
+    return 'Both peak pay start and end times are required together.';
+  }
+
+  if (config.peakPayEnabled && (!hasStart || !hasEnd)) {
+    return 'Peak pay start and end times are required when peak pay is enabled.';
+  }
+
+  if (hasStart && hasEnd) {
+    const startMin = parseTimeMinutes(start as string);
+    const endMin = parseTimeMinutes(end as string);
+    if (startMin === null || endMin === null) {
+      return 'Peak pay times must use the 24-hour HH:MM format.';
+    }
+    if (endMin <= startMin) {
+      return 'Peak pay end time must be after start time.';
+    }
+  }
+
+  const rawAmount = config.peakPayAmount;
+  const amount =
+    rawAmount === undefined ||
+    rawAmount === null ||
+    rawAmount === '' ||
+    typeof rawAmount === 'boolean'
+      ? Number.NaN
+      : Number(rawAmount);
+
+  if (config.peakPayEnabled) {
+    if (!Number.isInteger(amount) || amount < MIN_PEAK_PAY_AMOUNT || amount > MAX_PEAK_PAY_AMOUNT) {
+      return `Peak pay amount must be a whole number between ₹${MIN_PEAK_PAY_AMOUNT} and ₹1,000 when peak pay is enabled.`;
+    }
+  } else if (!Number.isInteger(amount) || amount !== 0) {
+    return 'Peak pay amount must be ₹0 when peak pay is disabled.';
+  }
+
+  return null;
+}
+
 export function validateRiderPayoutConfig(config: RiderPayoutConfig): string | null {
   const rate = Number(config?.perKmRate);
   if (!isWholeRupee(rate)) {
     return `Rider base rate must be a whole number between ₹${MIN_RIDER_BASE_RATE_PER_KM} and ₹${MAX_RIDER_BASE_RATE_PER_KM} per km.`;
   }
   if (config?.returnPayEnabled !== undefined || config?.returnPayPerKm !== undefined) {
-    return validateReturnPayConfig({
+    const returnErr = validateReturnPayConfig({
       returnPayEnabled: config.returnPayEnabled ?? DEFAULT_RETURN_PAY_ENABLED,
       returnPayPerKm: config.returnPayPerKm ?? DEFAULT_RETURN_PAY_PER_KM,
     });
+    if (returnErr) return returnErr;
+  }
+  if (
+    config?.peakPayEnabled !== undefined ||
+    config?.peakPayStart !== undefined ||
+    config?.peakPayEnd !== undefined ||
+    config?.peakPayAmount !== undefined
+  ) {
+    const peakErr = validatePeakPayConfig({
+      peakPayEnabled: config.peakPayEnabled ?? DEFAULT_PEAK_PAY_ENABLED,
+      peakPayStart: config.peakPayStart ?? DEFAULT_PEAK_PAY_START,
+      peakPayEnd: config.peakPayEnd ?? DEFAULT_PEAK_PAY_END,
+      peakPayAmount: config.peakPayAmount ?? DEFAULT_PEAK_PAY_AMOUNT,
+    });
+    if (peakErr) return peakErr;
   }
   return null;
+}
+
+const DEFAULT_RETURN_FIELDS = {
+  returnPayEnabled: DEFAULT_RETURN_PAY_ENABLED,
+  returnPayPerKm: DEFAULT_RETURN_PAY_PER_KM,
+};
+
+const DEFAULT_PEAK_FIELDS = {
+  peakPayEnabled: DEFAULT_PEAK_PAY_ENABLED,
+  peakPayStart: DEFAULT_PEAK_PAY_START,
+  peakPayEnd: DEFAULT_PEAK_PAY_END,
+  peakPayAmount: DEFAULT_PEAK_PAY_AMOUNT,
+};
+
+function parseReturnPayFromRow(row: Record<string, unknown>) {
+  const rawEnabled = row.return_pay_enabled;
+  const rawReturnRate = row.return_pay_per_km;
+
+  if (
+    (rawEnabled === undefined || rawEnabled === null || typeof rawEnabled === 'boolean') &&
+    rawReturnRate !== undefined &&
+    rawReturnRate !== null &&
+    rawReturnRate !== '' &&
+    typeof rawReturnRate !== 'boolean'
+  ) {
+    const parsedReturnRate = Number(rawReturnRate);
+    if (
+      Number.isInteger(parsedReturnRate) &&
+      parsedReturnRate >= MIN_RETURN_PAY_PER_KM &&
+      parsedReturnRate <= MAX_RETURN_PAY_PER_KM
+    ) {
+      return {
+        returnPayEnabled: rawEnabled === true,
+        returnPayPerKm: parsedReturnRate,
+      };
+    }
+  }
+
+  return { ...DEFAULT_RETURN_FIELDS };
+}
+
+function parsePeakPayFromRow(row: Record<string, unknown>) {
+  const rawEnabled = row.peak_pay_enabled;
+  if (rawEnabled !== undefined && rawEnabled !== null && typeof rawEnabled !== 'boolean') {
+    return { ...DEFAULT_PEAK_FIELDS };
+  }
+  const enabled = rawEnabled === true;
+
+  const rawStart = row.peak_pay_start;
+  const rawEnd = row.peak_pay_end;
+  const start = rawStart === undefined || rawStart === null || rawStart === '' ? null : rawStart;
+  const end = rawEnd === undefined || rawEnd === null || rawEnd === '' ? null : rawEnd;
+
+  if (start !== null && typeof start !== 'string') return { ...DEFAULT_PEAK_FIELDS };
+  if (end !== null && typeof end !== 'string') return { ...DEFAULT_PEAK_FIELDS };
+  if ((start === null) !== (end === null)) return { ...DEFAULT_PEAK_FIELDS };
+
+  if (start !== null && end !== null) {
+    const startMin = parseTimeMinutes(start);
+    const endMin = parseTimeMinutes(end);
+    if (startMin === null || endMin === null || startMin >= endMin) {
+      return { ...DEFAULT_PEAK_FIELDS };
+    }
+  }
+
+  const rawAmount = row.peak_pay_amount;
+  const amount =
+    rawAmount === undefined || rawAmount === null || rawAmount === ''
+      ? 0
+      : typeof rawAmount === 'boolean'
+        ? Number.NaN
+        : Number(rawAmount);
+  if (!Number.isInteger(amount) || amount < 0 || amount > MAX_PEAK_PAY_AMOUNT) {
+    return { ...DEFAULT_PEAK_FIELDS };
+  }
+
+  if (enabled && (start === null || end === null || amount < MIN_PEAK_PAY_AMOUNT)) {
+    return { ...DEFAULT_PEAK_FIELDS };
+  }
+  if (!enabled && amount !== 0) {
+    return { ...DEFAULT_PEAK_FIELDS };
+  }
+
+  return {
+    peakPayEnabled: enabled,
+    peakPayStart: start,
+    peakPayEnd: end,
+    peakPayAmount: amount,
+  };
 }
 
 export function payoutConfigFromRow(
@@ -335,32 +576,9 @@ export function payoutConfigFromRow(
       : Number(rawBase);
   const perKmRate = isWholeRupee(baseRate) ? baseRate : DEFAULT_RIDER_BASE_RATE_PER_KM;
 
-  const rawEnabled = row.return_pay_enabled;
-  const rawReturnRate = row.return_pay_per_km;
-  let returnPayEnabled = DEFAULT_RETURN_PAY_ENABLED;
-  let returnPayPerKm = DEFAULT_RETURN_PAY_PER_KM;
-
-  if (
-    (rawEnabled === undefined || rawEnabled === null || typeof rawEnabled === 'boolean') &&
-    rawReturnRate !== undefined &&
-    rawReturnRate !== null &&
-    rawReturnRate !== '' &&
-    typeof rawReturnRate !== 'boolean'
-  ) {
-    const parsedReturnRate = Number(rawReturnRate);
-    if (
-      Number.isInteger(parsedReturnRate) &&
-      parsedReturnRate >= MIN_RETURN_PAY_PER_KM &&
-      parsedReturnRate <= MAX_RETURN_PAY_PER_KM
-    ) {
-      returnPayEnabled = rawEnabled === true;
-      returnPayPerKm = parsedReturnRate;
-    }
-  }
-
   return {
     perKmRate,
-    returnPayEnabled,
-    returnPayPerKm,
+    ...parseReturnPayFromRow(row),
+    ...parsePeakPayFromRow(row),
   };
 }

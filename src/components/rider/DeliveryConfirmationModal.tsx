@@ -13,6 +13,7 @@ interface ActiveOrder {
   delivery_address: string;
   distance_km: number | null;
   rider_earning: number | null;
+  created_at?: string | null;
   delivery_code_required?: boolean | null;
 }
 
@@ -193,7 +194,11 @@ export default function DeliveryConfirmationModal({
             <div className="flex justify-between items-center text-xs pt-1">
               <span className="text-[#9C9C9C] font-medium">Rider Earning</span>
               <span className="text-[#3AB757] text-sm font-black">
-                ₹{order.rider_earning ?? (order.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : 0)}
+                ₹{order.rider_earning ?? (order.distance_km != null
+                  ? calculateTripPayout(order.distance_km, payoutConfig, {
+                      placedAt: order.created_at ?? undefined,
+                    }).total
+                  : 0)}
               </span>
             </div>
           </div>
