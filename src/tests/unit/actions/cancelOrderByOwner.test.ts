@@ -3,6 +3,7 @@ import { cancelOrderByOwner } from '@/app/actions/ownerActions';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  tenantDb: vi.fn(),
   verifyAdminSession: vi.fn(),
   executeRefund: vi.fn(),
   closePickupCode: vi.fn(),
@@ -13,6 +14,10 @@ vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: { from: mocks.from },
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: mocks.tenantDb,
 }));
 
 vi.mock('@/lib/validation', () => ({
@@ -91,6 +96,12 @@ beforeEach(() => {
   mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin', tenantId: 'tenant-1' } });
   mocks.executeRefund.mockResolvedValue({ success: true });
   mocks.closePickupCode.mockResolvedValue(undefined);
+  mocks.tenantDb.mockImplementation((tenantId: string) => ({
+    select: (table: string, columns: string) =>
+      mocks.from(table).select(columns).eq('restaurant_id', tenantId),
+    update: (table: string, patch: Record<string, unknown>) =>
+      mocks.from(table).update(patch).eq('restaurant_id', tenantId),
+  }));
 });
 
 describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () => {
@@ -107,6 +118,7 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       cancellation_fee_amount: 0,
       cancellation_refund_amount: 450,
     });
+    expect(mocks.tenantDb).toHaveBeenCalledWith('tenant-1');
     expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
   });
 

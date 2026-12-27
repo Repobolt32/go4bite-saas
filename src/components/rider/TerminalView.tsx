@@ -10,7 +10,7 @@ import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
 import PickupCodeEntry from './PickupCodeDisplay';
 import UnreachableControls, { type ActiveUnreachableReport } from './UnreachableControls';
-import { DEFAULT_RIDER_PAYOUT, calculateTripPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { DEFAULT_RIDER_PAYOUT, resolveOrderDisplayEarning, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import { haversineKm, type LatLng } from '@/lib/batch';
@@ -103,14 +103,7 @@ export default function TerminalView({
     : resolvedActiveOrders;
 
   const tripEarning = tripStops.reduce(
-    (sum, o) =>
-      sum +
-      (o.rider_earning ??
-        (o.distance_km != null
-          ? calculateTripPayout(o.distance_km, payoutConfig, {
-              placedAt: o.created_at ?? undefined,
-            }).total
-          : 0)),
+    (sum, o) => sum + resolveOrderDisplayEarning(o, payoutConfig),
     0,
   );
 
@@ -202,11 +195,7 @@ export default function TerminalView({
   };
 
   const renderOrderDetails = (order: ActiveOrder) => {
-    const orderPayout = order.distance_km != null
-      ? calculateTripPayout(order.distance_km, payoutConfig, {
-          placedAt: order.created_at ?? undefined,
-        }).total
-      : null;
+    const orderPayout = resolveOrderDisplayEarning(order, payoutConfig);
     return (
       <div className="space-y-3 mb-6">
         <div className="flex justify-between text-xs font-semibold">
@@ -235,7 +224,7 @@ export default function TerminalView({
         </div>
         <div className="flex justify-between text-xs font-semibold">
           <span className="text-[#9C9C9C] font-medium tracking-wide">You earn</span>
-          <span className="text-[#3AB757] font-bold">₹{order.rider_earning ?? orderPayout ?? 0}</span>
+          <span className="text-[#3AB757] font-bold">₹{orderPayout}</span>
         </div>
       </div>
     );

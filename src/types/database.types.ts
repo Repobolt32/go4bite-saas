@@ -21,14 +21,14 @@ export type Database = {
                   ]
                 },"addon_groups": {
                   Row: {
-                    "created_at": string,"delivered_base_pay": number | null,"delivered_peak_pay": number | null,"delivered_return_pay": number | null,"id": string,"max_selections": number | null,"min_selections": number,"name": string,"petpooja_id": string | null,"restaurant_id": string | null,"updated_at": string
+                    "created_at": string,"id": string,"max_selections": number | null,"min_selections": number,"name": string,"petpooja_id": string | null,"restaurant_id": string | null,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"max_selections"?: number | null,"min_selections": number,"name": string,"petpooja_id"?: string | null,"restaurant_id"?: string | null,"updated_at"?: string
+                    "created_at"?: string,"id"?: string,"max_selections"?: number | null,"min_selections": number,"name": string,"petpooja_id"?: string | null,"restaurant_id"?: string | null,"updated_at"?: string
                   }
                   Update: {
-                    "created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"max_selections"?: number | null,"min_selections"?: number,"name"?: string,"petpooja_id"?: string | null,"restaurant_id"?: string | null,"updated_at"?: string
+                    "created_at"?: string,"id"?: string,"max_selections"?: number | null,"min_selections"?: number,"name"?: string,"petpooja_id"?: string | null,"restaurant_id"?: string | null,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -229,14 +229,14 @@ isOneToOne: false
                   ]
                 },"dish_ratings": {
                   Row: {
-                    "comment": string | null,"created_at": string,"delivered_base_pay": number | null,"delivered_peak_pay": number | null,"delivered_return_pay": number | null,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number
+                    "comment": string | null,"created_at": string,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "comment"?: string | null,"created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number
                   }
                   Update: {
-                    "comment"?: string | null,"created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number
                   }
                   Relationships: [
                     {
@@ -651,14 +651,14 @@ isOneToOne: false
                   ]
                 },"owner_recovery_codes": {
                   Row: {
-                    "code_hash": string,"created_at": string,"delivered_base_pay": number | null,"delivered_peak_pay": number | null,"delivered_return_pay": number | null,"id": string,"restaurant_id": string,"used_at": string | null
+                    "code_hash": string,"created_at": string,"id": string,"restaurant_id": string,"used_at": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "code_hash": string,"created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"restaurant_id": string,"used_at"?: string | null
+                    "code_hash": string,"created_at"?: string,"id"?: string,"restaurant_id": string,"used_at"?: string | null
                   }
                   Update: {
-                    "code_hash"?: string,"created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"restaurant_id"?: string,"used_at"?: string | null
+                    "code_hash"?: string,"created_at"?: string,"id"?: string,"restaurant_id"?: string,"used_at"?: string | null
                   }
                   Relationships: [
                     {
@@ -935,14 +935,14 @@ isOneToOne: false
                   ]
                 },"rider_locations": {
                   Row: {
-                    "created_at": string,"delivered_base_pay": number | null,"delivered_peak_pay": number | null,"delivered_return_pay": number | null,"id": string,"lat": number | null,"lng": number | null,"location": NonNullable<Json>,"restaurant_id": string | null,"rider_id": string | null
+                    "created_at": string,"id": string,"lat": number | null,"lng": number | null,"location": NonNullable<Json>,"restaurant_id": string | null,"rider_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location": NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
+                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location": NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
                   }
                   Update: {
-                    "created_at"?: string,"delivered_base_pay"?: number | null,"delivered_peak_pay"?: number | null,"delivered_return_pay"?: number | null,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location"?: NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
+                    "created_at"?: string,"id"?: string,"lat"?: number | null,"lng"?: number | null,"location"?: NonNullable<Json>,"restaurant_id"?: string | null,"rider_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -1448,7 +1448,9 @@ isOneToOne: false
             }[]
                            },
 "settle_rider_week":
-{ Args: { "p_delivered_base_pay"?: number,"p_delivered_peak_pay"?: number,"p_delivered_return_pay"?: number,"p_notes": string | null,"p_restaurant_id": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
+{ Args: { "p_delivered_base_pay"?: number,"p_delivered_peak_pay"?: number,"p_delivered_return_pay"?: number,"p_notes": string,"p_restaurant_id": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
+                           } |
+{ Args: { "p_notes": string,"p_rider_id": string,"p_total_amount": number,"p_total_bonus": number,"p_total_deliveries": number,"p_total_earnings": number,"p_week_end": string,"p_week_start": string }; Returns: number
                            },
 "verify_delivery_code":
 { Args: { "p_code_hash": string,"p_order_id": string,"p_rider_id": string }; Returns: {

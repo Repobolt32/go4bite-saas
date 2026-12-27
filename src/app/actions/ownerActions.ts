@@ -466,12 +466,23 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
     return { success: false, error: 'Enter a cancellation reason between 3 and 500 characters.' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('order_status, accepted_at, rider_id, payment_method, payment_status, total_amount, razorpay_payment_id')
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select(
+      'orders',
+      'order_status, accepted_at, rider_id, payment_method, payment_status, total_amount, razorpay_payment_id',
+    )
     .eq('id', orderId)
-    .eq('restaurant_id', tenantId)
     .maybeSingle();
+
+  const order = orderData as unknown as {
+    order_status: string | null;
+    accepted_at: string | null;
+    rider_id: string | null;
+    payment_method: string | null;
+    payment_status: string | null;
+    total_amount: number | null;
+    razorpay_payment_id: string | null;
+  } | null;
 
   if (fetchError || !order) return { success: false, error: BELL_MESSAGES.notFound };
   if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
@@ -497,9 +508,8 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
   );
 
   // Rider earnings and frozen components stay on the order for settlement.
-  let guardedUpdate = supabaseAdmin
-    .from('orders')
-    .update({
+  let guardedUpdate = tenantDb(tenantId)
+    .update('orders', {
       order_status: 'cancelled',
       cancelled_by: 'owner',
       cancel_reason: trimmedReason,
@@ -513,7 +523,6 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
       ...(queueRefund ? { payment_status: 'requires_refund' } : {}),
     })
     .eq('id', orderId)
-    .eq('restaurant_id', tenantId)
     .eq('order_status', order.order_status);
   if (queueRefund && order.payment_status) {
     guardedUpdate = guardedUpdate.eq('payment_status', order.payment_status);
@@ -565,11 +574,9 @@ async function reconcileOwnerCancellationRefund(
   try {
     let payment = updated;
     if (payment.payment_status === 'pending' || payment.payment_status === 'failed') {
-      const { data, error } = await supabaseAdmin
-        .from('orders')
-        .select('payment_status, razorpay_payment_id')
+      const { data, error } = await tenantDb(tenantId)
+        .select('orders', 'payment_status, razorpay_payment_id')
         .eq('id', orderId)
-        .eq('restaurant_id', tenantId)
         .eq('order_status', 'cancelled')
         .maybeSingle();
       if (error) {
@@ -577,16 +584,14 @@ async function reconcileOwnerCancellationRefund(
         return 'Order cancelled, but the payment status could not be checked.';
       }
       if (!data) return;
-      payment = data;
+      payment = data as unknown as { payment_status: string | null; razorpay_payment_id: string | null };
     }
 
     if (payment.payment_status === 'paid' ||
         (payment.payment_status === 'pending' && payment.razorpay_payment_id)) {
-      const { data: flagged, error } = await supabaseAdmin
-        .from('orders')
-        .update({ payment_status: 'requires_refund' })
+      const { data: flagged, error } = await tenantDb(tenantId)
+        .update('orders', { payment_status: 'requires_refund' })
         .eq('id', orderId)
-        .eq('restaurant_id', tenantId)
         .eq('order_status', 'cancelled')
         .eq('payment_status', payment.payment_status)
         .select('payment_status, razorpay_payment_id')
@@ -981,18 +986,23 @@ export async function bookForRapido(orderId: string) {
   const tenantRes = await resolveAdminTenant();
   if (!tenantRes.ok) return { success: false, error: tenantRes.error };
   const tenantId = tenantRes.tenant.id;
-  if (auth.session?.tenantId && auth.session.tenantId !== tenantId) {
+  if (!auth.session?.tenantId || auth.session.tenantId !== tenantId) {
     return { success: false, error: 'Unauthorized' };
   }
 
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, rapido_booked_at')
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select('orders', 'id, order_status, rider_id, rapido_booked_at')
     .eq('id', orderId)
-    .eq('restaurant_id', tenantId)
     .single();
+
+  const order = orderData as unknown as {
+    id: string;
+    order_status: string | null;
+    rider_id: string | null;
+    rapido_booked_at: string | null;
+  } | null;
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
   if (order.rider_id !== null) {
@@ -1005,11 +1015,9 @@ export async function bookForRapido(orderId: string) {
     return { success: false, error: 'Can only book Rapido for orders in preparing or ready state' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .update({ rapido_booked_at: new Date().toISOString() })
+  const { data, error } = await tenantDb(tenantId)
+    .update('orders', { rapido_booked_at: new Date().toISOString() })
     .eq('id', orderId)
-    .eq('restaurant_id', tenantId)
     .is('rider_id', null)
     .is('rapido_booked_at', null)
     .in('order_status', ['preparing', 'ready'])
@@ -1030,18 +1038,22 @@ export async function unbookRapido(orderId: string) {
   const tenantRes = await resolveAdminTenant();
   if (!tenantRes.ok) return { success: false, error: tenantRes.error };
   const tenantId = tenantRes.tenant.id;
-  if (auth.session?.tenantId && auth.session.tenantId !== tenantId) {
+  if (!auth.session?.tenantId || auth.session.tenantId !== tenantId) {
     return { success: false, error: 'Unauthorized' };
   }
 
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rapido_booked_at')
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select('orders', 'id, order_status, rapido_booked_at')
     .eq('id', orderId)
-    .eq('restaurant_id', tenantId)
     .single();
+
+  const order = orderData as unknown as {
+    id: string;
+    order_status: string | null;
+    rapido_booked_at: string | null;
+  } | null;
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
 
@@ -1050,11 +1062,9 @@ export async function unbookRapido(orderId: string) {
     return { success: false, error: 'Cannot unbook: order is already dispatched' };
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .update({ rapido_booked_at: null })
+  const { data, error } = await tenantDb(tenantId)
+    .update('orders', { rapido_booked_at: null })
     .eq('id', orderId)
-    .eq('restaurant_id', tenantId)
     .not('order_status', 'in', '("out_for_delivery","delivered","cancelled")')
     .select()
     .maybeSingle();
@@ -1111,19 +1121,15 @@ async function resolveBatchStopEarnings(
   distFirst: number,
   distSecond: number,
   tenantId: string,
-): Promise<
-  | {
-      ok: true;
-      earningFirstStop: number;
-      earningSecondStop: number;
-      basePayFirstStop: number;
-      returnPayFirstStop: number;
-      basePaySecondStop: number;
-      returnPaySecondStop: number;
-      tripDead: 0;
-    }
-  | { ok: false; error: string }
-> {
+): Promise<{
+  earningFirstStop: number;
+  earningSecondStop: number;
+  basePayFirstStop: number;
+  returnPayFirstStop: number;
+  basePaySecondStop: number;
+  returnPaySecondStop: number;
+  tripDead: 0;
+}> {
   const payoutConfig = await getRiderPayoutConfig(tenantId);
   const firstBase = resolveOrderBasePay({
     rider_base_pay: firstRow.rider_base_pay,
@@ -1141,7 +1147,6 @@ async function resolveBatchStopEarnings(
     peakPayB: secondRow.rider_peak_pay ?? 0,
   });
   return {
-    ok: true,
     earningFirstStop: priced.feeA,
     earningSecondStop: priced.feeB,
     basePayFirstStop: priced.basePayA,
@@ -1310,16 +1315,6 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     // last stop gets base + return pay + own frozen peak.
     const distFirst = firstId === orderA.id ? distA : distB;
     const distSecond = secondId === orderA.id ? distA : distB;
-    const batchPay = await resolveBatchStopEarnings(
-      firstRow,
-      secondRow,
-      distFirst,
-      distSecond,
-      batchTenantId,
-    );
-    if (!batchPay.ok) {
-      return { success: false, error: batchPay.error };
-    }
     const {
       earningFirstStop,
       earningSecondStop,
@@ -1328,7 +1323,13 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       basePaySecondStop,
       returnPaySecondStop,
       tripDead,
-    } = batchPay;
+    } = await resolveBatchStopEarnings(
+      firstRow,
+      secondRow,
+      distFirst,
+      distSecond,
+      batchTenantId,
+    );
 
     // The combine rewrites stop-2's ETA to the batched trip. Keep the solo
     // values on the batch audit row so a pre-dispatch cancellation can restore
@@ -1623,16 +1624,6 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     // last stop gets base + return pay + own frozen peak.
     const distFirst = firstId === orderA.id ? distA : distB;
     const distSecond = secondId === orderA.id ? distA : distB;
-    const batchPay = await resolveBatchStopEarnings(
-      firstRow,
-      secondRow,
-      distFirst,
-      distSecond,
-      batchTenantId,
-    );
-    if (!batchPay.ok) {
-      return { success: false, error: batchPay.error };
-    }
     const {
       earningFirstStop,
       earningSecondStop,
@@ -1641,7 +1632,13 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       basePaySecondStop,
       returnPaySecondStop,
       tripDead,
-    } = batchPay;
+    } = await resolveBatchStopEarnings(
+      firstRow,
+      secondRow,
+      distFirst,
+      distSecond,
+      batchTenantId,
+    );
 
     const soloEtaSnapshot =
       secondRow.duration_seconds != null || secondRow.eta_minutes != null
@@ -1856,7 +1853,7 @@ export async function updateDeliveryRate(
   if (!auth.success || auth.session?.role !== 'admin') {
     return { success: false, error: 'Unauthorized' };
   }
-  const parsed = Number(ratePerKm);
+  const parsed = typeof ratePerKm === 'boolean' ? Number.NaN : Number(ratePerKm);
   const validationError = validateDeliveryFeeConfig({ perKmRate: parsed });
   if (validationError) {
     return { success: false, error: validationError };
@@ -1901,7 +1898,7 @@ export async function updateRiderBaseRate(
   if (!auth.success || auth.session?.role !== 'admin') {
     return { success: false, error: 'Unauthorized' };
   }
-  const parsed = Number(ratePerKm);
+  const parsed = typeof ratePerKm === 'boolean' ? Number.NaN : Number(ratePerKm);
   const validationError = validateRiderPayoutConfig({ perKmRate: parsed });
   if (validationError) {
     return { success: false, error: validationError };

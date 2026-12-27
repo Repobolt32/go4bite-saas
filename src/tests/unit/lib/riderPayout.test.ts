@@ -1,10 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   DEFAULT_PEAK_PAY_AMOUNT,
   DEFAULT_PEAK_PAY_ENABLED,
   DEFAULT_PEAK_PAY_END,
   DEFAULT_PEAK_PAY_START,
   DEFAULT_RIDER_PAYOUT,
+  buildDissolvedSurvivorPayoutPatch,
+  buildStageCancelRiderPayPatch,
   calculatePeakPay,
   calculateReturnPay,
   calculateRiderPayout,
@@ -14,6 +16,7 @@ import {
   isInPeakWindow,
   payoutConfigFromRow,
   resolveOrderBasePay,
+  resolveOrderDisplayEarning,
   stripReturnPayOnCancel,
   validatePeakPayConfig,
   validateReturnPayConfig,
@@ -558,5 +561,149 @@ describe('hasSettlementActivity', () => {
 
   it('is false when there are no rows at all', () => {
     expect(hasSettlementActivity([], [], [])).toBe(false);
+  });
+});
+
+describe('resolveOrderDisplayEarning', () => {
+  const cfg: RiderPayoutConfig = {
+    perKmRate: 15,
+    returnPayEnabled: true,
+    returnPayPerKm: 4,
+    peakPayEnabled: true,
+    peakPayStart: '18:00',
+    peakPayEnd: '22:00',
+    peakPayAmount: 25,
+  };
+
+  it('returns stored rider_earning directly without recomputing', () => {
+    expect(
+      resolveOrderDisplayEarning(
+        { rider_earning: 52, distance_km: 3, created_at: '2026-12-27T14:00:00.000Z' },
+        cfg,
+      ),
+    ).toBe(52);
+    expect(resolveOrderDisplayEarning({ rider_earning: 0, distance_km: 3 }, cfg)).toBe(0);
+  });
+
+  it('falls back to calculateTripPayout using created_at when rider_earning is null', () => {
+    // 3 km * 15 = 45 base + 3 * 4 = 12 return + 25 peak (19:30 IST) = 82
+    expect(
+      resolveOrderDisplayEarning(
+        { rider_earning: null, distance_km: 3, created_at: '2026-12-27T14:00:00.000Z' },
+        cfg,
+      ),
+    ).toBe(82);
+  });
+
+  it('returns 0 when both rider_earning and distance_km are null', () => {
+    expect(resolveOrderDisplayEarning({ rider_earning: null, distance_km: null }, cfg)).toBe(0);
+  });
+});
+
+describe('buildDissolvedSurvivorPayoutPatch', () => {
+  const cfg: RiderPayoutConfig = {
+    perKmRate: 15,
+    returnPayEnabled: true,
+    returnPayPerKm: 3,
+    peakPayEnabled: true,
+    peakPayStart: '19:00',
+    peakPayEnd: '22:00',
+    peakPayAmount: 30,
+  };
+
+  it('restores solo base, return, and frozen peak pay when distance_km is valid', () => {
+    expect(
+      buildDissolvedSurvivorPayoutPatch(
+        { rider_base_pay: 36, rider_return_pay: 0, rider_peak_pay: 15, rider_earning: 51, distance_km: 3.4 },
+        cfg,
+      ),
+    ).toEqual({
+      rider_base_pay: 36,
+      rider_return_pay: 10,
+      rider_earning: 61,
+    });
+  });
+
+  it('does not invent peak pay for null rider_peak_pay when distance_km is valid', () => {
+    expect(
+      buildDissolvedSurvivorPayoutPatch(
+        { rider_base_pay: null, rider_peak_pay: null, rider_earning: null, distance_km: 3 },
+        cfg,
+      ),
+    ).toEqual({
+      rider_base_pay: 45,
+      rider_return_pay: 9,
+      rider_earning: 54,
+    });
+  });
+
+  it('falls back to frozen base + stored return/peak when distance_km is missing', () => {
+    expect(
+      buildDissolvedSurvivorPayoutPatch(
+        { rider_base_pay: 24, rider_return_pay: 6, rider_peak_pay: 10, distance_km: null },
+        cfg,
+      ),
+    ).toEqual({ rider_earning: 40 });
+  });
+
+  it('returns empty patch when both distance_km and base/earning are missing', () => {
+    expect(buildDissolvedSurvivorPayoutPatch({ distance_km: null }, cfg)).toEqual({});
+  });
+});
+
+describe('buildStageCancelRiderPayPatch', () => {
+  it('strips return and peak pay on stage-3 cancel with rider', async () => {
+    const resolveConfig = vi.fn().mockResolvedValue({ perKmRate: 15 });
+    await expect(
+      buildStageCancelRiderPayPatch(
+        { rider_id: 'r1', rider_base_pay: 45, rider_earning: 65, distance_km: 3 },
+        3,
+        resolveConfig,
+      ),
+    ).resolves.toEqual({
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+      rider_earning: 45,
+    });
+    expect(resolveConfig).not.toHaveBeenCalled();
+  });
+
+  it('falls back to resolveConfig and distance_km on legacy stage-3 orders without stored pay', async () => {
+    const resolveConfig = vi.fn().mockResolvedValue({ perKmRate: 15 });
+    await expect(
+      buildStageCancelRiderPayPatch(
+        { rider_id: 'r1', rider_base_pay: null, rider_earning: null, distance_km: 3 },
+        3,
+        resolveConfig,
+      ),
+    ).resolves.toEqual({
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+      rider_earning: 45,
+    });
+    expect(resolveConfig).toHaveBeenCalledOnce();
+  });
+
+  it('zeroes earning, return, and peak pay on stage-2 cancel with rider', async () => {
+    const resolveConfig = vi.fn();
+    await expect(
+      buildStageCancelRiderPayPatch(
+        { rider_id: 'r1', rider_base_pay: 45, rider_earning: 65 },
+        2,
+        resolveConfig,
+      ),
+    ).resolves.toEqual({
+      rider_earning: 0,
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+    });
+    expect(resolveConfig).not.toHaveBeenCalled();
+  });
+
+  it('returns empty patch when no rider is assigned or stage is 0/1', async () => {
+    const resolveConfig = vi.fn();
+    await expect(buildStageCancelRiderPayPatch({ rider_id: null }, 3, resolveConfig)).resolves.toEqual({});
+    await expect(buildStageCancelRiderPayPatch({ rider_id: 'r1' }, 1, resolveConfig)).resolves.toEqual({});
+    expect(resolveConfig).not.toHaveBeenCalled();
   });
 });
