@@ -66,13 +66,15 @@ test('repro: rapid double-click on COD creates exactly one order (recounted afte
     await page.waitForSelector('#customer-name', { timeout: 15000 });
     await page.fill('#customer-name', 'Repro 2.5a');
     await page.fill('#customer-phone', phone);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '456 Sweep Road, Test City');
     await stubGeolocation(page, GEO_NEAR.latitude, GEO_NEAR.longitude);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect
       .poll(
         async () => {
-          const el = page.locator('p.text-xs.font-bold.mt-2');
+          const el = page.getByTestId('location-status');
           const text = ((await el.textContent().catch(() => '')) || '').toLowerCase();
           if (text.includes('verified') || text.includes('in range')) return 'verified';
           return text.slice(0, 80);
@@ -80,6 +82,8 @@ test('repro: rapid double-click on COD creates exactly one order (recounted afte
         { timeout: 30000, intervals: [500] },
       )
       .toBe('verified');
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
     const cod = page.locator('button:has-text("Cash on Delivery")');
     await expect(cod).toBeEnabled({ timeout: 30000 });
     await cod.dblclick();
@@ -124,18 +128,22 @@ test('P9: a retry after a lost createOrder response reuses the same idempotency 
     await page.waitForSelector('#customer-name', { timeout: 15000 });
     await page.fill('#customer-name', 'P9 Retry');
     await page.fill('#customer-phone', phone);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '456 Retry Road, Test City');
     await stubGeolocation(page, GEO_NEAR.latitude, GEO_NEAR.longitude);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect
       .poll(
         async () => {
-          const text = ((await page.locator('p.text-xs.font-bold.mt-2').textContent().catch(() => '')) || '').toLowerCase();
+          const text = ((await page.getByTestId('location-status').textContent().catch(() => '')) || '').toLowerCase();
           return text.includes('verified') || text.includes('in range') ? 'verified' : text.slice(0, 80);
         },
         { timeout: 30000, intervals: [500] }
       )
       .toBe('verified');
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     // The server commits the order, but the client never receives the response.
     await page.route('**/*', async (route) => {

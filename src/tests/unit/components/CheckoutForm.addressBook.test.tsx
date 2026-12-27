@@ -86,10 +86,17 @@ const savedAddresses = [
   { id: 'a2', label: 'Office', address: 'Tower B, Cyber Hub', lat: 28.495, lng: 77.089, distanceKm: 6.2, savedAt: 2 },
 ];
 const seedBook = () => localStorage.setItem(ADDRESS_BOOK_KEY, JSON.stringify(savedAddresses));
-const seedCustomer = (lat: number, lng: number) => localStorage.setItem(
+const seedCustomer = (lat: number, lng: number, address = 'Flat 402, Sector 15, Rohini') => localStorage.setItem(
   'resto_customer_v1:tenant-a',
-  JSON.stringify({ name: 'John Doe', phone: '9876543210', address: 'Flat 402, Sector 15, Rohini', lat, lng, savedAt: Date.now() })
+  JSON.stringify({ name: 'John Doe', phone: '9876543210', address, lat, lng, savedAt: Date.now() })
 );
+const openSheet = async () => {
+  await act(async () => { fireEvent.click(screen.getByTestId('delivery-location-row')); });
+  return screen.getByRole('dialog');
+};
+const closeSheet = async () => {
+  await act(async () => { fireEvent.click(screen.getByTestId('address-sheet-close')); });
+};
 
 describe('address book wiring (VC-1/VC-2/VC-3)', () => {
   beforeEach(() => {
@@ -103,21 +110,22 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     seedCustomer(28.5355, 77.391);
     await act(async () => { render(<CheckoutForm tenantId="tenant-a" />); });
 
+    await openSheet();
     const address = screen.getByLabelText(/Complete Delivery Address/i);
     fireEvent.change(address, { target: { value: `  ${'a'.repeat(length)}  ` } });
-    fireEvent.change(screen.getByLabelText(/Save this pin as/i), { target: { value: 'Work' } });
-    await act(async () => { fireEvent.click(screen.getByTestId('save-address-row')); });
-    const message = /Please enter your complete delivery address \(5–500 characters\)\./;
-    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByTestId('save-address-row')).toBeNull();
     expect(quoteDeliveryFee).not.toHaveBeenCalled();
+    await closeSheet();
 
+    const message = /Please enter your complete delivery address \(5–500 characters\)\./;
     const codButton = screen.getByRole('button', { name: /Cash on Delivery/i });
     await act(async () => { fireEvent.click(codButton); });
-    expect(screen.getAllByText(message)).toHaveLength(2);
+    expect(screen.getByText(message)).toBeInTheDocument();
     expect(quoteOrder).not.toHaveBeenCalled();
 
-    await act(async () => { fireEvent.submit(address.closest('form')!); });
-    expect(screen.getAllByText(message)).toHaveLength(2);
+    const form = document.querySelector('form')!;
+    await act(async () => { fireEvent.submit(form); });
+    expect(screen.getByText(message)).toBeInTheDocument();
     expect(quoteOrder).not.toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
   });
@@ -126,9 +134,11 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     seedCustomer(28.5355, 77.391);
     await act(async () => { render(<CheckoutForm tenantId="tenant-a" />); });
 
+    await openSheet();
     const address = screen.getByLabelText(/Complete Delivery Address/i);
     fireEvent.change(address, { target: { value: '' } });
-    await act(async () => { fireEvent.submit(address.closest('form')!); });
+    await closeSheet();
+    await act(async () => { fireEvent.submit(document.querySelector('form')!); });
 
     expect(screen.getByText('Please enter your complete delivery address (5–500 characters).')).toBeInTheDocument();
     expect(quoteOrder).not.toHaveBeenCalled();
@@ -143,7 +153,9 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     vi.mocked(quoteOrder).mockResolvedValueOnce({ success: true, data: {
       total_amount: 1000, delivery_fee: 30, distance_km: 1, discount_amount: 0,
     } });
+    await openSheet();
     fireEvent.change(screen.getByLabelText(/Complete Delivery Address/i), { target: { value: `  ${address}  ` } });
+    await closeSheet();
     const codButton = screen.getByRole('button', { name: /Cash on Delivery/i });
     await act(async () => { fireEvent.click(codButton); });
 
@@ -155,13 +167,16 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
     expect(quoteDeliveryFee).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('address-radio-a2')); // 6.2 km -> ceil(6.2)*12 = 84
-    const addressInput = screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement;
-    expect(addressInput.value).toBe('Tower B, Cyber Hub');
-    expect(screen.getAllByText(/₹84(\.00)?/).length).toBeGreaterThan(0);
+    await openSheet();
+    await act(async () => { fireEvent.click(screen.getByTestId('address-radio-a1')); }); // 4.6 km -> ceil(4.6)*12 = 60
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const row = screen.getByTestId('delivery-location-row');
+    expect(row).toHaveTextContent(/Delivery at Home/i);
+    expect(row).toHaveTextContent('Flat 402, Sector 15, Rohini');
+    expect(screen.getAllByText(/₹60(\.00)?/).length).toBeGreaterThan(0);
     expect(screen.getByText(/fee is exact/i)).toBeInTheDocument();
     expect(quoteDeliveryFee).not.toHaveBeenCalled(); // zero API cost on select
-    expect(readCustomerCache('tenant-a')).toMatchObject({ address: 'Tower B, Cyber Hub', lat: 28.495, lng: 77.089 });
+    expect(readCustomerCache('tenant-a')).toMatchObject({ address: 'Flat 402, Sector 15, Rohini', lat: 28.7041, lng: 77.1025 });
     view!.unmount();
   });
 
@@ -170,6 +185,10 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     seedCustomer(28.7041, 77.1025);
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+    const row = screen.getByTestId('delivery-location-row');
+    expect(row).toHaveTextContent(/Delivery at Home/i);
+    expect(row).toHaveTextContent('Flat 402, Sector 15, Rohini');
+    await openSheet();
     expect(screen.getByTestId('address-radio-a1')).toBeChecked();
     const addressInput = screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement;
     expect(addressInput.value).toBe('Flat 402, Sector 15, Rohini');
@@ -180,17 +199,21 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     seedCustomer(28.5355, 77.391); // hydrated confirmed pin, no matching radio
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+    await openSheet();
     fireEvent.change(screen.getByLabelText(/Save this pin as/i), { target: { value: 'Work' } });
     await act(async () => {
       fireEvent.click(screen.getByTestId('save-address-row'));
     });
     expect(quoteDeliveryFee).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText(/Address saved/i)).toBeInTheDocument();
     const entry = findAddressByCoords('tenant-a', 28.5355, 77.391)!;
     expect(entry).not.toBeNull();
     expect(entry.distanceKm).toBe(5.4);
     expect(entry.label).toBe('Work');
     view!.unmount();
     await act(async () => { render(<CheckoutForm tenantId="tenant-a" />); });
+    await openSheet();
     expect(screen.getByTestId('address-radio-' + findAddressByCoords('tenant-a', 28.5355, 77.391)!.id)).toBeTruthy();
   });
 
@@ -198,6 +221,7 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     seedBook(); // loads a1 (Home) and a2 (Office)
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+    await openSheet();
     expect(screen.getByTestId('address-radio-a1')).toBeInTheDocument();
     expect(screen.getByTestId('address-radio-a2')).toBeInTheDocument();
 
@@ -216,25 +240,28 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     seedCustomer(28.5355, 77.391); // confirmed pin + non-empty address
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+    await openSheet();
 
     fireEvent.change(screen.getByLabelText(/Save this pin as/i), { target: { value: 'Home' } });
     await act(async () => { fireEvent.click(screen.getByTestId('save-address-row')); });
+    expect(screen.queryByRole('dialog')).toBeNull();
 
+    await openSheet();
     fireEvent.change(screen.getByLabelText(/Save this pin as/i), { target: { value: 'Gym' } });
     await act(async () => { fireEvent.click(screen.getByTestId('save-address-row')); });
+    expect(screen.queryByRole('dialog')).toBeNull();
 
+    await openSheet();
     expect(screen.queryAllByTestId(/address-radio-/)).toHaveLength(1);
     expect(screen.getByText('Gym')).toBeInTheDocument();
     view!.unmount();
   });
 
   it('save callout is not offered when address textarea is blank (V2)', async () => {
-    localStorage.setItem(
-      'resto_customer_v1:tenant-a',
-      JSON.stringify({ name: 'John Doe', phone: '9876543210', address: '', lat: 28.5355, lng: 77.391, savedAt: Date.now() })
-    );
+    seedCustomer(28.5355, 77.391, '');
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+    await openSheet();
 
     // With blank address, the save-address-row callout is hidden
     expect(screen.queryByTestId('save-address-row')).toBeNull();
@@ -251,6 +278,7 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     seedBook();
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+    await openSheet();
 
     // Address a2 is 6.2 km -> ceil(6.2)*12 = ₹84 -> card explicitly shows the base fee
     expect(screen.getByText('₹84 base fee')).toBeInTheDocument();
@@ -266,9 +294,11 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
 
     let view: ReturnType<typeof render>;
     await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+    await openSheet();
 
-    // Select saved address a2
-    fireEvent.click(screen.getByTestId('address-radio-a2'));
+    // Select saved address a2 via its card body (also closes the sheet).
+    await act(async () => { fireEvent.click(document.getElementById('address-desc-a2')!); });
+    expect(screen.queryByRole('dialog')).toBeNull();
 
     // Attempt COD
     await act(async () => {
@@ -278,6 +308,25 @@ describe('address book wiring (VC-1/VC-2/VC-3)', () => {
     expect(quoteOrder).toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
     expect(screen.getByText('Delivery address is outside our service area.')).toBeInTheDocument();
+    view!.unmount();
+  });
+
+  it('default-selects the most recently saved address on mount without loading the map', async () => {
+    seedBook();
+    let view: ReturnType<typeof render>;
+    await act(async () => { view = render(<CheckoutForm tenantId="tenant-a" />); });
+
+    const row = screen.getByTestId('delivery-location-row');
+    expect(row).toHaveTextContent(/Delivery at Office/i);
+    expect(row).toHaveTextContent('Tower B, Cyber Hub');
+    expect(screen.getAllByText(/₹84(\.00)?/).length).toBeGreaterThan(0);
+    expect(quoteDeliveryFee).not.toHaveBeenCalled();
+
+    await openSheet();
+    expect(screen.getByTestId('address-radio-a2')).toBeChecked();
+    expect(screen.getByTestId('address-radio-a1')).not.toBeChecked();
+    expect(screen.queryByText(/Drag the pin to adjust/i)).toBeNull();
+    await closeSheet();
     view!.unmount();
   });
 

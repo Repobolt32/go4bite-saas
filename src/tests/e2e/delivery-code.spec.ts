@@ -122,19 +122,23 @@ test.describe.serial('Delivery handover code end-to-end', () => {
 
     await page.fill('#customer-name', customerName);
     await page.fill('#customer-phone', TEST_CUSTOMER_PHONE);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '44 Handover Street, Test City');
 
     await mockCheckoutGeolocation(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect
       .poll(
         async () => {
-          const text = (await page.locator('p.text-xs.font-bold.mt-2').textContent().catch(() => '')) || '';
+          const text = (await page.getByTestId('location-status').textContent().catch(() => '')) || '';
           return text.includes('✅') || text.includes('📍') || text.includes('Verified');
         },
         { timeout: 15000, intervals: [500] },
       )
       .toBe(true);
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     await page.click('button:has-text("Cash on Delivery")');
     const priceConfirm = page.locator('[data-testid="price-confirm"]');

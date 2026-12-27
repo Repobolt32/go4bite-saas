@@ -64,17 +64,21 @@ async function placeCODOrder(page: Page, context: { grantPermissions: (permissio
 
   await page.fill('#customer-name', 'E2E Cancel Window');
   await page.fill('#customer-phone', customerPhone);
+  await page.getByTestId('delivery-location-row').click();
+  await expect(page.getByTestId('add-address-sheet')).toBeVisible();
   await page.fill('#delivery-address', '456 Cancel Road, Test City');
 
   await context.grantPermissions(['geolocation']);
   await mockGeolocation(page);
-  await page.click('button:has-text("Detect Location")');
+  await page.getByTestId('use-current-location-btn').click();
 
   await expect.poll(async () => {
-    const status = page.locator('p.text-xs.font-bold.mt-2');
+    const status = page.getByTestId('location-status');
     const text = (await status.textContent().catch(() => '')) || '';
     return text.includes('✅') || text.includes('📍') || text.includes('Verified');
   }, { timeout: 15000, intervals: [500] }).toBe(true);
+  await page.getByTestId('address-sheet-close').click();
+  await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
   await page.click('button:has-text("Cash on Delivery")');
   await page.waitForURL(/\/checkout\/success/, { timeout: 20000 });

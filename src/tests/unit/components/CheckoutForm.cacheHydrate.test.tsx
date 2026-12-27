@@ -143,7 +143,14 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
     expect(isValidCustomerCache([])).toBe(false);
   });
 
-  it('mounts with valid cache: prefills fields, shows map, and estimates the delivery fee (no "Will be calculated at checkout")', async () => {
+  const openSheet = async () => {
+    await act(async () => { fireEvent.click(screen.getByTestId('delivery-location-row')); });
+  };
+  const closeSheet = async () => {
+    await act(async () => { fireEvent.click(screen.getByTestId('address-sheet-close')); });
+  };
+
+  it('mounts with valid cache: prefills fields, estimates the delivery fee, and keeps the billable map closed', async () => {
     const cached = {
       name: 'Kailash Prasad',
       phone: '9876543210',
@@ -160,23 +167,28 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
-    // Check prefilled inputs
+    // Check prefilled inputs: contact fields on the page, address on the location row.
     const nameInput = screen.getByLabelText(/Full Name/i) as HTMLInputElement;
     const phoneInput = screen.getByLabelText(/Phone Number/i) as HTMLInputElement;
-    const addressInput = screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement;
+    const row = screen.getByTestId('delivery-location-row');
 
     expect(nameInput.value).toBe('Kailash Prasad');
     expect(phoneInput.value).toBe('9876543210');
-    expect(addressInput.value).toBe('Flat 402, Sector 15, Rohini');
+    expect(row).toHaveTextContent('Flat 402, Sector 15, Rohini');
 
     // Check amber info locationStatus
-    expect(screen.getByText(/Using your last delivery location — tap Detect Location to re-check or drag the pin/i)).toBeInTheDocument();
+    expect(screen.getByText(/Using your last delivery location — tap the delivery location to adjust the pin/i)).toBeInTheDocument();
 
     expect(screen.getAllByText(/₹30(\.00)?/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Will be calculated at checkout/i)).toBeNull();
 
-    // Check map drag pin indicator is shown
-    expect(screen.getByText(/Drag the pin to adjust your exact location/i)).toBeInTheDocument();
+    // The hydrated location is confirmed, but the billable map waits for an
+    // explicit request inside the Add Address sheet.
+    await openSheet();
+    const addressInput = screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement;
+    expect(addressInput.value).toBe('Flat 402, Sector 15, Rohini');
+    expect(screen.queryByText(/Drag the pin to adjust your exact location/i)).toBeNull();
+    await closeSheet();
 
     // Tenant-scoped hydration leaves the legacy key alone
     expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBe('old_phone_to_keep');
@@ -202,7 +214,10 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
     const nameInput = screen.getByLabelText(/Full Name/i) as HTMLInputElement;
 
     expect(phoneInput.value).toBe('');
+    expect(screen.getByTestId('delivery-location-row')).toHaveTextContent(/Choose delivery location/i);
+    await openSheet();
     expect(screen.getByLabelText(/Complete Delivery Address/i)).toHaveValue('');
+    await closeSheet();
     expect(nameInput.value).toBe('');
     expect(localStorage.getItem(LEGACY_PHONE_KEY)).toBe('9123456789');
 
@@ -274,12 +289,13 @@ describe('GAP-4 [C4.1 - C4.4]: CheckoutForm Customer Address Cache & Hydration',
       view = render(<CheckoutForm tenantId="tenant-a" />);
     });
 
-    // Update name and address
+    // Update name and address (address lives inside the Add Address sheet)
     const nameInput = screen.getByLabelText(/Full Name/i);
-    const addressInput = screen.getByLabelText(/Complete Delivery Address/i);
-
     fireEvent.change(nameInput, { target: { value: 'Aman Updated' } });
+    await openSheet();
+    const addressInput = screen.getByLabelText(/Complete Delivery Address/i);
     fireEvent.change(addressInput, { target: { value: '99 MG Road, Gurgaon' } });
+    await closeSheet();
 
     mockQuoteOrder.mockResolvedValueOnce({ success: true, data: { total_amount: 480, delivery_fee: 30, distance_km: 0, discount_amount: 0 } });
     const codButton = screen.getByRole('button', { name: /Cash on Delivery/i });

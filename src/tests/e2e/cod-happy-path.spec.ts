@@ -136,19 +136,23 @@ test.describe('COD Happy Path', () => {
     // Fill checkout form
     await page.fill('#customer-name', 'E2E Happy Path');
     await page.fill('#customer-phone', customerPhone);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '123 Test Lane, Test City');
 
     // Mock geolocation and detect location
     await context.grantPermissions(['geolocation']);
     await mockGeolocation(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
 
     // Wait for location confirmation text
     await expect.poll(async () => {
-      const status = page.locator('p.text-xs.font-bold.mt-2');
+      const status = page.getByTestId('location-status');
       const text = (await status.textContent().catch(() => '')) || '';
       return text.includes('✅') || text.includes('📍') || text.includes('Verified');
     }, { timeout: 15000, intervals: [500] }).toBe(true);
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     // Click Cash on Delivery
     await page.click('button:has-text("Cash on Delivery")');

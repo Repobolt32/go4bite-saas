@@ -136,20 +136,24 @@ test.describe('Razorpay test-mode UPI payment', () => {
     await openCheckout(page);
     await page.fill('#customer-name', 'E2E UPI Payment');
     await page.fill('#customer-phone', phone);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '789 UPI Road, Test City');
 
     await stubGeolocation(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect
       .poll(
         async () => {
-          const el = page.locator('p.text-xs.font-bold.mt-2');
+          const el = page.getByTestId('location-status');
           const text = ((await el.textContent().catch(() => '')) || '').toLowerCase();
           return text.includes('verified') || text.includes('in range') ? 'verified' : text.slice(0, 80);
         },
         { timeout: 30000, intervals: [500] },
       )
       .toBe('verified');
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     const payButton = page.locator('button:has-text("Pay & Order")');
     await expect(payButton).toBeEnabled({ timeout: 30000 });

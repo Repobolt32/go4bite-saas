@@ -1,6 +1,6 @@
 /* eslint-disable react/display-name */
 import React from 'react';
-import { render, act, waitFor } from '@testing-library/react';
+import { render, act, waitFor, fireEvent, screen } from '@testing-library/react';
 import CheckoutForm from '@/components/CheckoutForm';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -174,6 +174,16 @@ describe('CheckoutForm map lifecycle', () => {
   it('constructs the map once and only recenters on pin moves', async () => {
     const { unmount } = render(<CheckoutForm tenantId="tenant-a" />);
 
+    // The billable map only mounts after an explicit picker request inside the sheet.
+    expect(mapCtor).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('delivery-location-row'));
+    });
+    expect(mapCtor).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+
     await waitFor(() => expect(mapCtor).toHaveBeenCalledTimes(1));
     const map = mapCtor.mock.results[0].value as FakeMap;
     const marker = FakeMarker.instances[0];
@@ -193,5 +203,34 @@ describe('CheckoutForm map lifecycle', () => {
     unmount();
     expect(removeListener).toHaveBeenCalled();
     expect(marker.setMap).toHaveBeenCalledWith(null);
+    expect(removeListener.mock.invocationCallOrder[0]).toBeLessThan(
+      marker.setMap.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not log raw coordinates to the console while dragging the pin', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { unmount } = render(<CheckoutForm tenantId="tenant-a" />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('delivery-location-row'));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('open-map-picker'));
+      });
+      await waitFor(() => expect(mapCtor).toHaveBeenCalledTimes(1));
+
+      const marker = FakeMarker.instances[0];
+      await dragTo(marker, 24.8, 85.02);
+
+      const rawCoordLogs = logSpy.mock.calls.filter((args) => {
+        const text = JSON.stringify(args);
+        return /Marker dragged/.test(text) || /"lat"|"lng"|lat=|lng=/.test(text);
+      });
+      expect(rawCoordLogs).toEqual([]);
+      unmount();
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 });

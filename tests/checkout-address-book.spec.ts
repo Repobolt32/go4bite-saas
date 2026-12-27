@@ -55,14 +55,20 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
 
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
+
     // 1. Save with label "Home"
     const nicknameInput = page.getByLabel(/Save this pin as/i);
     await expect(nicknameInput).toBeVisible();
     await nicknameInput.fill('Home');
     const saveBtn = page.getByTestId('save-address-row');
     await saveBtn.click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
-    // Verify 1 card appears
+    // Reopen sheet to verify 1 card appears
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     const cards = page.locator('[data-testid^="address-radio-"]');
     await expect(cards).toHaveCount(1);
     const cardLabel = page.locator('label[for^="address-radio-"]');
@@ -71,8 +77,10 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     // 2. Save the same pin with label "Gym"
     await nicknameInput.fill('Gym');
     await saveBtn.click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     // Verify still exactly 1 card in UI, label changed to "Gym"
+    await page.getByTestId('delivery-location-row').click();
     await expect(cards).toHaveCount(1);
     await expect(cardLabel).toHaveText('Gym');
 
@@ -86,6 +94,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     // 3. Reload page and verify state survives
     await page.reload();
     await page.waitForSelector('form');
+    await page.getByTestId('delivery-location-row').click();
     await expect(page.locator('[data-testid^="address-radio-"]')).toHaveCount(1);
     await expect(page.locator('label[for^="address-radio-"]')).toHaveText('Gym');
   });
@@ -111,6 +120,9 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
 
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
+
     // Address textarea is empty -> Save callout must NOT be rendered
     const saveRow = page.getByTestId('save-address-row');
     await expect(saveRow).toHaveCount(0);
@@ -131,9 +143,11 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
       await page.getByLabel(/Save this pin as/i).fill('Home');
     }
     await page.getByTestId('save-address-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     // Card is saved cleanly, no error
     await expect(page.getByText('Could not save this address.')).not.toBeVisible();
+    await page.getByTestId('delivery-location-row').click();
     await expect(page.locator('[data-testid^="address-radio-"]')).toHaveCount(1);
   });
 
@@ -160,6 +174,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
 
+    await page.getByTestId('delivery-location-row').click();
     // Card should render "base fee" explicitly
     const feeBadge = page.locator('text=/₹\\d+ base fee/');
     await expect(feeBadge).toBeVisible();
@@ -197,6 +212,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     await page.goto(`${BASE_URL}/checkout`);
     await page.waitForSelector('form');
 
+    await page.getByTestId('delivery-location-row').click();
     const radio1 = page.getByTestId('address-radio-addr-k1');
     const radio2 = page.getByTestId('address-radio-addr-k2');
     await expect(radio1).toBeVisible();
@@ -206,15 +222,23 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
     const label1 = page.locator('label[for="address-radio-addr-k1"]');
     await expect(label1).toHaveText('Home');
 
-    // Focus radio and select via keyboard Space
+    // Focus radio and select via keyboard Space (selecting closes the sheet)
     await radio1.focus();
     await page.keyboard.press('Space');
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
+    await expect(page.getByTestId('delivery-location-row')).toContainText('Delivery at Home');
+
+    await page.getByTestId('delivery-location-row').click();
     await expect(radio1).toBeChecked();
     await expect(page.getByText('Selected', { exact: true })).toBeVisible();
 
     // Navigate to radio2 and select via keyboard Enter
     await radio2.focus();
     await page.keyboard.press('Enter');
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
+    await expect(page.getByTestId('delivery-location-row')).toContainText('Delivery at Studio');
+
+    await page.getByTestId('delivery-location-row').click();
     await expect(radio2).toBeChecked();
     await expect(radio1).not.toBeChecked();
   });
@@ -230,6 +254,7 @@ test.describe('Checkout Address Book Bugs Verification (Real-World Criteria)', (
 
     // Form loads safely, inputs are interactable
     await expect(page.locator('input[name="name"]')).toBeVisible();
+    await page.getByTestId('delivery-location-row').click();
     await expect(page.locator('textarea[name="address"]')).toBeVisible();
   });
 });

@@ -189,10 +189,14 @@ test.describe.serial('e2e webhook integrity', () => {
     await page.waitForSelector('#customer-name', { timeout: 15000 });
     await page.fill('#customer-name', 'E2E Webhook Integrity');
     await page.fill('#customer-phone', phone);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '9 Webhook Way, Test City');
     await stubGeolocation(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect(page.locator('input[name="lat"]')).toHaveCount(1, { timeout: 20000 });
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     const payButton = page.locator('button:has-text("Pay & Order")');
     await expect(payButton).toBeEnabled({ timeout: 30000 });

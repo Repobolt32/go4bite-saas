@@ -66,18 +66,22 @@ test.describe('1.4 distance service unavailable (keyless server)', () => {
       await page.waitForSelector('#customer-name', { timeout: 15000 });
       await page.fill('#customer-name', 'Sweep 1.4');
       await page.fill('#customer-phone', phone);
+      await page.getByTestId('delivery-location-row').click();
+      await expect(page.getByTestId('add-address-sheet')).toBeVisible();
       await page.fill('#delivery-address', '456 Sweep Road, Test City');
       // ~5km north of the restaurant: inside the 10km delivery radius but
       // far outside the 0.0002° proximity override, so the server really
       // calls Google (keyless → null route). Pinning the resto coords
       // themselves trips the override and never exercises the outage path.
       await stubGeolocation(page, 24.8425, 85.01);
-      await page.click('button:has-text("Detect Location")');
+      await page.getByTestId('use-current-location-btn').click();
       // Client soft-warns but accepts the pin (never a dead end).
-      await expect(page.locator('p.text-xs.font-bold.mt-2')).toContainText(/Location Verified \(In Range\)/i, {
+      await expect(page.getByTestId('location-status')).toContainText(/Location Verified \(In Range\)/i, {
         timeout: 30000,
       });
       await expect(page.locator('input[name="lat"]')).toHaveCount(1);
+      await page.getByTestId('address-sheet-close').click();
+      await expect(page.getByTestId('add-address-sheet')).toBeHidden();
       // Server is the gate: rejects instead of writing a zero-fee order.
       await page.locator('button:has-text("Cash on Delivery")').click();
       await expect(page.locator('text=/unable to calculate delivery route/i')).toBeVisible({ timeout: 60000 });
