@@ -105,6 +105,13 @@ const tapCOD = async () => {
     fireEvent.click(screen.getByRole('button', { name: /Cash on Delivery/i }));
   });
 };
+const openSheet = async () => {
+  await act(async () => { fireEvent.click(screen.getByTestId('delivery-location-row')); });
+  return screen.getByRole('dialog');
+};
+const closeSheet = async () => {
+  await act(async () => { fireEvent.click(screen.getByTestId('address-sheet-close')); });
+};
 
 describe('business journeys (JT-1..JT-6) — goal-session verification', () => {
   beforeEach(() => {
@@ -129,11 +136,15 @@ describe('business journeys (JT-1..JT-6) — goal-session verification', () => {
     (createOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { id: 'order-jt1', total_amount: 507 } });
 
     await mount();
-    expect(screen.getByTestId('address-radio-a1')).toBeChecked();
+    expect(screen.getByTestId('delivery-location-row')).toHaveTextContent(/Delivery at Home/i);
     expect(screen.getAllByText(/₹57(\.00)?/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/₹507(\.00)?/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Price updated/)).toBeNull();
     expect(quoteDeliveryFee).not.toHaveBeenCalled();
+
+    await openSheet();
+    expect(screen.getByTestId('address-radio-a1')).toBeChecked();
+    await closeSheet();
 
     await tapCOD();
 
@@ -151,10 +162,12 @@ describe('business journeys (JT-1..JT-6) — goal-session verification', () => {
     (createOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { id: 'order-jt2', total_amount: 507 } });
 
     await mount();
+    await openSheet();
     fireEvent.change(screen.getByLabelText(/Save this pin as/i), { target: { value: 'Work' } });
     await act(async () => {
       fireEvent.click(screen.getByTestId('save-address-row'));
     });
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(quoteDeliveryFee).toHaveBeenCalledTimes(1);
     expect(findAddressByCoords('tenant-a', 28.5355, 77.391)!.distanceKm).toBe(5.53);
     expect(screen.getByText(/Address saved/i)).toBeInTheDocument();
@@ -162,13 +175,37 @@ describe('business journeys (JT-1..JT-6) — goal-session verification', () => {
     view!.unmount();
     await mount();
     const radioId = findAddressByCoords('tenant-a', 28.5355, 77.391)!.id;
+    await openSheet();
     expect(screen.getByTestId(`address-radio-${radioId}`)).toBeChecked();
+    await closeSheet();
     expect(screen.getAllByText(/₹57(\.00)?/).length).toBeGreaterThan(0);   // fee from stored distance
     expect(quoteDeliveryFee).toHaveBeenCalledTimes(1);              // STILL one — remount costs nothing
 
     await tapCOD();
     expect(createOrder).toHaveBeenCalledTimes(1);
     expect(mockPush).toHaveBeenCalledWith('/checkout/success?order_id=order-jt2');
+  });
+
+  it('JT-7: saved-only customer gets the most recent address preselected and orders without opening the sheet or using geolocation', async () => {
+    const OFFICE = { id: 'a2', label: 'Office', address: 'Tower B, Cyber Hub', lat: 28.495, lng: 77.089, distanceKm: 4.6, savedAt: 2 };
+    seedBook(HOME, OFFICE); // Office is the most recently saved entry
+    (quoteOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { total_amount: 495, delivery_fee: 45, distance_km: 4.6, discount_amount: 0 } });
+    (createOrder as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, data: { id: 'order-jt7', total_amount: 495 } });
+
+    await mount();
+    expect(screen.getByTestId('delivery-location-row')).toHaveTextContent(/Delivery at Office/i);
+    expect(screen.getAllByText(/₹45(\.00)?/).length).toBeGreaterThan(0); // stored 4.6 km slab fee
+    expect(quoteDeliveryFee).not.toHaveBeenCalled(); // no GPS / billable route quote on load
+    await openSheet();
+    expect(screen.getByTestId('address-radio-a2')).toBeChecked();
+    expect(screen.getByTestId('address-radio-a1')).not.toBeChecked();
+    expect((screen.getByLabelText(/Complete Delivery Address/i) as HTMLTextAreaElement).value).toBe('Tower B, Cyber Hub');
+    expect(screen.queryByText(/Drag the pin to adjust/i)).toBeNull();
+    await closeSheet();
+
+    await tapCOD();
+    expect(createOrder).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith('/checkout/success?order_id=order-jt7');
   });
 
   it('JT-3 positive: server fee drift shows the consent modal BEFORE any order row exists, consent proceeds once', async () => {
@@ -286,12 +323,16 @@ describe('business journeys (JT-1..JT-6) — goal-session verification', () => {
     seedBook(HOME);
     seedCustomer(HOME.lat, HOME.lng);
     await mount();
+    await openSheet();
     expect(screen.getByTestId('address-radio-a1')).toBeChecked();
+    await closeSheet();
     view!.unmount();
 
     localStorage.setItem(ADDRESS_BOOK_KEY, '{corrupt-json:::');
     await mount();
+    await openSheet();
     expect(screen.queryByTestId('address-radio-a1')).toBeNull();
+    await closeSheet();
     view!.unmount();
   });
 });

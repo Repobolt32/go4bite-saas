@@ -19,27 +19,25 @@ import { estimateRoadRoute } from '@/lib/batch';
 import { getRestoCoordinates } from '@/lib/validation';
 import { restaurant } from '../../config/restaurant';
 import { logger } from '@/lib/logger';
-import { readAddressBook, upsertAddress, removeAddress, findAddressByCoords, type SavedAddress } from '@/lib/addressBook';
-import { quoteDeliveryFee } from '@/app/actions/distanceActions';
-import AddressPicker from '@/components/AddressPicker';
+import { readAddressBook, type SavedAddress } from '@/lib/addressBook';
+import AddAddressSheet, { type DeliveryLocationState, type LocationStatus } from '@/components/AddAddressSheet';
 import { DELIVERY_ADDRESS_ERROR, isValidDeliveryAddress } from '@/lib/deliveryAddress';
 import { readCustomerCache, saveCustomerCache, saveSelectedDeliveryLocation } from '@/lib/customerCache';
-// BUG-055 fix: store google.maps.MapsEventListener handle and call google.maps.event.removeListener(handle) or clearInstanceListeners on cleanup
+// BUG-055 fix lives in AddAddressSheet: store the google.maps.MapsEventListener handle and remove it on cleanup.
 
 const RAZORPAY_KEY_ID = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
 const ONLINE_PAY_ENABLED = Boolean(RAZORPAY_KEY_ID);
 
-type LocationStatusType = 'success' | 'warning' | 'error' | 'info' | 'loading';
-
-interface LocationStatus {
-  type: LocationStatusType;
-  message: string;
+function isFiniteCoordinate(value: number | null): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
 }
 
-function locationStatusClasses(type: LocationStatusType): string {
+function locationStatusClasses(type: LocationStatus['type']): string {
   switch (type) {
     case 'success':
       return 'text-green-600';
+    case 'error':
+      return 'text-red-600';
     default:
       return 'text-amber-600';
   }
@@ -52,19 +50,6 @@ declare global {
       open: () => void;
     };
   }
-}
-
-interface GoogleMapInstance {
-  setCenter: (latLng: { lat: number; lng: number }) => void;
-}
-
-type MapsEventListener = { remove: () => void };
-
-interface GoogleMarkerInstance {
-  setPosition: (latLng: { lat: number; lng: number }) => void;
-  addListener: (event: string, cb: () => void) => MapsEventListener;
-  getPosition: () => { lat: () => number; lng: () => number } | null;
-  setMap: (map: GoogleMapInstance | null) => void;
 }
 
 export default function CheckoutForm({
@@ -158,6 +143,7 @@ export default function CheckoutForm({
   // with an unchanged cart reuses the already-created order row instead of
   // orphaning it (OpenBug 3.3). Server reuses the Razorpay order per row.
   const pendingOrderRef = useRef<{ orderId: string; cartKey: string } | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const [priceConfirm, setPriceConfirm] = useState<{ displayed: number; server: number; orderId: string | null; cod: boolean } | null>(null);
   const consentRef = useRef<number | null>(null);
   // Online-pay availability + active key id. The initial value mirrors the
@@ -195,37 +181,11 @@ export default function CheckoutForm({
   const [deliveryFee, setDeliveryFee] = useState<number>(0);
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
-  const [saveLabel, setSaveLabel] = useState('');
-  const [savingAddress, setSavingAddress] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [showMap, setShowMap] = useState(false);
-  const [mapScriptNeeded, setMapScriptNeeded] = useState(false);
-
-  useEffect(() => {
-    if (showMap) setMapScriptNeeded(true);
-  }, [showMap]);
-  // Map preview center shown for a MANUAL pin drop when no verified coords
-  // exist (e.g. geolocation denied). Never treated as a delivery location:
-  // formData.lat/lng stay null so submit remains disabled until the user
-  // drags the pin.
-  const [mapPreview, setMapPreview] = useState<{ lat: number; lng: number } | null>(null);
-  const [isLocating, setIsLocating] = useState(false);
-  // True only when the pin reflects a user-verified delivery spot (GPS fix or
-  // manual drag). Fallback coords (e.g. restaurant center shown so the map is
-  // usable) must never be submitted as the delivery location.
+  const [sheetOpen, setSheetOpen] = useState(false);
+  // True only when the pin reflects a user-verified delivery spot (GPS fix,
+  // saved address, or manual drag). Fallback preview coords are never confirmed.
   const [locationConfirmed, setLocationConfirmed] = useState(false);
-  const [isMapScriptLoaded, setIsMapScriptLoaded] = useState(
-    typeof window !== 'undefined' &&
-    typeof (window as unknown as { google?: { maps?: unknown } }).google !== 'undefined' &&
-    typeof (window as unknown as { google?: { maps?: unknown } }).google?.maps !== 'undefined'
-  );
-  const [mapLoadError, setMapLoadError] = useState<string | null>(null);
   const [activeOffers, setActiveOffers] = useState<ActiveOffer[]>([]);
-  const mapRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<GoogleMapInstance | null>(null);
-  const markerInstanceRef = useRef<GoogleMarkerInstance | null>(null);
-  const dragListenerRef = useRef<MapsEventListener | null>(null);
-  const feeCfgRef = useRef(feeCfg);
   const [offersLoading, setOffersLoading] = useState(false);
   const [isRazorpayReady, setIsRazorpayReady] = useState(false);
 
@@ -314,24 +274,6 @@ export default function CheckoutForm({
     };
   }, [codEnabled, formData.phone]);
 
-  // Google calls this global exactly when the Maps JS API loads but rejects
-  // the key (invalid key, billing disabled, API not enabled, referrer not
-  // allowed, quota exceeded). That failure mode renders Google's own "Oops!
-  // This page didn't load Google Maps correctly" overlay with no app-level
-  // signal — register the callback before the script loads so we can show an
-  // actionable message instead of leaving the customer stuck on Google's page.
-  useEffect(() => {
-    const win = window as unknown as { gm_authFailure?: () => void };
-    win.gm_authFailure = () => {
-      console.error('[GoogleMap] gm_authFailure — API key rejected (invalid key, billing disabled, API not enabled, or referrer restriction).');
-      setIsMapScriptLoaded(false);
-      setMapLoadError('Map unavailable right now (configuration issue on our end). You can still drag the pin below once it loads, or place your order — our team has been notified.');
-    };
-    return () => {
-      delete win.gm_authFailure;
-    };
-  }, []);
-
   const fetchOffers = useCallback(async () => {
     setOffersLoading(true);
     try {
@@ -349,68 +291,106 @@ export default function CheckoutForm({
   }, [setOffersLoading, setActiveOffers]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        setSavedAddresses(readAddressBook(tenantId));
-        const cached = readCustomerCache(tenantId);
-        if (cached) {
-          setFormData(prev => ({
-            ...prev,
-            name: cached.name,
-            phone: cached.phone,
-            address: cached.address,
-            lat: cached.lat,
-            lng: cached.lng,
-          }));
+    if (typeof window === 'undefined') return;
+    try {
+      const book = readAddressBook(tenantId);
+      setSavedAddresses(book);
+      const cached = readCustomerCache(tenantId);
+      setFormData(prev => ({
+        ...prev,
+        name: cached?.name ?? '',
+        phone: cached?.phone ?? '',
+        address: cached?.address ?? '',
+        lat: cached?.lat ?? null,
+        lng: cached?.lng ?? null,
+      }));
 
-          if (
-            cached.lat !== null &&
-            cached.lng !== null &&
-            Number.isFinite(cached.lat) &&
-            Number.isFinite(cached.lng) &&
-            cached.lat >= -90 &&
-            cached.lat <= 90 &&
-            cached.lng >= -180 &&
-            cached.lng <= 180
-          ) {
-            setShowMap(true);
-            setLocationStatus({
-              type: 'info',
-              message: 'Using your last delivery location — tap Detect Location to re-check or drag the pin',
-            });
-            // Saved location was confirmed by the customer when it was cached
-            // — hydrating it does not require a fresh pin drag.
-            setLocationConfirmed(true);
-            // A4c-v2: prefer a SAVED address for the hydrated pin — its stored distanceKm
-            // is the server-computed road distance, so displayed fee === order fee and
-            // the price-changed popup never fires. Estimate only when nothing matches.
-            const matched = (cached.lat !== null && cached.lng !== null)
-              ? findAddressByCoords(tenantId, cached.lat, cached.lng)
-              : null;
-            if (matched) {
-              setSelectedAddressId(matched.id);
-              setFormData(prev => ({ ...prev, address: matched.address, lat: matched.lat, lng: matched.lng }));
-              setDeliveryFee(calculateDeliveryFee(matched.distanceKm, feeCfg));
-            } else if (cached.lat !== null && cached.lng !== null) {
-              try {
-                const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
-                const est = estimateRoadRoute(
-                  { lat: restoLat, lng: restoLng },
-                  { lat: cached.lat, lng: cached.lng }
-                );
-                setDeliveryFee(calculateDeliveryFee(est.distanceKm, feeCfg));
-              } catch (err) {
-                console.error('[CheckoutForm] failed to estimate fee from cached location:', err);
-                setDeliveryFee(0);
-              }
-            }
-          }
+      const cachedCoords =
+        cached &&
+        isFiniteCoordinate(cached.lat) &&
+        isFiniteCoordinate(cached.lng) &&
+        cached.lat >= -90 &&
+        cached.lat <= 90 &&
+        cached.lng >= -180 &&
+        cached.lng <= 180
+          ? { lat: cached.lat, lng: cached.lng }
+          : null;
+
+      // Default selection: cached last-used address when it matches a saved
+      // entry, else the most recently saved entry. A default selection must
+      // never open the map — that is a billable map load the customer did not
+      // ask for. Saved entries already carry their server-computed distanceKm.
+      const matched = cachedCoords
+        ? book.find(a => a.lat === cachedCoords.lat && a.lng === cachedCoords.lng) ?? null
+        : null;
+      const defaultAddress =
+        matched ??
+        (book.length > 0
+          ? book.reduce((latest, a) => (a.savedAt >= latest.savedAt ? a : latest))
+          : null);
+
+      if (defaultAddress) {
+        setSelectedAddressId(defaultAddress.id);
+        setFormData(prev => ({
+          ...prev,
+          address: defaultAddress.address,
+          lat: defaultAddress.lat,
+          lng: defaultAddress.lng,
+        }));
+        setDeliveryFee(calculateDeliveryFee(defaultAddress.distanceKm, feeCfg));
+        setLocationConfirmed(true);
+        setLocationStatus({ type: 'info', message: 'Saved address selected — fee is exact' });
+      } else if (cachedCoords) {
+        // No saved entry: keep the legacy last-used-location hydration. The
+        // map stays closed — the location row opens the sheet on request.
+        setLocationStatus({
+          type: 'info',
+          message: 'Using your last delivery location — tap the delivery location to adjust the pin',
+        });
+        // Saved location was confirmed by the customer when it was cached
+        // — hydrating it does not require a fresh pin drag.
+        setLocationConfirmed(true);
+        try {
+          const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
+          const est = estimateRoadRoute(
+            { lat: restoLat, lng: restoLng },
+            { lat: cachedCoords.lat, lng: cachedCoords.lng }
+          );
+          setDeliveryFee(calculateDeliveryFee(est.distanceKm, feeCfg));
+        } catch (err) {
+          console.error('[CheckoutForm] failed to estimate fee from cached location:', err);
+          setDeliveryFee(0);
         }
-      } catch (err) {
-        logger.error('[CheckoutForm] Failed to hydrate customer address cache', err);
+      } else {
+        setSelectedAddressId(null);
+        setDeliveryFee(0);
+        setLocationConfirmed(false);
+        setLocationStatus({ type: 'info', message: '' });
       }
+    } catch (err) {
+      logger.error('[CheckoutForm] Failed to hydrate customer address cache', err);
     }
   }, [fetchOffers, feeCfg, tenantId]);
+
+  const handleLocationChange = useCallback((next: DeliveryLocationState) => {
+    setFormData(prev => ({ ...prev, address: next.address, lat: next.lat, lng: next.lng }));
+    setDeliveryFee(next.deliveryFee);
+    setLocationConfirmed(next.confirmed);
+    setSelectedAddressId(next.selectedAddressId);
+    setLocationStatus(next.status);
+    if (
+      next.confirmed &&
+      isFiniteCoordinate(next.lat) &&
+      isFiniteCoordinate(next.lng) &&
+      isValidDeliveryAddress(next.address)
+    ) {
+      saveSelectedDeliveryLocation(tenantId, {
+        address: next.address,
+        lat: next.lat,
+        lng: next.lng,
+      });
+    }
+  }, [tenantId]);
 
   const offerResult = useMemo(() => applyOffers(totalPrice, deliveryFee, activeOffers), [totalPrice, deliveryFee, activeOffers]);
 
@@ -426,258 +406,6 @@ export default function CheckoutForm({
   useEffect(() => {
     onOffersApplied?.(offerResult);
   }, [offerResult, onOffersApplied]);
-
-  const resolveLocationFee = useCallback(async (lat: number, lng: number): Promise<number | null> => {
-    // 1st choice: real Google road distance through the shared rate-limited leg
-    // cache (120 s TTL). Fallback: previous local estimate so the flow never
-    // hard-fails when Google is rate-limited/offline.
-    try {
-      const res = await quoteDeliveryFee(lat, lng);
-      if (res.success) return res.data.distanceKm;
-    } catch (err) {
-      console.error('[CheckoutForm] server quote failed, falling back to estimate:', err);
-    }
-    const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
-    return estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat, lng }).distanceKm;
-  }, []);
-
-  useEffect(() => {
-    feeCfgRef.current = feeCfg;
-  }, [feeCfg]);
-
-  // Mount-only map init: the Map and Marker are created once per checkout.
-  // Coordinate changes flow through the update effect below and mutate the
-  // existing instances instead of constructing a new (billable) map load.
-  useEffect(() => {
-    if (!showMap || !mapRef.current) return;
-
-    const center = (formData.lat && formData.lng)
-      ? { lat: formData.lat, lng: formData.lng }
-      : mapPreview;
-    if (!center) return;
-    if (mapInstanceRef.current) return;
-
-    const google = (window as unknown as { google?: { maps: { Map: new (el: HTMLElement, opt: Record<string, unknown>) => GoogleMapInstance; Marker: new (opt: Record<string, unknown>) => GoogleMarkerInstance } } }).google;
-    if (!google || !google.maps) {
-      console.warn('Google Maps API not loaded yet.');
-      return;
-    }
-
-    const latLng = { lat: center.lat, lng: center.lng };
-
-    const map = new google.maps.Map(mapRef.current, {
-      center: latLng,
-      zoom: 16,
-      disableDefaultUI: true,
-      zoomControl: true,
-    });
-    mapInstanceRef.current = map;
-
-    const marker = new google.maps.Marker({
-      position: latLng,
-      map: map,
-      draggable: true,
-      title: 'Drag me to adjust your exact location!',
-    });
-    markerInstanceRef.current = marker;
-
-    const handle = marker.addListener('dragend', async () => {
-      const newPos = marker.getPosition();
-      if (newPos) {
-        const newLat = newPos.lat();
-        const newLng = newPos.lng();
-        logger.log('[GoogleMap] Marker dragged', { lat: newLat, lng: newLng });
-
-        setFormData(prev => ({ ...prev, lat: newLat, lng: newLng }));
-        setLocationStatus({ type: 'loading', message: 'Calculating delivery fee for adjusted pin…' });
-        setDeliveryFee(0);
-
-        try {
-          const { getAppSettings } = await import('@/app/actions/settingsActions');
-          const settingsRes = await getAppSettings();
-          const settings = settingsRes.data;
-          const distance = await resolveLocationFee(newLat, newLng);
-          if (distance === null) throw new Error('No distance source');
-          const maxRadius = settings?.max_delivery_radius || 10;
-
-          if (distance > maxRadius) {
-            setLocationStatus({ type: 'error', message: `Sorry, we don't deliver in this area. (Distance: ${distance.toFixed(1)}km, Max: ${maxRadius}km)` });
-            setFormData(prev => ({ ...prev, lat: null, lng: null }));
-            setLocationConfirmed(false);
-            setDeliveryFee(0);
-            return;
-          }
-
-          const fee = calculateDeliveryFee(distance, feeCfgRef.current);
-          setDeliveryFee(fee);
-          setLocationStatus({ type: 'success', message: 'Location Verified & Fee Updated' });
-          setLocationConfirmed(true);
-        } catch (err) {
-          console.error('[GoogleMap] dragend error:', err);
-          const msg = err instanceof Error ? err.message : 'Unknown error';
-          setLocationStatus({ type: 'error', message: `Configuration Error: ${msg}` });
-        }
-      }
-    });
-    dragListenerRef.current = handle;
-  }, [showMap, isMapScriptLoaded, formData.lat, formData.lng, mapPreview, resolveLocationFee]);
-
-  // Recenter / move the existing instances only — never construct a new map.
-  useEffect(() => {
-    if (!showMap) return;
-    const center = (formData.lat && formData.lng)
-      ? { lat: formData.lat, lng: formData.lng }
-      : mapPreview;
-    if (!center) return;
-
-    mapInstanceRef.current?.setCenter(center);
-    markerInstanceRef.current?.setPosition(center);
-  }, [showMap, formData.lat, formData.lng, mapPreview]);
-
-  useEffect(() => {
-    return () => {
-      if (dragListenerRef.current) {
-        try {
-          const g = (window as unknown as { google?: { maps?: { event?: { removeListener: (h: unknown) => void; clearInstanceListeners: (obj: unknown) => void } } } }).google;
-          if (g?.maps?.event?.removeListener) {
-            g.maps.event.removeListener(dragListenerRef.current);
-          } else if (g?.maps?.event?.clearInstanceListeners && markerInstanceRef.current) {
-            g.maps.event.clearInstanceListeners(markerInstanceRef.current);
-          } else {
-            dragListenerRef.current.remove();
-          }
-        } catch {}
-        dragListenerRef.current = null;
-      }
-      if (markerInstanceRef.current) {
-        try { markerInstanceRef.current.setMap(null); } catch {}
-        markerInstanceRef.current = null;
-      }
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current = null;
-      }
-    };
-  }, []);
-
-
-  const detectLocation = async () => {
-    if (isLocating) return;
-    setIsLocating(true);
-    setLocationStatus({ type: 'loading', message: 'Detecting...' });
-
-    try {
-      // Fetch Settings
-      const { getAppSettings } = await import('@/app/actions/settingsActions');
-
-      const settingsRes = await getAppSettings();
-      const settings = settingsRes.data;
-
-      if (typeof navigator !== 'undefined' && typeof navigator.geolocation?.getCurrentPosition === 'function') {
-        const tryGeolocation = (highAccuracy: boolean) => {
-          navigator.geolocation.getCurrentPosition(
-            async (position) => {
-              try {
-                const userLat = position.coords.latitude;
-                const userLng = position.coords.longitude;
-
-                // 1. Check if delivery is enabled
-                if (settings && !settings.delivery_enabled) {
-                  setLocationStatus({ type: 'error', message: 'Currently online delivery is off.' });
-                  setFormData(prev => ({ ...prev, lat: null, lng: null }));
-                  setDeliveryFee(0);
-                  setIsLocating(false);
-                  return;
-                }
-
-                // 2. Radius via REAL road distance (server quote, estimate fallback)
-                const distance = await resolveLocationFee(userLat, userLng);
-                if (distance === null) {
-                  setFormData(prev => ({ ...prev, lat: null, lng: null }));
-                  setDeliveryFee(0);
-                  setIsLocating(false);
-                  return;
-                }
-                const maxRadius = settings?.max_delivery_radius || 10;
-                if (distance > maxRadius) {
-                  setLocationStatus({ type: 'error', message: `Sorry, we don't deliver in this area. (Distance: ${distance.toFixed(1)}km, Max: ${maxRadius}km)` });
-                  setFormData(prev => ({ ...prev, lat: null, lng: null }));
-                  setDeliveryFee(0);
-                  setIsLocating(false);
-                  return;
-                }
-
-                const fee = calculateDeliveryFee(distance, feeCfg);
-                setDeliveryFee(fee);
-
-                setFormData((prev) => ({
-                  ...prev,
-                  lat: userLat,
-                  lng: userLng,
-                }));
-                setLocationConfirmed(true);
-                setLocationStatus({ type: 'success', message: 'Location Verified (In Range)' });
-                setShowMap(true);
-                setIsLocating(false);
-              } catch (innerErr) {
-                console.error('[CheckoutForm] tryGeolocation inner error:', innerErr);
-                const msg = innerErr instanceof Error ? innerErr.message : 'Unknown error';
-                setLocationStatus({ type: 'error', message: `Configuration Error: ${msg}` });
-                setIsLocating(false);
-              }
-            },
-            (error) => {
-              console.warn('[CheckoutForm] Geolocation error:', error);
-              if (highAccuracy) {
-                // Automatically retry in low-accuracy mode (e.g. IP/Wi-Fi database lookup), which is faster and doesn't require hardware GPS
-                setLocationStatus({ type: 'loading', message: 'Detecting (IP fallback)...' });
-                tryGeolocation(false);
-              } else {
-                try {
-                  const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
-                  // Denied fix: NEVER adopt coords the user did not provide.
-                  // Offer the restaurant area as a map preview for a manual
-                  // pin drop; submit stays disabled until the pin is dragged.
-                  setFormData(prev => ({ ...prev, lat: null, lng: null }));
-                  setMapPreview({ lat: restoLat, lng: restoLng });
-                  setDeliveryFee(0);
-                  setLocationStatus({ type: 'warning', message: 'Geolocation failed. Please manually drag the map pin to your delivery address.' });
-                  setShowMap(true);
-                  setIsLocating(false);
-                } catch (innerErr) {
-                  console.error('[CheckoutForm] tryGeolocation fallback error:', innerErr);
-                  const msg = innerErr instanceof Error ? innerErr.message : 'Unknown error';
-                  setLocationStatus({ type: 'error', message: `Configuration Error: ${msg}` });
-                  setIsLocating(false);
-                }
-              }
-            },
-
-            { enableHighAccuracy: highAccuracy, timeout: 3500, maximumAge: 0 }
-          );
-        };
-
-        tryGeolocation(true);
-      } else {
-        // Geolocation unsupported: dead-end error replaced with a manual
-        // map-pin fallback centered on the restaurant area.
-        try {
-          const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
-          setMapPreview({ lat: restoLat, lng: restoLng });
-        } catch {
-          // Preview unavailable; the empty container still invites an address.
-        }
-        setFormData(prev => ({ ...prev, lat: null, lng: null }));
-        setLocationStatus({ type: 'warning', message: 'Geolocation is not supported by your browser. Please drag the map pin to your delivery address.' });
-        setShowMap(true);
-        setIsLocating(false);
-      }
-    } catch (err) {
-      console.error('[CheckoutForm] detectLocation top-level error:', err);
-      const msg = err instanceof Error ? err.message : 'Unknown error';
-      setLocationStatus({ type: 'error', message: `Configuration Error: ${msg}` });
-      setIsLocating(false);
-    }
-  };
 
   const buildOrderPayload = (paymentMethod: 'online' | 'cod') => ({
     customer_name: formData.name,
@@ -712,58 +440,6 @@ export default function CheckoutForm({
     saveCustomerCache(tenantId, formData);
     clearCart();
     router.push(`/checkout/success?order_id=${orderId}`);
-  };
-
-  const handleSelectAddress = (entry: SavedAddress) => {
-    saveSelectedDeliveryLocation(tenantId, entry);
-    setSelectedAddressId(entry.id);
-    setFormData(prev => ({ ...prev, address: entry.address, lat: entry.lat, lng: entry.lng }));
-    setDeliveryFee(calculateDeliveryFee(entry.distanceKm, feeCfg));
-    setLocationConfirmed(true);
-    setShowMap(true);
-    setLocationStatus({ type: 'info', message: 'Saved address selected — fee is exact' });
-    setSaveLabel('');
-    setSaveError(null);
-  };
-
-  const handleRemoveAddress = (id: string) => {
-    setSavedAddresses(removeAddress(tenantId, id));
-    setSelectedAddressId(prev => (prev === id ? null : prev));
-  };
-
-  const handleSaveAddress = async () => {
-    if (!tenantId || !locationConfirmed || !formData.lat || !formData.lng || !saveLabel.trim() || savingAddress) return;
-    if (!isValidDeliveryAddress(formData.address)) {
-      setSaveError(DELIVERY_ADDRESS_ERROR);
-      return;
-    }
-    setSavingAddress(true);
-    setSaveError(null);
-    let distanceKm: number;
-    try {
-      const res = await quoteDeliveryFee(formData.lat, formData.lng);
-      if (res.success) distanceKm = res.data.distanceKm;
-      else throw new Error(res.error);
-    } catch {
-      try {
-        const { lat: restoLat, lng: restoLng } = (restoCoordsRef.current ?? getRestoCoordinates());
-        distanceKm = estimateRoadRoute({ lat: restoLat, lng: restoLng }, { lat: formData.lat!, lng: formData.lng! }).distanceKm;
-      } catch (err) {
-        console.error('[CheckoutForm] save-address estimate fallback failed:', err);
-        setSaveError('Could not reach pricing — try again.');
-        setSavingAddress(false);
-        return;
-      }
-    }
-    const entry = upsertAddress(tenantId, { label: saveLabel.trim(), address: formData.address.trim(), lat: formData.lat!, lng: formData.lng!, distanceKm });
-    if (!entry) { setSaveError('Could not save this address.'); setSavingAddress(false); return; }
-    setSavedAddresses(readAddressBook(tenantId));
-    setSelectedAddressId(entry.id);
-    saveSelectedDeliveryLocation(tenantId, entry);
-    setDeliveryFee(calculateDeliveryFee(entry.distanceKm, feeCfg));
-    setSaveLabel('');
-    setSavingAddress(false);
-    setLocationStatus({ type: 'success', message: 'Address saved — future checkouts show the exact fee instantly' });
   };
 
   const handlePriceDismiss = () => {
@@ -942,7 +618,7 @@ export default function CheckoutForm({
       if (!locationConfirmed) {
         throw new Error('Please drag the map pin to your exact delivery address before ordering.');
       }
-      if (!formData.lat || !formData.lng) {
+      if (!isFiniteCoordinate(formData.lat) || !isFiniteCoordinate(formData.lng)) {
         throw new Error('Delivery location is required');
       }
 
@@ -1017,18 +693,36 @@ export default function CheckoutForm({
       if (!locationConfirmed) {
         throw new Error('Please drag the map pin to your exact delivery address before ordering.');
       }
-      if (!formData.lat || !formData.lng) {
+      if (!isFiniteCoordinate(formData.lat) || !isFiniteCoordinate(formData.lng)) {
         throw new Error('Delivery location is required');
       }
 
       console.log('[CheckoutForm] STEP 1: Calling createOrder...');
-      const cartKey = JSON.stringify({ items, total: payableTotal, phone: formData.phone });
+      const cartKey = JSON.stringify({
+        items,
+        total: payableTotal,
+        phone: formData.phone,
+        address: formData.address,
+        lat: formData.lat,
+        lng: formData.lng,
+      });
       let orderId: string;
       let serverTotalFromCreate: number | null = null;
       if (pendingOrderRef.current && pendingOrderRef.current.cartKey === cartKey) {
         orderId = pendingOrderRef.current.orderId;
         console.log('[CheckoutForm] STEP 1 REUSE: Dismissed-popup order', orderId);
       } else {
+        const stalePending = pendingOrderRef.current;
+        if (stalePending) {
+          pendingOrderRef.current = null;
+          clearCheckoutIdempotencyKey();
+          cancelOrder(
+            stalePending.orderId,
+            'Delivery details changed — order not confirmed by customer',
+          ).catch((err: unknown) =>
+            console.error('[CheckoutForm] failed to cancel stranded order:', stalePending.orderId, err)
+          );
+        }
         // A4b: consent BEFORE creation — quote the server total with no DB write.
         const quote = await quoteOrder(buildOrderPayload('online'));
         if (!quote.success) {
@@ -1106,8 +800,64 @@ export default function CheckoutForm({
 
   if (!mounted) return <div className="h-96 flex items-center justify-center"><Loader2 className="animate-spin text-primary" /></div>;
 
+  const selectedSavedAddress = savedAddresses.find(a => a.id === selectedAddressId) ?? null;
+  const trimmedAddress = formData.address.trim();
+  const sheetInitialLocation: DeliveryLocationState = {
+    address: formData.address,
+    lat: locationConfirmed ? formData.lat : null,
+    lng: locationConfirmed ? formData.lng : null,
+    deliveryFee,
+    confirmed: locationConfirmed,
+    selectedAddressId,
+    status: locationStatus,
+  };
+  const hasValidCoords =
+    locationConfirmed &&
+    isFiniteCoordinate(formData.lat) &&
+    isFiniteCoordinate(formData.lng);
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
+    <>
+    <form ref={formRef} onSubmit={handleSubmit} className="space-y-6">
+      {/* Compact delivery location row — opens the reusable Add Address sheet */}
+      <section className="bg-white p-4 sm:p-6 rounded-bento border-2 border-slate-100 shadow-md">
+        <button
+          type="button"
+          data-testid="delivery-location-row"
+          onClick={() => setSheetOpen(true)}
+          className="w-full flex items-center justify-between gap-3 text-left group"
+        >
+          <span className="flex items-center gap-3 min-w-0">
+            <span className="p-2 rounded-xl bg-primary/10 shrink-0">
+              <MapPin className="text-primary" size={18} />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[10px] font-black uppercase tracking-widest text-slate-400">
+                Delivery location
+              </span>
+              <span className="block text-sm font-extrabold text-gray-900 truncate">
+                {selectedSavedAddress
+                  ? `Delivery at ${selectedSavedAddress.label}`
+                  : trimmedAddress
+                    ? `Delivery at ${trimmedAddress}`
+                    : 'Choose delivery location'}
+              </span>
+              {selectedSavedAddress && trimmedAddress && (
+                <span className="block text-[11px] text-slate-600 font-medium truncate">{trimmedAddress}</span>
+              )}
+            </span>
+          </span>
+          <span className="text-[10px] font-black uppercase tracking-wider text-primary whitespace-nowrap group-hover:underline">
+            Change
+          </span>
+        </button>
+        {!sheetOpen && locationStatus.message && (
+          <p className={`text-xs font-bold mt-3 break-words ${locationStatusClasses(locationStatus.type)}`}>
+            {locationStatus.message}
+          </p>
+        )}
+      </section>
+
       {/* Contact Information */}
       <section className="bg-white p-4 sm:p-6 rounded-bento border-2 border-slate-100 shadow-md">
         <h2 className="text-xl font-bold mb-6 flex items-center gap-2">
@@ -1156,106 +906,6 @@ export default function CheckoutForm({
             </div>
           </div>
         </div>
-      </section>
-
-      {/* Delivery Address */}
-      <section className="bg-white p-4 sm:p-6 rounded-bento border-2 border-slate-100 shadow-md">
-        <h2 className="text-xl font-bold mb-4 flex items-center gap-2">
-          <MapPin className="text-primary" size={20} />
-          Delivery Address
-        </h2>
-
-        {/* Zomato/Swiggy-style Saved Address Cards at top */}
-        <AddressPicker
-          view="cards-only"
-          addresses={savedAddresses}
-          selectedId={selectedAddressId}
-          onSelect={handleSelectAddress}
-          onRemove={handleRemoveAddress}
-          canSave={false}
-          saving={false}
-          saveError={null}
-          label=""
-          onLabelChange={() => {}}
-          onSave={() => {}}
-          deliveryFeeCalculator={(km: number) => calculateDeliveryFee(km, feeCfg)}
-        />
-
-        <div className={savedAddresses.length > 0 ? "mt-5" : ""}>
-          <label htmlFor="delivery-address" className="sr-only">Complete Delivery Address</label>
-          <textarea
-            id="delivery-address"
-            name="address"
-            autoComplete="street-address"
-            aria-required="true"
-            rows={3}
-            placeholder="Complete Address (Flat No, Street, Landmark)"
-            className="w-full px-4 py-4 bg-gray-50 border-2 border-slate-100 rounded-2xl focus:ring-4 focus:ring-primary/10 focus:border-primary transition-all outline-none resize-none font-bold text-gray-900"
-            value={formData.address}
-            onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-          />
-        </div>
-
-        <div className="mt-4 p-4 bg-primary/5 border border-primary/20 rounded-2xl">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-2">
-            <label className="text-sm font-bold text-gray-900 flex items-center gap-2">
-              <Navigation size={16} className="text-primary shrink-0" />
-              <span className="flex flex-wrap items-center gap-2">
-                Delivery Pinpoint
-                <span className="text-[9px] text-primary bg-primary/10 px-2 py-0.5 rounded whitespace-nowrap">Required</span>
-              </span>
-            </label>
-            <button
-              type="button"
-              onClick={detectLocation}
-              disabled={isLocating}
-              className="text-white bg-primary hover:bg-primary/90 text-xs font-bold px-4 py-3 sm:py-2 rounded-xl transition-all shadow-sm active:scale-95 w-full sm:w-auto disabled:opacity-50"
-            >
-              {isLocating ? 'Detecting...' : 'Detect Location'}
-            </button>
-          </div>
-          {locationStatus.message && (
-            <p className={`text-xs font-bold mt-2 ${locationStatusClasses(locationStatus.type)}`}>
-              {locationStatus.message}
-            </p>
-          )}
-          {formData.lat && formData.lng && (
-            <input type="hidden" name="lat" value={formData.lat} />
-          )}
-          {showMap && ((formData.lat && formData.lng) || mapPreview) && (
-            <div className="mt-4">
-              <p className="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">
-                📍 Drag the pin to adjust your exact location
-              </p>
-              {mapLoadError ? (
-                <div className="w-full p-4 bg-amber-50 border-2 border-amber-200 rounded-2xl text-amber-800 text-xs font-bold">
-                  {mapLoadError}
-                </div>
-              ) : (
-                <div
-                  ref={mapRef}
-                  className="w-full h-48 sm:h-64 rounded-2xl border-2 border-slate-100 shadow-md"
-                />
-              )}
-            </div>
-          )}
-          <div className="mt-4">
-            <AddressPicker
-              view="save-only"
-              addresses={[]}
-              selectedId={null}
-              onSelect={() => {}}
-              onRemove={() => {}}
-              canSave={locationConfirmed && Boolean(formData.lat && formData.lng) && Boolean(formData.address.trim()) && Boolean(tenantId)}
-              saving={savingAddress}
-              saveError={saveError}
-              label={saveLabel}
-              onLabelChange={setSaveLabel}
-              onSave={handleSaveAddress}
-            />
-          </div>
-        </div>
-
       </section>
 
       {/* WhatsApp Updates Opt-in */}
@@ -1351,7 +1001,7 @@ export default function CheckoutForm({
       {paymentCfg.enabled && (
         <motion.button
           whileTap={{ scale: 0.98 }}
-          disabled={loading || items.length === 0 || !formData.lat || !formData.lng || !isRazorpayReady}
+          disabled={loading || items.length === 0 || !hasValidCoords || !isRazorpayReady}
           type="submit"
           className="w-full py-4 bg-primary text-white rounded-2xl font-black text-xl shadow-xl shadow-primary/30 flex items-center justify-center gap-3 disabled:opacity-50 disabled:grayscale transition-all"
         >
@@ -1387,8 +1037,7 @@ export default function CheckoutForm({
           disabled={
             loading ||
             items.length === 0 ||
-            !formData.lat ||
-            !formData.lng ||
+            !hasValidCoords ||
             (codEligibility.checked && !codEligibility.codAllowed)
           }
           type="button"
@@ -1426,37 +1075,6 @@ export default function CheckoutForm({
         }}
       />
 
-      {mapScriptNeeded && (
-        <Script
-          id="google-maps-js"
-          src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ''}`}
-          strategy="afterInteractive"
-          onLoad={() => {
-            console.log('[GoogleMap] script loaded successfully');
-            setIsMapScriptLoaded(true);
-            setMapLoadError(null);
-          }}
-          onError={() => {
-            console.error('[GoogleMap] script failed to load');
-            setIsMapScriptLoaded(false);
-            setMapLoadError('Google Maps failed to load. Please check your connection or try again.');
-          }}
-        />
-      )}
-
-      {priceConfirm && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50" role="dialog" aria-modal="true">
-          <div className="bg-white rounded-xl p-6 max-w-sm mx-4 shadow-2xl">
-            <div className="flex items-center gap-2 text-amber-600 mb-2"><AlertTriangle size={20} /><span className="font-bold">Price updated</span></div>
-            <p className="text-sm text-gray-600 mb-4">Your total changed from ₹{priceConfirm.displayed} to ₹{priceConfirm.server} (menu or delivery fee updated). Continue at the updated price?</p>
-            <div className="flex gap-2 justify-end">
-              <button type="button" data-testid="price-cancel" className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-600" onClick={handlePriceDismiss}>Cancel</button>
-              <button type="button" data-testid="price-confirm" className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold" onClick={handlePriceConsent}>{priceConfirm.cod ? 'Continue' : 'Pay'} ₹{priceConfirm.server}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Functional Loading Overlay */}
       <AnimatePresence>
         {loading && (
@@ -1481,5 +1099,31 @@ export default function CheckoutForm({
         )}
       </AnimatePresence>
     </form>
+
+    {/* Rendered outside the form so Enter inside the sheet cannot submit checkout */}
+    <AddAddressSheet
+      tenantId={tenantId}
+      open={sheetOpen}
+      onClose={() => setSheetOpen(false)}
+      restoCoords={restoCoords}
+      feeConfig={feeConfig}
+      initialLocation={sheetInitialLocation}
+      onLocationChange={handleLocationChange}
+      onAddressesChange={setSavedAddresses}
+    />
+
+    {priceConfirm && (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50" role="dialog" aria-modal="true">
+        <div className="bg-white rounded-xl p-6 max-w-sm mx-4 shadow-2xl">
+          <div className="flex items-center gap-2 text-amber-600 mb-2"><AlertTriangle size={20} /><span className="font-bold">Price updated</span></div>
+          <p className="text-sm text-gray-600 mb-4">Your total changed from ₹{priceConfirm.displayed} to ₹{priceConfirm.server} (menu or delivery fee updated). Continue at the updated price?</p>
+          <div className="flex gap-2 justify-end">
+            <button type="button" data-testid="price-cancel" className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-600" onClick={handlePriceDismiss}>Cancel</button>
+            <button type="button" data-testid="price-confirm" className="px-4 py-2 rounded-lg bg-red-600 text-white font-bold" onClick={handlePriceConsent}>{priceConfirm.cod ? 'Continue' : 'Pay'} ₹{priceConfirm.server}</button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }

@@ -96,13 +96,17 @@ async function openCheckoutViaMenu(page: Page) {
 async function fillContact(page: Page, phone: string, name = 'E2E Payment Edge') {
   await page.fill('#customer-name', name);
   await page.fill('#customer-phone', phone);
+  await page.getByTestId('delivery-location-row').click();
+  await expect(page.getByTestId('add-address-sheet')).toBeVisible();
   await page.fill('#delivery-address', '789 Edge Road, Test City');
 }
 
 async function verifyLocation(page: Page) {
   await stubGeolocationSuccess(page);
-  await page.click('button:has-text("Detect Location")');
+  await page.getByTestId('use-current-location-btn').click();
   await expect(page.locator('input[name="lat"]')).toHaveCount(1, { timeout: 20000 });
+  await page.getByTestId('address-sheet-close').click();
+  await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 }
 
 async function payButton(page: Page) {
