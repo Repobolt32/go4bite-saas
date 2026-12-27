@@ -9,6 +9,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'checkout',
   'track',
   't',
+  'drop',
   'rider',
   'api',
   // S4-06: the platform operator surface is an apex route and can never be a

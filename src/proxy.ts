@@ -100,6 +100,16 @@ export async function proxy(request: NextRequest) {
 
   const passThrough = () => NextResponse.next({ request: { headers: requestHeaders } });
 
+  // 1a. Rapido Drop links are apex-only, token-bound, and must never be
+  // indexed, cached, or leak referrers.
+  if (pathname === '/drop' || pathname.startsWith('/drop/')) {
+    const response = passThrough();
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    return response;
+  }
+
   // 1. Protect the reserved /platform surface. Because `platform` is a
   // reserved slug it never resolves as a tenant, so this path is served by the
   // apex platform pages. Only the platform cookie + platform key are honoured.
