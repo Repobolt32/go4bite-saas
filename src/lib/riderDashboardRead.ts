@@ -4,6 +4,7 @@ import { pickActiveRiderMembership } from '@/lib/riderMembership';
 import {
   DEFAULT_RIDER_PAYOUT,
   computeSettlementBreakdown,
+  payoutConfigFromRow,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -231,6 +232,14 @@ export async function fetchActiveOrders(
   riderId: string,
   tenantId: string,
 ): Promise<Record<string, unknown>[]> {
+  const { orders } = await fetchActiveOrdersWithConfig(riderId, tenantId);
+  return orders;
+}
+
+async function fetchActiveOrdersWithConfig(
+  riderId: string,
+  tenantId: string,
+): Promise<{ orders: Record<string, unknown>[]; payoutConfig: RiderPayoutConfig }> {
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select(RIDER_ACTIVE_ORDER_COLUMNS)
@@ -249,15 +258,15 @@ export async function fetchActiveOrders(
     sanitizeRiderActiveOrder,
   );
 
-  // S3: one round trip carries the open report state and the tenant
-  // leave-at-door flag so the dashboard can render the countdown and the
-  // allowed actions without a second call.
+  // S3 + #148: one round trip carries the open report state, the tenant
+  // leave-at-door flag, and the tenant's rider_base_rate_per_km.
   let leaveAtDoorEnabled = false;
+  let payoutConfig: RiderPayoutConfig = { ...DEFAULT_RIDER_PAYOUT };
   let reportsByOrder = new Map<string, Record<string, unknown>>();
   try {
     const [settingsRes, reportsRes] = await Promise.all([
       tenantDb(tenantId)
-        .select('restaurant_settings_v2', 'leave_at_door_enabled')
+        .select('restaurant_settings_v2', 'leave_at_door_enabled, rider_base_rate_per_km')
         .maybeSingle(),
       rows.length > 0
         ? tenantDb(tenantId)
@@ -269,10 +278,12 @@ export async function fetchActiveOrders(
             .eq('status', 'open')
         : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     ]);
-    leaveAtDoorEnabled = Boolean(
-      (settingsRes.data as { leave_at_door_enabled?: boolean | null } | null)
-        ?.leave_at_door_enabled,
-    );
+    const settingsRow = settingsRes.data as {
+      leave_at_door_enabled?: boolean | null;
+      rider_base_rate_per_km?: number | string | null;
+    } | null;
+    leaveAtDoorEnabled = Boolean(settingsRow?.leave_at_door_enabled);
+    payoutConfig = payoutConfigFromRow(settingsRow as Record<string, unknown> | null);
     reportsByOrder = new Map(
       ((reportsRes.data ?? []) as unknown as Record<string, unknown>[]).map((row) => [
         String(row.order_id),
@@ -283,11 +294,14 @@ export async function fetchActiveOrders(
     logger.warn('[RiderActions] unreachable report enrichment failed:', err);
   }
 
-  return rows.map((row) => ({
-    ...row,
-    leave_at_door_enabled: leaveAtDoorEnabled,
-    unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
-  }));
+  return {
+    orders: rows.map((row) => ({
+      ...row,
+      leave_at_door_enabled: leaveAtDoorEnabled,
+      unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
+    })),
+    payoutConfig,
+  };
 }
 
 interface RiderReturnRow {
@@ -365,17 +379,16 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
     };
   }
 
-  const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult, payoutConfigResult] =
+  const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult] =
     await Promise.allSettled([
       withTimeout(computeRiderStats(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
-      withTimeout(fetchActiveOrders(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
+      withTimeout(fetchActiveOrdersWithConfig(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
       withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
       withTimeout(
         fetchRiderWeekReturns(riderId, currentWeekStartIso()),
         RIDER_DB_TIMEOUT_MS,
         'rider week returns',
       ),
-      withTimeout(getRiderPayoutConfig(tenantId), RIDER_DB_TIMEOUT_MS, 'rider payout config'),
     ]);
 
   if (weekReturnsResult.status === 'rejected') {
@@ -394,11 +407,13 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
     authExpired: false,
     stats: statsResult.status === 'fulfilled' ? statsResult.value : undefined,
     activeOrders:
-      activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined,
+      activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value.orders : undefined,
     pendingReturns:
       pendingReturnsResult.status === 'fulfilled' ? pendingReturnsResult.value : undefined,
     payoutConfig:
-      payoutConfigResult.status === 'fulfilled' ? payoutConfigResult.value : { ...DEFAULT_RIDER_PAYOUT },
+      activeOrdersResult.status === 'fulfilled'
+        ? activeOrdersResult.value.payoutConfig
+        : { ...DEFAULT_RIDER_PAYOUT },
     penaltyNotice: weekReturnsOk
       ? penalized.length > 0
         ? {

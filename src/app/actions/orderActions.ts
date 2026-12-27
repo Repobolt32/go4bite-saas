@@ -18,7 +18,6 @@ import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFe
 import {
   calculateRiderPayout,
   payoutConfigFromRow,
-  resolveOrderBasePay,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
@@ -1391,20 +1390,21 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
     };
-    // #148: stage-3 cancel pays the rider's frozen base pay (falling back to
-    // stored rider_earning for legacy rows, or tenant rider config if both are
-    // null) — never delivery_fee. Customer stage-2 cancel pays nothing.
+    // #148: stage-3 cancel pays the rider's frozen base pay (or preserves
+    // existing legacy rider_earning when rider_base_pay is null; falls back to
+    // tenant rider config if both are null) — never delivery_fee. Customer
+    // stage-2 cancel pays nothing.
     if (stage === 3 && order.rider_id) {
-      let resolvedPay = resolveOrderBasePay({
-        rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
-        rider_earning: (order as { rider_earning?: number | null }).rider_earning,
-      });
-      if ((resolvedPay == null || resolvedPay <= 0) && order.distance_km != null) {
+      const existingBase = (order as { rider_base_pay?: number | null }).rider_base_pay;
+      const existingEarning = (order as { rider_earning?: number | null }).rider_earning;
+      if (existingBase != null && Number.isFinite(Number(existingBase)) && Number(existingBase) > 0) {
+        updatePayload.rider_earning = Number(existingBase);
+      } else if (existingEarning == null && order.distance_km != null) {
         const payoutConfig = await getRiderPayoutConfig(order.restaurant_id);
-        resolvedPay = calculateRiderPayout(Number(order.distance_km), payoutConfig);
-      }
-      if (resolvedPay != null && Number.isFinite(resolvedPay) && resolvedPay > 0) {
-        updatePayload.rider_earning = resolvedPay;
+        const computed = calculateRiderPayout(Number(order.distance_km), payoutConfig);
+        if (computed > 0) {
+          updatePayload.rider_earning = computed;
+        }
       }
     } else if (stage === 2 && order.rider_id) {
       updatePayload.rider_earning = 0;

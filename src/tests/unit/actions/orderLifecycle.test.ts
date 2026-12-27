@@ -251,6 +251,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
           },
           error: null,
@@ -335,6 +337,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -384,6 +388,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -438,6 +444,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -632,7 +640,7 @@ describe('Order Lifecycle State Machine Tests', () => {
         });
       // The surviving stop still carries its own delivery fee.
       mocks.mockNeq.mockResolvedValueOnce({
-        data: [{ id: SURVIVOR_ID, order_status: 'preparing', delivery_fee: '36' }],
+        data: [{ id: SURVIVOR_ID, order_status: 'preparing', rider_base_pay: '36', rider_earning: '36', delivery_fee: '99' }],
         error: null,
       });
 
@@ -666,6 +674,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: TENANT_ID,
             distance_km: 3,
@@ -702,6 +712,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -759,6 +771,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 250,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -818,6 +832,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -866,6 +882,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -970,6 +988,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -1015,6 +1035,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -1059,6 +1081,8 @@ describe('Order Lifecycle State Machine Tests', () => {
             total_amount: 240,
             items: [{ price: 200, quantity: 1 }],
             delivery_fee: 40,
+            rider_base_pay: 40,
+            rider_earning: 40,
             discount_amount: 0,
             restaurant_id: 't1',
             distance_km: 3,
@@ -1533,7 +1557,7 @@ describe('Order Lifecycle State Machine Tests', () => {
   // ─── 5. riderAcceptOrder transitions ──────────────────────────────
   describe('riderAcceptOrder', () => {
     it('should assign rider to order when order is preparing or ready', async () => {
-      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, delivery_fee: 63 };
+      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, rider_earning: 63, delivery_fee: 63 };
       const mockRider = { phone: '8888888888' };
       const mockUpdatedRows = [{ id: VALID_ORDER_ID }];
 

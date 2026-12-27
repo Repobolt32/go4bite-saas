@@ -92,7 +92,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             neq: () =>
               Promise.resolve({
-                data: [{ id: SURVIVOR_ID, delivery_fee: soloFee, order_status: 'ready' }],
+                data: [{ id: SURVIVOR_ID, rider_base_pay: soloFee, rider_earning: soloFee, delivery_fee: 99, order_status: 'ready' }],
                 error: null,
               }),
           }),
@@ -138,7 +138,7 @@ describe('HUNT-006 — batch survivor cleanup leaves no stale index', () => {
           eq: () => ({
             neq: () =>
               Promise.resolve({
-                data: [{ id: SURVIVOR_ID, delivery_fee: soloFee, order_status: 'confirmed' }],
+                data: [{ id: SURVIVOR_ID, rider_base_pay: soloFee, rider_earning: soloFee, delivery_fee: 99, order_status: 'confirmed' }],
                 error: null,
               }),
           }),

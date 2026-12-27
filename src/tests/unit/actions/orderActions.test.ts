@@ -1820,9 +1820,10 @@ describe('orderActions', () => {
         expect.objectContaining({
           order_status: 'cancelled',
           cancellation_stage: 3,
-          rider_earning: 35,
         }),
       );
+      const cancelPayload = mocks.mockUpdate.mock.calls[0][0] as Record<string, unknown>;
+      expect(cancelPayload).not.toHaveProperty('rider_earning');
     });
   });
 });
