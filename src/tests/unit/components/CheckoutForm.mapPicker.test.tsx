@@ -360,4 +360,49 @@ describe('checkout add-address sheet map picker', () => {
     await closeSheet();
     expect(screen.getAllByText(/₹72(\.00)?/).length).toBeGreaterThan(0);
   });
+
+  it('rejects outside_delivery_area from quoteDeliveryFee without falling back to estimateRoadRoute (dragend & detectLocation)', async () => {
+    installGoogleMaps();
+    mockGeolocationSuccess(28.9, 77.9);
+    (quoteDeliveryFee as ReturnType<typeof vi.fn>).mockResolvedValue({
+      success: false,
+      error: 'outside_delivery_area',
+    });
+
+    await mount();
+    await openSheet();
+    fireEvent.change(
+      screen.getByPlaceholderText('Complete Address (Flat No, Street, Landmark)'),
+      { target: { value: '999 Far Away Road' } },
+    );
+
+    // 1. Geolocation detectLocation receives outside_delivery_area
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Use current location' }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('location-status')).toHaveTextContent("Sorry, we don't deliver in this area.");
+    });
+    expect(latInputValue()).toBeNull();
+    expect(screen.queryByTestId('save-address-row')).toBeNull();
+
+    // 2. Pin dragend receives outside_delivery_area (even though estimateRoadRoute returns 4.35km)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('open-map-picker'));
+    });
+    await waitFor(() => expect(dragEndHandler).not.toBeNull());
+    markerPosition = { lat: 28.95, lng: 77.95 };
+    await act(async () => {
+      await dragEndHandler!();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-status')).toHaveTextContent("Sorry, we don't deliver in this area.");
+    });
+    expect(latInputValue()).toBeNull();
+    expect(screen.queryByTestId('save-address-row')).toBeNull();
+
+    await closeSheet();
+    expect(codButton()).toBeDisabled();
+  });
 });
