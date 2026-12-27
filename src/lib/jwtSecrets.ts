@@ -1,6 +1,6 @@
 import { hkdfSync } from 'node:crypto';
 
-export type SessionRole = 'admin' | 'platform' | 'rider' | 'customer' | 'tracking';
+export type SessionRole = 'admin' | 'platform' | 'rider' | 'customer' | 'tracking' | 'rapido-drop';
 
 export const JWT_ISSUER = 'go4bite';
 
@@ -20,6 +20,7 @@ export const ROLE_AUDIENCE: Record<SessionRole, string> = {
   rider: 'go4bite:rider',
   customer: 'go4bite:customer',
   tracking: 'go4bite:tracking',
+  'rapido-drop': 'go4bite:rapido-drop',
 };
 
 const ROLE_SECRET_ENV: Record<SessionRole, string> = {
@@ -28,6 +29,7 @@ const ROLE_SECRET_ENV: Record<SessionRole, string> = {
   rider: 'JWT_RIDER_SECRET',
   customer: 'JWT_CUSTOMER_SECRET',
   tracking: 'JWT_TRACKING_SECRET',
+  'rapido-drop': 'JWT_RAPIDO_DROP_SECRET',
 };
 
 // Audit 2026-11: a guessable JWT_SECRET is fatal in production — customer

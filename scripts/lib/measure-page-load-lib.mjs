@@ -41,6 +41,7 @@ export const RESERVED_SLUGS = new Set([
   'checkout',
   'track',
   't',
+  'drop',
   'rider',
   'api',
   'platform',

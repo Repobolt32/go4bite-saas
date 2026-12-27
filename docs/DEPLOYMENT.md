@@ -32,6 +32,7 @@ rotating one requires a new build. Server secrets must never use the
 | `SUPABASE_SECRET_KEY` | Server only | Service-role-equivalent key; legacy `SUPABASE_SERVICE_ROLE_KEY` is a fallback. Bypasses RLS. |
 | `ADMIN_PASSWORD` | Server only | Initial owner login; a persisted `owner_credentials` hash supersedes it after a password change. |
 | `JWT_SECRET` | Server only | Signs admin/rider/customer sessions; changing it invalidates sessions. |
+| `JWT_RAPIDO_DROP_SECRET` | Server only | Optional override for 30-minute `/drop/<token>` Rapido Drop links; HKDF-derived from `JWT_SECRET` when unset. |
 | `CRON_SECRET` | Server only | Shared secret for `/api/cron/*`. Missing means 503 and degraded health. |
 | `NEXT_PUBLIC_RESTO_ID` | Public | Tenant id; must match `restaurants.restaurant_id`. |
 | `NEXT_PUBLIC_RESTO_NAME`, `NEXT_PUBLIC_RESTO_CITY`, `NEXT_PUBLIC_RESTO_PHONE` | Public | Branding; phone is E.164 and appears on legal pages. |
