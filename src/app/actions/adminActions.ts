@@ -18,10 +18,9 @@ import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
 import { readTodayCancelledOrders } from '@/lib/adminLayoutRead';
 import {
-  calculateRiderPayout,
-  calculateTripPayout,
-  resolveOrderBasePay,
-  stripReturnPayOnCancel,
+  DEFAULT_RIDER_PAYOUT,
+  buildDissolvedSurvivorPayoutPatch,
+  buildStageCancelRiderPayPatch,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
@@ -102,31 +101,12 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
         rider_return_pay?: number;
       } = { batch_id: null, batch_index: null };
       // #148 / #150: restore solo trip payout (base + return + own frozen peak).
-      const frozenBase = resolveOrderBasePay({
-        rider_base_pay: survivor.rider_base_pay,
-        rider_earning: survivor.rider_earning,
-      });
       const dist = survivor.distance_km != null ? Number(survivor.distance_km) : Number.NaN;
-      if (Number.isFinite(dist) && dist >= 0) {
-        const payoutConfig = await getRiderPayoutConfig(survivor.restaurant_id);
-        const trip = calculateTripPayout(dist, payoutConfig, {
-          frozenPeakPay: survivor.rider_peak_pay ?? 0,
-        });
-        const basePay = frozenBase ?? trip.basePay;
-        updateData.rider_base_pay = basePay;
-        updateData.rider_return_pay = trip.returnPay;
-        updateData.rider_earning = basePay + trip.returnPay + trip.peakPay;
-      } else if (frozenBase !== null) {
-        const returnPay =
-          survivor.rider_return_pay != null && Number.isFinite(Number(survivor.rider_return_pay))
-            ? Number(survivor.rider_return_pay)
-            : 0;
-        const peakPay =
-          survivor.rider_peak_pay != null && Number.isFinite(Number(survivor.rider_peak_pay))
-            ? Number(survivor.rider_peak_pay)
-            : 0;
-        updateData.rider_earning = frozenBase + returnPay + peakPay;
-      }
+      const payoutConfig =
+        Number.isFinite(dist) && dist >= 0
+          ? await getRiderPayoutConfig(survivor.restaurant_id)
+          : DEFAULT_RIDER_PAYOUT;
+      Object.assign(updateData, buildDissolvedSurvivorPayoutPatch(survivor, payoutConfig));
       const { error: updateError } = await supabaseAdmin
         .from('orders')
         .update(updateData, { count: 'exact' })
@@ -295,26 +275,19 @@ export async function updateOrderStatus(
     // Admin/dashboard cancel is owner-caused: full refund, never a customer fee.
     updateData.cancellation_fee_amount = 0;
     updateData.cancellation_refund_amount = refundAmount;
-    if (cancelStage === 3 && order.rider_id) {
-      const stripped = stripReturnPayOnCancel({
-        rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
-        rider_earning: (order as { rider_earning?: number | null }).rider_earning,
-      });
-      Object.assign(updateData, stripped);
-      if (stripped.rider_earning === undefined && order.distance_km != null) {
-        const payoutConfig = await getRiderPayoutConfig(
-          (order as { restaurant_id?: string | null }).restaurant_id,
-        );
-        const computed = calculateRiderPayout(Number(order.distance_km), payoutConfig);
-        if (computed > 0) {
-          updateData.rider_earning = computed;
-        }
-      }
-    } else if (cancelStage === 2 && order.rider_id) {
-      updateData.rider_earning = 0;
-      updateData.rider_return_pay = 0;
-      updateData.rider_peak_pay = 0;
-    }
+    Object.assign(
+      updateData,
+      await buildStageCancelRiderPayPatch(
+        {
+          rider_id: order.rider_id,
+          rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
+          rider_earning: (order as { rider_earning?: number | null }).rider_earning,
+          distance_km: order.distance_km,
+        },
+        cancelStage,
+        () => getRiderPayoutConfig((order as { restaurant_id?: string | null }).restaurant_id),
+      ),
+    );
   }
 
   // BUG-014 race: guard the write with the status we validated against so a

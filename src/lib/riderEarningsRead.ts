@@ -1,7 +1,7 @@
 import { tenantDb } from '@/lib/tenantDb';
 import {
-  calculateTripPayout,
   computeSettlementBreakdown,
+  resolveOrderDisplayEarning,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -360,13 +360,7 @@ export async function readRiderEarningsHistory(
       orderId: row.id,
       reference: row.friendly_id,
       at: row.delivered_at as string,
-      amount:
-        row.rider_earning ??
-        (row.distance_km != null
-          ? calculateTripPayout(row.distance_km, payoutConfig, {
-              placedAt: row.created_at ?? undefined,
-            }).total
-          : 0),
+      amount: resolveOrderDisplayEarning(row, payoutConfig),
     }));
 
   const settlement: RiderEarningsSettlement | null = settlementRow

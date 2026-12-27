@@ -262,6 +262,135 @@ export function resolveOrderBasePay(
 }
 
 /**
+ * Resolves the display earning for an order: returns stored `rider_earning`
+ * when present, otherwise computes trip payout from `distance_km` +
+ * `payoutConfig` (using `created_at` for IST peak window evaluation), or `0`
+ * if distance is absent.
+ */
+export function resolveOrderDisplayEarning(
+  order: {
+    rider_earning?: number | null;
+    distance_km?: number | null;
+    created_at?: string | null;
+  },
+  payoutConfig: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
+): number {
+  if (order.rider_earning != null) {
+    return order.rider_earning;
+  }
+  if (order.distance_km != null) {
+    return calculateTripPayout(order.distance_km, payoutConfig, {
+      placedAt: order.created_at ?? undefined,
+    }).total;
+  }
+  return 0;
+}
+
+export interface DissolvedSurvivorOrder {
+  rider_base_pay?: number | string | null;
+  rider_return_pay?: number | string | null;
+  rider_peak_pay?: number | string | null;
+  rider_earning?: number | string | null;
+  distance_km?: number | string | null;
+}
+
+export interface DissolvedSurvivorPayoutPatch {
+  rider_base_pay?: number;
+  rider_return_pay?: number;
+  rider_earning?: number;
+}
+
+/**
+ * Builds the payout columns patch for a surviving batch stop when its paired
+ * order is cancelled pre-dispatch and the batch dissolves back to solo.
+ */
+export function buildDissolvedSurvivorPayoutPatch(
+  survivor: DissolvedSurvivorOrder,
+  payoutConfig: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
+): DissolvedSurvivorPayoutPatch {
+  const frozenBase = resolveOrderBasePay({
+    rider_base_pay: survivor.rider_base_pay,
+    rider_earning: survivor.rider_earning,
+  });
+  const dist = survivor.distance_km != null ? Number(survivor.distance_km) : Number.NaN;
+  if (Number.isFinite(dist) && dist >= 0) {
+    const trip = calculateTripPayout(dist, payoutConfig, {
+      frozenPeakPay: survivor.rider_peak_pay ?? 0,
+    });
+    const basePay = frozenBase ?? trip.basePay;
+    return {
+      rider_base_pay: basePay,
+      rider_return_pay: trip.returnPay,
+      rider_earning: basePay + trip.returnPay + trip.peakPay,
+    };
+  }
+  if (frozenBase !== null) {
+    const returnPay =
+      survivor.rider_return_pay != null && Number.isFinite(Number(survivor.rider_return_pay))
+        ? Number(survivor.rider_return_pay)
+        : 0;
+    const peakPay =
+      survivor.rider_peak_pay != null && Number.isFinite(Number(survivor.rider_peak_pay))
+        ? Number(survivor.rider_peak_pay)
+        : 0;
+    return {
+      rider_earning: frozenBase + returnPay + peakPay,
+    };
+  }
+  return {};
+}
+
+export interface StageCancelOrderPayFields {
+  rider_id?: string | null;
+  rider_base_pay?: number | string | null;
+  rider_earning?: number | string | null;
+  distance_km?: number | string | null;
+}
+
+export interface StageCancelRiderPayPatch {
+  rider_return_pay?: 0;
+  rider_peak_pay?: 0;
+  rider_earning?: number;
+}
+
+/**
+ * Builds the rider payout columns patch for stage-2/stage-3 cancellations
+ * when a rider is assigned. Stage 3 strips return/peak pay and retains frozen
+ * base pay (falling back to `resolveConfig` + `distance_km` on legacy rows);
+ * stage 2 zeroes earning, return, and peak pay.
+ */
+export async function buildStageCancelRiderPayPatch(
+  order: StageCancelOrderPayFields,
+  stage: number,
+  resolveConfig: () => Promise<RiderPayoutConfig>,
+): Promise<StageCancelRiderPayPatch> {
+  if (!order.rider_id) return {};
+  if (stage === 3) {
+    const stripped = stripReturnPayOnCancel({
+      rider_base_pay: order.rider_base_pay,
+      rider_earning: order.rider_earning,
+    });
+    const patch: StageCancelRiderPayPatch = { ...stripped };
+    if (patch.rider_earning === undefined && order.distance_km != null) {
+      const payoutConfig = await resolveConfig();
+      const computed = calculateRiderPayout(Number(order.distance_km), payoutConfig);
+      if (computed > 0) {
+        patch.rider_earning = computed;
+      }
+    }
+    return patch;
+  }
+  if (stage === 2) {
+    return {
+      rider_earning: 0,
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+    };
+  }
+  return {};
+}
+
+/**
  * A cancelled order line is payable only when the rider's trip was committed
  * to under the S2 rules:
  * - stage 3 (customer cancel after dispatch) pays the rider pay once;

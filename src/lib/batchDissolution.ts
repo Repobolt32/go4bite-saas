@@ -1,7 +1,10 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { tenantDb, type TenantUpdate } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
-import { calculateTripPayout, resolveOrderBasePay } from '@/lib/riderPayout';
+import {
+  DEFAULT_RIDER_PAYOUT,
+  buildDissolvedSurvivorPayoutPatch,
+} from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 /**
@@ -135,33 +138,12 @@ export async function dissolveBatchOnPreDispatchCancel(
       };
 
       // #148 / #150: restore solo trip payout (base + return + own frozen peak).
-      const frozenBase = resolveOrderBasePay({
-        rider_base_pay: survivor.rider_base_pay,
-        rider_earning: survivor.rider_earning,
-      });
       const dist = survivor.distance_km != null ? Number(survivor.distance_km) : Number.NaN;
-      if (Number.isFinite(dist) && dist >= 0) {
-        cachedPayoutConfig ??= await getRiderPayoutConfig(restaurantId);
-        const trip = calculateTripPayout(dist, cachedPayoutConfig, {
-          frozenPeakPay: survivor.rider_peak_pay ?? 0,
-        });
-        const basePay = frozenBase ?? trip.basePay;
-        const returnPay = trip.returnPay;
-        const peakPay = trip.peakPay;
-        patch.rider_base_pay = basePay;
-        patch.rider_return_pay = returnPay;
-        patch.rider_earning = basePay + returnPay + peakPay;
-      } else if (frozenBase !== null) {
-        const returnPay =
-          survivor.rider_return_pay != null && Number.isFinite(Number(survivor.rider_return_pay))
-            ? Number(survivor.rider_return_pay)
-            : 0;
-        const peakPay =
-          survivor.rider_peak_pay != null && Number.isFinite(Number(survivor.rider_peak_pay))
-            ? Number(survivor.rider_peak_pay)
-            : 0;
-        patch.rider_earning = frozenBase + returnPay + peakPay;
-      }
+      const payoutConfig =
+        Number.isFinite(dist) && dist >= 0
+          ? (cachedPayoutConfig ??= await getRiderPayoutConfig(restaurantId))
+          : DEFAULT_RIDER_PAYOUT;
+      Object.assign(patch, buildDissolvedSurvivorPayoutPatch(survivor, payoutConfig));
 
       const soloEta = readSoloEtaSnapshot(
         (batchRow as BatchSoloEtaRow | null)?.solo_eta_snapshot,

@@ -5,6 +5,7 @@ import {
   DEFAULT_RIDER_PAYOUT,
   computeSettlementBreakdown,
   payoutConfigFromRow,
+  resolveOrderDisplayEarning,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -233,14 +234,13 @@ export async function fetchActiveOrders(
   riderId: string,
   tenantId: string,
 ): Promise<Record<string, unknown>[]> {
-  const { orders } = await fetchActiveOrdersWithConfig(riderId, tenantId);
-  return orders;
+  return fetchActiveOrdersEnriched(riderId, tenantId);
 }
 
-async function fetchActiveOrdersWithConfig(
+async function fetchActiveOrdersEnriched(
   riderId: string,
   tenantId: string,
-): Promise<{ orders: Record<string, unknown>[]; payoutConfig: RiderPayoutConfig }> {
+): Promise<Record<string, unknown>[]> {
   const { data, error } = await supabaseAdmin
     .from('orders')
     .select(RIDER_ACTIVE_ORDER_COLUMNS)
@@ -298,14 +298,22 @@ async function fetchActiveOrdersWithConfig(
     logger.warn('[RiderActions] unreachable report enrichment failed:', err);
   }
 
-  return {
-    orders: rows.map((row) => ({
-      ...row,
-      leave_at_door_enabled: leaveAtDoorEnabled,
-      unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
-    })),
-    payoutConfig,
-  };
+  return rows.map((row) => ({
+    ...row,
+    rider_earning:
+      row.rider_earning != null
+        ? row.rider_earning
+        : resolveOrderDisplayEarning(
+            {
+              rider_earning: null,
+              distance_km: typeof row.distance_km === 'number' ? row.distance_km : null,
+              created_at: typeof row.created_at === 'string' ? row.created_at : null,
+            },
+            payoutConfig,
+          ),
+    leave_at_door_enabled: leaveAtDoorEnabled,
+    unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
+  }));
 }
 
 interface RiderReturnRow {
@@ -353,7 +361,6 @@ export interface RiderDashboardData {
   activeOrders?: Record<string, unknown>[];
   pendingReturns?: RiderPendingReturn[];
   penaltyNotice?: { count: number; total: number } | null;
-  payoutConfig?: RiderPayoutConfig;
   authExpired?: boolean;
   error?: string;
 }
@@ -379,14 +386,13 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
       activeOrders: [],
       pendingReturns: [],
       penaltyNotice: null,
-      payoutConfig: { ...DEFAULT_RIDER_PAYOUT },
     };
   }
 
   const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult] =
     await Promise.allSettled([
       withTimeout(computeRiderStats(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
-      withTimeout(fetchActiveOrdersWithConfig(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
+      withTimeout(fetchActiveOrdersEnriched(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
       withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
       withTimeout(
         fetchRiderWeekReturns(riderId, currentWeekStartIso()),
@@ -411,13 +417,9 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
     authExpired: false,
     stats: statsResult.status === 'fulfilled' ? statsResult.value : undefined,
     activeOrders:
-      activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value.orders : undefined,
+      activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined,
     pendingReturns:
       pendingReturnsResult.status === 'fulfilled' ? pendingReturnsResult.value : undefined,
-    payoutConfig:
-      activeOrdersResult.status === 'fulfilled'
-        ? activeOrdersResult.value.payoutConfig
-        : { ...DEFAULT_RIDER_PAYOUT },
     penaltyNotice: weekReturnsOk
       ? penalized.length > 0
         ? {

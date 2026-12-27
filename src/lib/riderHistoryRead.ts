@@ -1,5 +1,9 @@
 import { tenantDb } from '@/lib/tenantDb';
-import { isSettlementPayableCancellation } from '@/lib/riderPayout';
+import {
+  isSettlementPayableCancellation,
+  resolveOrderDisplayEarning,
+} from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 export interface RiderHistoryRow {
   id: string;
@@ -47,7 +51,7 @@ export async function readRider24HHistory(
     throw new Error(error.message);
   }
 
-  return ((data ?? []) as unknown as RiderHistoryRow[])
+  const rows = ((data ?? []) as unknown as RiderHistoryRow[])
     .filter((row) => {
       if (row.order_status === 'cancelled') {
         if (!isSettlementPayableCancellation(row)) return false;
@@ -57,4 +61,15 @@ export async function readRider24HHistory(
       return typeof row.delivered_at === 'string' && Date.parse(row.delivered_at) >= cutoffMs;
     })
     .slice(0, 20);
+
+  if (rows.some((row) => row.rider_earning == null && row.distance_km != null)) {
+    const payoutConfig = await getRiderPayoutConfig(tenantId);
+    return rows.map((row) =>
+      row.rider_earning == null
+        ? { ...row, rider_earning: resolveOrderDisplayEarning(row, payoutConfig) }
+        : row,
+    );
+  }
+
+  return rows;
 }

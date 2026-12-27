@@ -120,7 +120,10 @@ describe('ownerActions', () => {
     clearTripRouteCaches();
     clearBatchMatrixCaches();
     tripMocks.getGoogleMapsRouteMatrixData.mockResolvedValue(null);
-    mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    mocks.mockVerifyAdminSession.mockResolvedValue({
+      success: true,
+      session: { role: 'admin', tenantId: 'tenant-1' },
+    });
     tenantMocks.mockRequireTenant.mockResolvedValue({
       id: 'tenant-1',
       slug: 'demo',
@@ -138,16 +141,16 @@ describe('ownerActions', () => {
     tenantMocks.mockTenantSelect.mockReturnValue({ maybeSingle: tenantMocks.mockTenantMaybeSingle });
     tenantMocks.mockTenantUpsert.mockResolvedValue({ error: null });
     // tenantDb delegates order reads/writes/RPCs to the same mocks the actions
-    // used before, but injects p_restaurant_id like the real gatekeeper.
+    // used before, but injects restaurant_id / p_restaurant_id like the real gatekeeper.
     tenantMocks.mockTenantDb.mockImplementation((tenantId: string) => ({
       select: (table: string, columns: string) =>
         table === 'orders' || table === 'rider_settlements' || table === 'order_returns'
-          ? mocks.mockFrom(table).select(columns)
+          ? mocks.mockFrom(table).select(columns).eq('restaurant_id', tenantId)
           : tenantMocks.mockTenantSelect(table, columns),
       upsert: tenantMocks.mockTenantUpsert,
       update: (table: string, patch: Record<string, unknown>) =>
         table === 'orders'
-          ? mocks.mockFrom(table).update(patch)
+          ? mocks.mockFrom(table).update(patch).eq('restaurant_id', tenantId)
           : tenantMocks.mockTenantUpsert(table, patch),
       rpc: (name: string, args: Record<string, unknown> = {}) =>
         mocks.mockRpc(name, { ...args, p_restaurant_id: tenantId }),
@@ -2141,11 +2144,12 @@ describe('ownerActions', () => {
       expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
     });
 
-    it('rejects a zero, negative, fractional, or out-of-range rate', async () => {
+    it('rejects a zero, negative, fractional, boolean, or out-of-range rate', async () => {
       await expect(updateRiderBaseRate(0)).resolves.toMatchObject({ success: false });
       await expect(updateRiderBaseRate(-1)).resolves.toMatchObject({ success: false });
       await expect(updateRiderBaseRate(12.5)).resolves.toMatchObject({ success: false });
       await expect(updateRiderBaseRate(1001)).resolves.toMatchObject({ success: false });
+      await expect(updateRiderBaseRate(true as unknown as number)).resolves.toMatchObject({ success: false });
       expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
     });
 
@@ -3179,8 +3183,20 @@ describe('ownerActions', () => {
         .mockReturnValueOnce(updateChain as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await bookForRapido('00000000-0000-0000-0000-000000000001');
       expect(result.success).toBe(true);
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
       expect(selectChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
       expect(updateChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    });
+
+    it('fails closed when session tenantId is missing', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({
+        success: true,
+        session: { role: 'admin' },
+      } as never);
+      const result = await bookForRapido('00000000-0000-0000-0000-000000000001');
+      expect(result).toMatchObject({ success: false, error: 'Unauthorized' });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
     it('rejects session/tenant mismatch before querying orders', async () => {
@@ -3249,8 +3265,20 @@ describe('ownerActions', () => {
         .mockReturnValueOnce(updateChain as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await unbookRapido('00000000-0000-0000-0000-000000000001');
       expect(result.success).toBe(true);
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
       expect(selectChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
       expect(updateChain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
+    });
+
+    it('fails closed when session tenantId is missing', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({
+        success: true,
+        session: { role: 'admin' },
+      } as never);
+      const result = await unbookRapido('00000000-0000-0000-0000-000000000001');
+      expect(result).toMatchObject({ success: false, error: 'Unauthorized' });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
     it('rejects session/tenant mismatch before querying orders', async () => {

@@ -16,10 +16,9 @@ import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from '@/lib/
 import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
 import {
-  calculateRiderPayout,
+  buildStageCancelRiderPayPatch,
   calculateTripPayout,
   payoutConfigFromRow,
-  stripReturnPayOnCancel,
   type TripPayoutBreakdown,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -1406,24 +1405,19 @@ export async function cancelOrder(orderId: string, reason?: string) {
     // rider_base_pay (or legacy rider_earning when rider_base_pay is null;
     // falls back to tenant rider config if both are null). Customer stage-2
     // cancel with an assigned rider zeroes earning, return pay, and peak pay.
-    if (stage === 3 && order.rider_id) {
-      const stripped = stripReturnPayOnCancel({
-        rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
-        rider_earning: (order as { rider_earning?: number | null }).rider_earning,
-      });
-      Object.assign(updatePayload, stripped);
-      if (stripped.rider_earning === undefined && order.distance_km != null) {
-        const payoutConfig = await getRiderPayoutConfig(order.restaurant_id);
-        const computed = calculateRiderPayout(Number(order.distance_km), payoutConfig);
-        if (computed > 0) {
-          updatePayload.rider_earning = computed;
-        }
-      }
-    } else if (stage === 2 && order.rider_id) {
-      updatePayload.rider_earning = 0;
-      updatePayload.rider_return_pay = 0;
-      updatePayload.rider_peak_pay = 0;
-    }
+    Object.assign(
+      updatePayload,
+      await buildStageCancelRiderPayPatch(
+        {
+          rider_id: order.rider_id,
+          rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
+          rider_earning: (order as { rider_earning?: number | null }).rider_earning,
+          distance_km: order.distance_km,
+        },
+        stage,
+        () => getRiderPayoutConfig(order.restaurant_id),
+      ),
+    );
     // BUG-4/BUG-5: one atomic decision for the money state, folded into the
     // primary write. `requires_refund` only when a refund is actually owed
     // (refundAmount > 0) — a ₹0-entitlement order stays in its current

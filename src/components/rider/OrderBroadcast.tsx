@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Check, X } from 'lucide-react';
 import { acceptOrder, getOffersForRider, rejectOffer } from '@/app/actions/riderActions';
-import { DEFAULT_RIDER_PAYOUT, calculateTripPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { DEFAULT_RIDER_PAYOUT, resolveOrderDisplayEarning, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { logger } from '@/lib/logger';
 import { useToast } from '@/components/ui/ToastProvider';
 import { RIDER_OFFER_REFRESH_EVENT } from '@/hooks/usePushRegistration';
@@ -240,15 +240,17 @@ export default function OrderBroadcast({
               Distance: {broadcastOrder.distance_km ?? '?'} km
             </p>
             {(() => {
-              const payout = broadcastOrder.rider_earning
-                ?? (broadcastOrder.distance_km != null
-                  ? calculateTripPayout(broadcastOrder.distance_km, payoutConfig, {
-                      placedAt:
-                        typeof broadcastOrder.created_at === 'string'
-                          ? broadcastOrder.created_at
-                          : undefined,
-                    }).total
-                  : 0);
+              const payout = resolveOrderDisplayEarning(
+                {
+                  rider_earning: broadcastOrder.rider_earning,
+                  distance_km: broadcastOrder.distance_km,
+                  created_at:
+                    typeof broadcastOrder.created_at === 'string'
+                      ? broadcastOrder.created_at
+                      : undefined,
+                },
+                payoutConfig,
+              );
               return (
                 <div className="mb-8">
                   <p className="text-[#3AB757] text-2xl font-bold">₹{payout}</p>
