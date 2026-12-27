@@ -7,6 +7,12 @@ import { tenantDb } from '@/lib/tenantDb';
 import { resolveOrderTenant } from '@/lib/requestTenant';
 import { rateLimit } from '@/lib/rateLimit';
 import { logger } from '@/lib/logger';
+import {
+  CANCEL_FREE_WINDOW_SECONDS,
+  DEFAULT_CANCELLATION_POLICY,
+  type CancellationFeeType,
+} from '@/lib/cancellation';
+import { loadCancellationPolicy } from '@/lib/orderSettings';
 
 export interface CheckoutBootstrapData {
   payment: {
@@ -20,6 +26,11 @@ export interface CheckoutBootstrapData {
     gstRate: number;
   };
   offers: Array<Record<string, unknown>>;
+  cancellationPolicy: {
+    freeWindowSeconds: number;
+    feeType: CancellationFeeType;
+    feeValue: number;
+  };
 }
 
 async function resolveBootstrapTenantId(): Promise<string | null> {
@@ -77,10 +88,16 @@ export async function getCheckoutBootstrap(): Promise<{
       ? offersRes.data
       : [];
 
-    // COD is tenant policy. An unresolvable tenant fails closed (COD hidden);
-    // order creation enforces the same rule server-side regardless.
+    // COD and cancellation policy are tenant settings. An unresolvable tenant
+    // fails closed for COD (hidden) and fails open to the default cancellation
+    // policy; order creation enforces the same rules server-side regardless.
     const tenantId = await resolveBootstrapTenantId();
-    const codConfig = tenantId ? await readCodConfig(tenantId) : null;
+    const [codConfig, policy] = tenantId
+      ? await Promise.all([
+          readCodConfig(tenantId),
+          loadCancellationPolicy(tenantId),
+        ])
+      : [null, { ...DEFAULT_CANCELLATION_POLICY }];
 
     return {
       success: true,
@@ -89,6 +106,11 @@ export async function getCheckoutBootstrap(): Promise<{
         codEnabled: codConfig?.codEnabled ?? false,
         tax,
         offers,
+        cancellationPolicy: {
+          freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
+          feeType: policy.type,
+          feeValue: policy.value,
+        },
       },
     };
   } catch {
@@ -102,6 +124,11 @@ export async function getCheckoutBootstrap(): Promise<{
         codEnabled: false,
         tax: { taxEnabled: false, gstRate: 5 },
         offers: [],
+        cancellationPolicy: {
+          freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
+          feeType: DEFAULT_CANCELLATION_POLICY.type,
+          feeValue: DEFAULT_CANCELLATION_POLICY.value,
+        },
       },
     };
   }
