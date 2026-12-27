@@ -141,15 +141,20 @@ describe('RiderPayoutsPanel', () => {
     expect(thead).toBeTruthy();
     expect(within(thead!).getByText('Rider')).toBeInTheDocument();
     expect(within(thead!).getByText('Orders')).toBeInTheDocument();
-    expect(within(thead!).getByText('Delivery')).toBeInTheDocument();
+    expect(within(thead!).getByText('Base pay')).toBeInTheDocument();
+    expect(within(thead!).getByText('Return pay')).toBeInTheDocument();
+    expect(within(thead!).getByText('Peak pay')).toBeInTheDocument();
+    expect(within(thead!).getByText('Cancelled')).toBeInTheDocument();
     expect(within(thead!).getByText('Pickup')).toBeInTheDocument();
     expect(within(thead!).getByText('Bonus')).toBeInTheDocument();
     expect(within(thead!).getByText('Penalty')).toBeInTheDocument();
     expect(within(thead!).getByText('Balance')).toBeInTheDocument();
     expect(within(thead!).getByText('Action')).toBeInTheDocument();
+    expect(within(thead!).queryByText('Returns')).not.toBeInTheDocument();
+    expect(within(thead!).queryByText('Debt')).not.toBeInTheDocument();
   });
 
-  it('should calculate correct totals row', async () => {
+  it('should calculate correct totals row across Base pay, Return pay, Peak pay, Cancelled, and Balance', async () => {
     mocks.getWeeklyRiderPayouts.mockResolvedValue({
       success: true,
       data: [
@@ -159,11 +164,16 @@ describe('RiderPayoutsPanel', () => {
           riderPhone: '1',
           weekDeliveries: 10,
           weekDeliveryFees: 500,
+          deliveredEarnings: 500,
+          deliveredBasePay: 400,
+          deliveredReturnPay: 60,
+          deliveredPeakPay: 40,
+          cancelledLegEarnings: 25,
           weekPickupPay: 100,
           weekBonus: 50,
-          weekTotalDue: 650,
+          weekTotalDue: 675,
           penaltyTotal: 0,
-          balance: 650,
+          balance: 675,
         },
         {
           riderId: 'rider-2',
@@ -171,11 +181,16 @@ describe('RiderPayoutsPanel', () => {
           riderPhone: '2',
           weekDeliveries: 20,
           weekDeliveryFees: 1000,
+          deliveredEarnings: 1000,
+          deliveredBasePay: 800,
+          deliveredReturnPay: 140,
+          deliveredPeakPay: 60,
+          cancelledLegEarnings: 75,
           weekPickupPay: 200,
           weekBonus: 150,
-          weekTotalDue: 1350,
+          weekTotalDue: 1425,
           penaltyTotal: 0,
-          balance: 1350,
+          balance: 1425,
         },
       ],
     });
@@ -188,10 +203,41 @@ describe('RiderPayoutsPanel', () => {
     expect(tfoot).toBeTruthy();
     expect(within(tfoot!).getByText('Total')).toBeInTheDocument();
     expect(within(tfoot!).getByText('30')).toBeInTheDocument();
-    expect(within(tfoot!).getByText('₹1,500')).toBeInTheDocument();
+    expect(within(tfoot!).getByText('₹1,200')).toBeInTheDocument();
+    expect(within(tfoot!).getAllByText('₹200').length).toBeGreaterThanOrEqual(2); // Return pay 200 & Bonus 200
+    expect(within(tfoot!).getAllByText('₹100').length).toBeGreaterThanOrEqual(2); // Peak pay 100 & Cancelled 100
     expect(within(tfoot!).getByText('₹300')).toBeInTheDocument();
-    expect(within(tfoot!).getByText('₹200')).toBeInTheDocument();
-    expect(within(tfoot!).getByText('₹2,000')).toBeInTheDocument();
+    expect(within(tfoot!).getByText('₹2,100')).toBeInTheDocument();
+  });
+
+  it('falls back null component fields to deliveredEarnings/weekDeliveryFees for Base pay and ₹0 for Return/Peak pay', async () => {
+    mocks.getWeeklyRiderPayouts.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          riderId: 'legacy-1',
+          riderName: 'Legacy Rider',
+          riderPhone: '9999999999',
+          weekDeliveries: 2,
+          weekDeliveryFees: 250,
+          deliveredEarnings: 250,
+          weekPickupPay: 0,
+          weekBonus: 0,
+          weekTotalDue: 250,
+          penaltyTotal: 0,
+          balance: 250,
+        },
+      ],
+    });
+
+    await act(async () => {
+      render(<RiderPayoutsPanel />);
+    });
+
+    expect(screen.getByTestId('base-pay-legacy-1')).toHaveTextContent('₹250');
+    expect(screen.getByTestId('return-pay-legacy-1')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('peak-pay-legacy-1')).toHaveTextContent('₹0');
+    expect(screen.getByTestId('cancelled-legacy-1')).toHaveTextContent('₹0');
   });
 
   it('should handle zero bonus riders correctly', async () => {

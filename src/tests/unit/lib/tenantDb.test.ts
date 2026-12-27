@@ -172,6 +172,9 @@ describe('tenantDb', () => {
       p_total_bonus: 0,
       p_total_amount: 40,
       p_notes: null,
+      p_delivered_base_pay: 40,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
     expect(mocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', {
       p_rider_id: 'rider',
@@ -182,6 +185,9 @@ describe('tenantDb', () => {
       p_total_bonus: 0,
       p_total_amount: 40,
       p_notes: null,
+      p_delivered_base_pay: 40,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
       p_restaurant_id: TENANT,
     });
   });

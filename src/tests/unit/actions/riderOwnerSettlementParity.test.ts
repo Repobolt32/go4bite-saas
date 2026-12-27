@@ -62,6 +62,7 @@ const delivered: DbRow[] = [
     restaurant_id: TENANT,
     order_status: 'delivered',
     rider_earning: 167,
+    rider_base_pay: 167,
     distance_km: 2.0,
     delivered_at: weekIso(1),
     batch_id: null,
@@ -337,6 +338,11 @@ describe('rider/owner settlement parity', () => {
 
     expect(ownerRow.weekDeliveries).toBe(2);
     expect(ownerRow.weekDeliveryFees).toBe(215);
+    expect(ownerRow.deliveredEarnings).toBe(215);
+    expect(ownerRow.deliveredBasePay).toBe(215);
+    expect(ownerRow.deliveredReturnPay).toBe(0);
+    expect(ownerRow.deliveredPeakPay).toBe(0);
+    expect(ownerRow.cancelledLegEarnings).toBe(89);
     expect(ownerRow.penaltyTotal).toBe(410);
     expect(ownerRow.weekTotalDue).toBe(expectedNet);
     expect(ownerRow.hasPayableActivity).toBe(true);

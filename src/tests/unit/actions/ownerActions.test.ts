@@ -299,10 +299,95 @@ describe('ownerActions', () => {
       expect(result.data![0]).toMatchObject({
         weekDeliveries: 1,
         weekTotalDue: 100,
+        deliveredEarnings: 100,
+        deliveredBasePay: 100,
+        deliveredReturnPay: 0,
+        deliveredPeakPay: 0,
+        cancelledLegEarnings: 0,
         hasPayableActivity: true,
       });
       // The preview reads through the tenant gatekeeper, not raw supabaseAdmin.
       expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+    });
+
+    it('exposes delivered component breakdown with legacy fallback and cancelledLegEarnings', async () => {
+      const selectedCols: string[] = [];
+      const ordersChain: Record<string, unknown> = {
+        select: (cols: string) => {
+          selectedCols.push(cols);
+          return ordersChain;
+        },
+        is: () => ordersChain,
+        eq: () => ordersChain,
+        gte: () => ordersChain,
+        not: () => ordersChain,
+        in: () => ordersChain,
+        order: () =>
+          Promise.resolve({
+            data: [
+              {
+                rider_id: 'rider-1',
+                rider_earning: 36,
+                rider_base_pay: 36,
+                distance_km: 3,
+                delivered_at: '2026-05-31T10:00:00.000Z',
+              },
+              {
+                rider_id: 'rider-1',
+                rider_earning: 48,
+                rider_base_pay: null,
+                distance_km: 4,
+                delivered_at: '2026-05-31T11:00:00.000Z',
+              },
+            ],
+            error: null,
+          }),
+        lte: () =>
+          Promise.resolve({
+            data: [{ rider_id: 'rider-1', rider_earning: 24, cancellation_stage: 3, utf_at: null }],
+            error: null,
+          }),
+      };
+      const returnsChain = {
+        select: () => returnsChain,
+        eq: () => returnsChain,
+        in: () => returnsChain,
+        gte: () => Promise.resolve({ data: [], error: null }),
+      };
+      const settlementsChain = {
+        select: () => settlementsChain,
+        eq: () => settlementsChain,
+        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          Promise.resolve({ data: [], error: null }).then(resolve, reject),
+      };
+      const ridersChain = {
+        select: () => ridersChain,
+        in: () => Promise.resolve({ data: [riderRow], error: null }),
+      };
+      mocks.mockFrom.mockImplementation((table: string) => {
+        if (table === 'orders') return ordersChain;
+        if (table === 'order_returns') return returnsChain;
+        if (table === 'rider_settlements') return settlementsChain;
+        if (table === 'riders') return ridersChain;
+        throw new Error(`unexpected table ${table}`);
+      });
+
+      const result = await getWeeklyRiderPayouts();
+
+      expect(result.success).toBe(true);
+      expect(selectedCols[0]).toContain('rider_base_pay');
+      expect(result.data![0]).toMatchObject({
+        weekDeliveries: 2,
+        weekDeliveryFees: 84,
+        deliveredEarnings: 84,
+        deliveredBasePay: 84,
+        deliveredReturnPay: 0,
+        deliveredPeakPay: 0,
+        cancelledLegEarnings: 24,
+        weekTotalDue: 108,
+        balance: 108,
+        hasPayableActivity: true,
+      });
     });
 
     it('marks a cancelled-only week payable with zero deliveries', async () => {

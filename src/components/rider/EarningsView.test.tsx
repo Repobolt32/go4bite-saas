@@ -962,4 +962,13 @@ describe('EarningsView', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('shows total earnings only with no component breakdown labels', async () => {
+    fetchMock.mockResolvedValueOnce(makeFetchResponse({ success: true, data: baseData }));
+
+    await renderView();
+
+    expect(within(screen.getByTestId('kpi-total-income')).getByText('₹234')).toBeInTheDocument();
+    expect(screen.queryByText(/Base pay|Return pay|Peak pay/i)).not.toBeInTheDocument();
+  });
 });

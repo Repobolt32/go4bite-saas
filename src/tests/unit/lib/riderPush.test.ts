@@ -284,6 +284,19 @@ describe('notifyRidersOfOrder', () => {
     expect(messages.some((m) => m.includes('fanout complete'))).toBe(true);
     expect(messages.filter((m) => m.includes('provider response'))).toHaveLength(2);
   });
+
+  it('shows only the total rider_earning in push notification body with no component labels', async () => {
+    mockDb({ order: { ...ORDER, rider_earning: 67 }, subs: [NATIVE_SUB] });
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    await notifyRidersOfOrder('o1');
+
+    const [, init] = fcmRes.mock.calls[0] as unknown as [string, RequestInit];
+    const bodyText = String(init?.body ?? '');
+    expect(bodyText).toContain('₹67');
+    expect(bodyText).not.toMatch(/Base pay|Return pay|Peak pay/i);
+  });
 });
 
 describe('scheduleRiderOrderPush', () => {

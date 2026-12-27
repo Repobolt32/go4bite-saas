@@ -127,7 +127,7 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
   }
 
   const { data: orders, error: ordersError } = await db
-    .select('orders', 'id, rider_id, rider_earning, distance_km, delivered_at, batch_id')
+    .select('orders', 'id, rider_id, rider_earning, rider_base_pay, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .eq('rider_id', riderId)
@@ -164,6 +164,7 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
   interface SettlementOrder {
     id?: string;
     rider_earning?: number | null;
+    rider_base_pay?: number | null;
     distance_km?: number | null;
     delivered_at?: string | null;
     batch_id?: string | null;
@@ -225,12 +226,13 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
   }
 
   const payoutConfig = await getRiderPayoutConfig(tenantId);
-  const totalEarnings = await computeSettlementEarnings(
+  const breakdown = computeSettlementBreakdown(
     deliveredRows,
     cancelled,
     returns,
     payoutConfig,
   );
+  const totalEarnings = breakdown.netTotal;
   const totalBonus = 0;
   const totalDeliveries = deliveredRows.length;
 
@@ -265,6 +267,9 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
     p_total_bonus: totalBonus,
     p_total_amount: calculatedTotalAmount,
     p_notes: notes || existingNotes || null,
+    p_delivered_base_pay: breakdown.deliveredBasePay,
+    p_delivered_return_pay: breakdown.deliveredReturnPay,
+    p_delivered_peak_pay: breakdown.deliveredPeakPay,
   });
 
   if (rpcError) {

@@ -2050,7 +2050,7 @@ export async function getWeeklyRiderPayouts() {
   const mondayIso = new Date(`${mondayYyyy}-${mondayMm}-${mondayDd}T00:00:00+05:30`).toISOString();
 
   const { data: orders, error: ordersError } = await db
-    .select('orders', 'rider_id, rider_earning, distance_km, delivered_at, batch_id')
+    .select('orders', 'rider_id, rider_earning, rider_base_pay, distance_km, delivered_at, batch_id')
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .not('rider_id', 'is', null)
@@ -2101,6 +2101,7 @@ export async function getWeeklyRiderPayouts() {
   type DeliveredRow = {
     rider_id: string | null;
     rider_earning: number | null;
+    rider_base_pay: number | null;
     distance_km: number | null;
     delivered_at: string | null;
     batch_id: string | null;
@@ -2232,6 +2233,11 @@ export async function getWeeklyRiderPayouts() {
         isOnline: riderInfo?.is_online ?? null,
         weekDeliveries: stats.deliveries,
         weekDeliveryFees: breakdown.deliveredEarnings,
+        deliveredEarnings: breakdown.deliveredEarnings,
+        deliveredBasePay: breakdown.deliveredBasePay,
+        deliveredReturnPay: breakdown.deliveredReturnPay,
+        deliveredPeakPay: breakdown.deliveredPeakPay,
+        cancelledLegEarnings: breakdown.cancelledLegEarnings,
         weekPickupPay: stats.pickupPay,
         weekBonus: 0,
         weekTotalDue,

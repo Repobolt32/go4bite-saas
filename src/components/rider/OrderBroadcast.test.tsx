@@ -451,4 +451,18 @@ describe('OrderBroadcast', () => {
 
     vi.useRealTimers();
   });
+
+  it('shows only the total payout without component labels', async () => {
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [{ ...offer, rider_earning: 67 } as unknown as never],
+    });
+
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} hasActiveOrder={false} sessionToken="token-123" riderId="rider-1" />);
+    });
+
+    expect(screen.getByText('₹67')).toBeInTheDocument();
+    expect(screen.queryByText(/Base pay|Return pay|Peak pay/i)).not.toBeInTheDocument();
+  });
 });

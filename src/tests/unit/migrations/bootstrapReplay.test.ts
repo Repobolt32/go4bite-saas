@@ -1555,6 +1555,183 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
         [b1UnreachOrderId],
       );
       expect(Number(b1UnreachRow.rows[0]?.rider_earning)).toBe(28);
+
+      // -------------------------------------------------------------------
+      // #149 (B2): Weekly settlement component snapshots via 12-arg RPC
+      // -------------------------------------------------------------------
+      // 1. Only the 12-arg settle_rider_week is callable; the 9-arg signature is dropped
+      //    and any legacy 8-arg signature remains revoked from all roles.
+      const settleProcs = await client.query<{ pronargs: number }>(
+        `SELECT p.pronargs
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public' AND p.proname = 'settle_rider_week'
+          ORDER BY p.pronargs`,
+      );
+      expect(settleProcs.rows.map((r) => Number(r.pronargs))).toEqual([8, 12]);
+
+      for (const role of ['anon', 'authenticated', 'service_role']) {
+        const legacyPriv = await client.query<{ allowed: boolean }>(
+          `SELECT has_function_privilege($1, 'public.settle_rider_week(uuid, date, date, integer, numeric, numeric, numeric, text)', 'EXECUTE') AS allowed`,
+          [role],
+        );
+        expect(legacyPriv.rows[0]?.allowed).toBe(false);
+      }
+
+      const settleSql =
+        'SELECT public.settle_rider_week($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) AS delta';
+
+      // 2. anon and authenticated are revoked; service_role can execute.
+      for (const role of ['anon', 'authenticated']) {
+        await client.query(`SET ROLE ${role}`);
+        try {
+          await expect(
+            client.query(settleSql, [
+              tA,
+              b1Rider,
+              '2026-12-21',
+              '2026-12-27',
+              1,
+              36,
+              0,
+              36,
+              'unauth',
+              36,
+              0,
+              0,
+            ]),
+          ).rejects.toThrow(/permission denied/i);
+        } finally {
+          await client.query('RESET ROLE');
+        }
+      }
+
+      // 3. service_role persists delivered_base_pay, delivered_return_pay, delivered_peak_pay
+      //    and clamps negative component params to 0 while allowing negative total_amount.
+      await client.query('SET ROLE service_role');
+      try {
+        const firstDelta = await client.query<{ delta: string }>(settleSql, [
+          tA,
+          b1Rider,
+          '2026-12-21',
+          '2026-12-27',
+          2,
+          66,
+          0,
+          66,
+          'week 1',
+          66,
+          0,
+          0,
+        ]);
+        expect(Number(firstDelta.rows[0]?.delta)).toBe(66);
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      const settledRowA = await client.query<{
+        delivered_base_pay: string | null;
+        delivered_return_pay: string | null;
+        delivered_peak_pay: string | null;
+        total_amount: string;
+      }>(
+        `SELECT delivered_base_pay, delivered_return_pay, delivered_peak_pay, total_amount
+           FROM public.rider_settlements
+          WHERE restaurant_id = $1 AND rider_id = $2 AND week_start = '2026-12-21'`,
+        [tA, b1Rider],
+      );
+      expect(Number(settledRowA.rows[0]?.delivered_base_pay)).toBe(66);
+      expect(Number(settledRowA.rows[0]?.delivered_return_pay)).toBe(0);
+      expect(Number(settledRowA.rows[0]?.delivered_peak_pay)).toBe(0);
+      expect(Number(settledRowA.rows[0]?.total_amount)).toBe(66);
+
+      // 4. Re-settling the same (tenant, rider, week_start) updates snapshots & applies delta only,
+      //    while clamping negative component arguments to 0 and allowing negative net total_amount.
+      await client.query('SET ROLE service_role');
+      try {
+        const secondDelta = await client.query<{ delta: string }>(settleSql, [
+          tA,
+          b1Rider,
+          '2026-12-21',
+          '2026-12-27',
+          3,
+          -10,
+          0,
+          -10,
+          'week 1 penalty',
+          80,
+          -5,
+          null,
+        ]);
+        expect(Number(secondDelta.rows[0]?.delta)).toBe(-76);
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      const updatedRowA = await client.query<{
+        delivered_base_pay: string | null;
+        delivered_return_pay: string | null;
+        delivered_peak_pay: string | null;
+        total_amount: string;
+      }>(
+        `SELECT delivered_base_pay, delivered_return_pay, delivered_peak_pay, total_amount
+           FROM public.rider_settlements
+          WHERE restaurant_id = $1 AND rider_id = $2 AND week_start = '2026-12-21'`,
+        [tA, b1Rider],
+      );
+      expect(Number(updatedRowA.rows[0]?.delivered_base_pay)).toBe(80);
+      expect(Number(updatedRowA.rows[0]?.delivered_return_pay)).toBe(0);
+      expect(Number(updatedRowA.rows[0]?.delivered_peak_pay)).toBe(0);
+      expect(Number(updatedRowA.rows[0]?.total_amount)).toBe(-10);
+
+      // 5. Same rider+week at tenant B stays isolated and credits riders.total_settled cleanly.
+      await client.query('SET ROLE service_role');
+      try {
+        const deltaB = await client.query<{ delta: string }>(settleSql, [
+          tB,
+          b1Rider,
+          '2026-12-21',
+          '2026-12-27',
+          1,
+          50,
+          0,
+          50,
+          'tenant b',
+          30,
+          10,
+          10,
+        ]);
+        expect(Number(deltaB.rows[0]?.delta)).toBe(50);
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      const riderSettledTotal = await client.query<{ total_settled: string }>(
+        'SELECT total_settled FROM public.riders WHERE id = $1',
+        [b1Rider],
+      );
+      expect(Number(riderSettledTotal.rows[0]?.total_settled)).toBe(40); // -10 + 50
+
+      // 6. Legacy settlement rows with NULL components stay NULL (no historical backfill).
+      await client.query(
+        `INSERT INTO public.rider_settlements
+           (restaurant_id, rider_id, week_start, week_end, total_deliveries, total_earnings, total_bonus, total_amount)
+         VALUES ($1, $2, '2026-11-30', '2026-12-06', 2, 100, 0, 100)`,
+        [tA, b1Rider],
+      );
+      const legacySettlement = await client.query<{
+        delivered_base_pay: string | null;
+        delivered_return_pay: string | null;
+        delivered_peak_pay: string | null;
+      }>(
+        `SELECT delivered_base_pay, delivered_return_pay, delivered_peak_pay
+           FROM public.rider_settlements
+          WHERE restaurant_id = $1 AND rider_id = $2 AND week_start = '2026-11-30'`,
+        [tA, b1Rider],
+      );
+      expect(legacySettlement.rows[0]?.delivered_base_pay).toBeNull();
+      expect(legacySettlement.rows[0]?.delivered_return_pay).toBeNull();
+      expect(legacySettlement.rows[0]?.delivered_peak_pay).toBeNull();
     } finally {
       await pg.stop();
     }

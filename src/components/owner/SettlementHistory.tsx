@@ -13,9 +13,17 @@ interface Settlement {
   total_earnings: number;
   total_bonus: number;
   total_amount: number;
+  delivered_base_pay?: number | null;
+  delivered_return_pay?: number | null;
+  delivered_peak_pay?: number | null;
   settled_at: string;
   notes: string | null;
   riders: { name: string; phone: string } | null;
+}
+
+function settlementBasePay(s: Settlement): number {
+  if (s.delivered_base_pay != null) return Number(s.delivered_base_pay);
+  return Math.max(0, Number(s.total_earnings ?? 0));
 }
 
 function formatCurrency(amount: number): string {
@@ -105,6 +113,9 @@ export default function SettlementHistory() {
                 <th className="text-left px-6 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Rider</th>
                 <th className="text-left px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Week</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Orders</th>
+                <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Base pay</th>
+                <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Return pay</th>
+                <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Peak pay</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Earnings</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Bonus</th>
                 <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Total Paid</th>
@@ -121,9 +132,27 @@ export default function SettlementHistory() {
                   </td>
                   <td className="px-4 py-3 text-xs font-bold text-slate-600">{formatWeek(s.week_start, s.week_end)}</td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{s.total_deliveries}</td>
+                  <td
+                    data-testid={`settlement-base-pay-${s.id}`}
+                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
+                  >
+                    {formatCurrency(settlementBasePay(s))}
+                  </td>
+                  <td
+                    data-testid={`settlement-return-pay-${s.id}`}
+                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
+                  >
+                    {formatCurrency(Number(s.delivered_return_pay ?? 0))}
+                  </td>
+                  <td
+                    data-testid={`settlement-peak-pay-${s.id}`}
+                    className="text-right px-4 py-3 text-sm font-bold text-slate-600"
+                  >
+                    {formatCurrency(Number(s.delivered_peak_pay ?? 0))}
+                  </td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{formatCurrency(s.total_earnings)}</td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-emerald-600">{formatCurrency(s.total_bonus)}</td>
-                  <td className="text-right px-6 py-3 text-sm font-semibold text-slate-900">{formatCurrency(s.total_amount)}</td>
+                  <td data-testid={`settlement-paid-${s.id}`} className="text-right px-6 py-3 text-sm font-semibold text-slate-900">{formatCurrency(s.total_amount)}</td>
                   <td className="px-4 py-3 text-xs font-bold text-slate-500">{formatDate(s.settled_at)}</td>
                   <td className="px-6 py-3 text-xs text-slate-400">{s.notes || '—'}</td>
                 </tr>

@@ -220,4 +220,11 @@ describe('HistoryView', () => {
     expect(screen.queryByTestId('history-error')).not.toBeInTheDocument();
     expect(screen.queryByText('Last 24 Hours')).not.toBeInTheDocument();
   });
+
+  it('shows total order earning without component breakdown labels', () => {
+    render(<HistoryView orders={mockOrders} loading={false} />);
+
+    expect(screen.getByText('₹45')).toBeInTheDocument();
+    expect(screen.queryByText(/Base pay|Return pay|Peak pay/i)).not.toBeInTheDocument();
+  });
 });

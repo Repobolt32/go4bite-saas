@@ -111,9 +111,54 @@ describe('computeSettlementBreakdown', () => {
     );
     expect(breakdown).toEqual({
       deliveredEarnings: 85, // 40 + (3 * 15)
+      deliveredBasePay: 85,
+      deliveredReturnPay: 0,
+      deliveredPeakPay: 0,
       cancelledLegEarnings: 24,
       penaltyTotal: 10,
       netTotal: 99,
+    });
+  });
+
+  it('sums delivered base, return, and peak pay components and falls back legacy rows to base pay', () => {
+    const breakdown = computeSettlementBreakdown(
+      [
+        {
+          rider_earning: 59,
+          rider_base_pay: 32,
+          rider_return_pay: 12,
+          rider_peak_pay: 15,
+          distance_km: 4,
+        },
+        // Legacy row with no breakdown columns -> stored earning is base pay
+        {
+          rider_earning: 40,
+          rider_base_pay: null,
+          rider_return_pay: null,
+          rider_peak_pay: null,
+          distance_km: 3,
+        },
+        // Legacy row with null rider_earning -> distance fallback counts as base pay
+        {
+          rider_earning: null,
+          rider_base_pay: null,
+          rider_return_pay: null,
+          rider_peak_pay: null,
+          distance_km: 2,
+        },
+      ],
+      [{ rider_earning: 24, cancellation_stage: 3 }],
+      [{ status: 'returned', penalty_amount: 10 }],
+      { perKmRate: 12 },
+    );
+    expect(breakdown).toEqual({
+      deliveredEarnings: 123, // 59 + 40 + 24
+      deliveredBasePay: 96,   // 32 + 40 + 24
+      deliveredReturnPay: 12,
+      deliveredPeakPay: 15,
+      cancelledLegEarnings: 24,
+      penaltyTotal: 10,
+      netTotal: 137,
     });
   });
 });
