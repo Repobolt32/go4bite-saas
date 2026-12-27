@@ -969,8 +969,10 @@ describe('Order Lifecycle State Machine Tests', () => {
 
       expect(result.success).toBe(true);
       const payload = mocks.mockUpdate.mock.calls[0][0] as Record<string, unknown>;
-      // Number(null) === 0 must not overwrite the known ₹48 earning.
-      expect(payload).not.toHaveProperty('rider_earning');
+      // Preserves known ₹48 legacy earning and strips return/peak pay.
+      expect(payload.rider_earning).toBe(48);
+      expect(payload.rider_return_pay).toBe(0);
+      expect(payload.rider_peak_pay).toBe(0);
       expect(payload.cancellation_refund_amount).toBe(240);
     });
 

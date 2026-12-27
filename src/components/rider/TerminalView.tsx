@@ -10,7 +10,7 @@ import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
 import PickupCodeEntry from './PickupCodeDisplay';
 import UnreachableControls, { type ActiveUnreachableReport } from './UnreachableControls';
-import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { DEFAULT_RIDER_PAYOUT, calculateTripPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import { haversineKm, type LatLng } from '@/lib/batch';
@@ -102,7 +102,7 @@ export default function TerminalView({
     : resolvedActiveOrders;
 
   const tripEarning = tripStops.reduce(
-    (sum, o) => sum + (o.rider_earning ?? (o.distance_km != null ? calculateRiderPayout(o.distance_km, payoutConfig) : 0)),
+    (sum, o) => sum + (o.rider_earning ?? (o.distance_km != null ? calculateTripPayout(o.distance_km, payoutConfig).total : 0)),
     0,
   );
 
@@ -195,7 +195,7 @@ export default function TerminalView({
 
   const renderOrderDetails = (order: ActiveOrder) => {
     const orderPayout = order.distance_km != null
-      ? calculateRiderPayout(order.distance_km, payoutConfig)
+      ? calculateTripPayout(order.distance_km, payoutConfig).total
       : null;
     return (
       <div className="space-y-3 mb-6">

@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_RIDER_PAYOUT,
+  calculateReturnPay,
   calculateRiderPayout,
+  calculateTripPayout,
   computeSettlementBreakdown,
   hasSettlementActivity,
   payoutConfigFromRow,
   resolveOrderBasePay,
+  stripReturnPayOnCancel,
+  validateReturnPayConfig,
   validateRiderPayoutConfig,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
@@ -57,6 +61,8 @@ describe('validateRiderPayoutConfig', () => {
     expect(validateRiderPayoutConfig(DEFAULT_RIDER_PAYOUT)).toBeNull();
     expect(validateRiderPayoutConfig({ perKmRate: 1 })).toBeNull();
     expect(validateRiderPayoutConfig({ perKmRate: 1000 })).toBeNull();
+    expect(validateRiderPayoutConfig({ perKmRate: 12, returnPayEnabled: true, returnPayPerKm: 1 })).toBeNull();
+    expect(validateRiderPayoutConfig({ perKmRate: 12, returnPayEnabled: true, returnPayPerKm: 1000 })).toBeNull();
   });
 
   it('rejects non-integer or out-of-range rates', () => {
@@ -65,12 +71,34 @@ describe('validateRiderPayoutConfig', () => {
     expect(validateRiderPayoutConfig({ perKmRate: 12.5 })).toMatch(/1 and ₹1,?000/);
     expect(validateRiderPayoutConfig({ perKmRate: 1001 })).toMatch(/1 and ₹1,?000/);
   });
+
+  it('validates return pay toggle and per-km bounds 1..1000', () => {
+    expect(validateReturnPayConfig({ returnPayEnabled: false, returnPayPerKm: 3 })).toBeNull();
+    expect(validateReturnPayConfig({ returnPayEnabled: true, returnPayPerKm: 5 })).toBeNull();
+    expect(validateReturnPayConfig({ returnPayEnabled: true, returnPayPerKm: 0 })).toMatch(/1 and ₹1,?000/);
+    expect(validateReturnPayConfig({ returnPayEnabled: true, returnPayPerKm: 1001 })).toMatch(/1 and ₹1,?000/);
+    expect(validateReturnPayConfig({ returnPayEnabled: true, returnPayPerKm: 2.5 })).toMatch(/1 and ₹1,?000/);
+  });
 });
 
 describe('payoutConfigFromRow', () => {
-  it('maps rider_base_rate_per_km from restaurant_settings_v2', () => {
-    expect(payoutConfigFromRow({ rider_base_rate_per_km: 18 })).toEqual({ perKmRate: 18 });
-    expect(payoutConfigFromRow({ rider_base_rate_per_km: '22' })).toEqual({ perKmRate: 22 });
+  it('maps rider_base_rate_per_km and return pay columns from restaurant_settings_v2', () => {
+    expect(payoutConfigFromRow({ rider_base_rate_per_km: 18 })).toEqual({
+      perKmRate: 18,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+    });
+    expect(
+      payoutConfigFromRow({
+        rider_base_rate_per_km: '22',
+        return_pay_enabled: true,
+        return_pay_per_km: '5',
+      }),
+    ).toEqual({
+      perKmRate: 22,
+      returnPayEnabled: true,
+      returnPayPerKm: 5,
+    });
   });
 
   it('ignores delivery_rate_per_km and falls back to default for null/missing/invalid', () => {
@@ -80,6 +108,79 @@ describe('payoutConfigFromRow', () => {
     expect(payoutConfigFromRow({ rider_base_rate_per_km: 0 })).toEqual(DEFAULT_RIDER_PAYOUT);
     expect(payoutConfigFromRow({ rider_base_rate_per_km: 1001 })).toEqual(DEFAULT_RIDER_PAYOUT);
     expect(payoutConfigFromRow({ rider_base_rate_per_km: 12.5 })).toEqual(DEFAULT_RIDER_PAYOUT);
+    expect(
+      payoutConfigFromRow({
+        rider_base_rate_per_km: 15,
+        return_pay_enabled: true,
+        return_pay_per_km: 0,
+      }),
+    ).toEqual({
+      perKmRate: 15,
+      returnPayEnabled: false,
+      returnPayPerKm: 3,
+    });
+  });
+});
+
+describe('calculateReturnPay and calculateTripPayout', () => {
+  it('returns 0 return pay when disabled', () => {
+    expect(calculateReturnPay(3.4, { perKmRate: 12, returnPayEnabled: false, returnPayPerKm: 3 })).toBe(0);
+    expect(calculateTripPayout(3.4, { perKmRate: 12, returnPayEnabled: false, returnPayPerKm: 3 })).toEqual({
+      basePay: 48,
+      returnPay: 0,
+      peakPay: 0,
+      total: 48,
+    });
+  });
+
+  it('computes round(distanceKm * returnPayPerKm) at every distance when enabled', () => {
+    const cfg: RiderPayoutConfig = { perKmRate: 12, returnPayEnabled: true, returnPayPerKm: 3 };
+    expect(calculateReturnPay(0.5, cfg)).toBe(2);   // round(1.5)
+    expect(calculateReturnPay(1.4, cfg)).toBe(4);   // round(4.2)
+    expect(calculateReturnPay(3.4, cfg)).toBe(10);  // round(10.2)
+    expect(calculateTripPayout(3.4, cfg)).toEqual({
+      basePay: 48,
+      returnPay: 10,
+      peakPay: 0,
+      total: 58,
+    });
+  });
+
+  it('omits return pay when includeReturnPay is false and preserves frozenPeakPay', () => {
+    const cfg: RiderPayoutConfig = { perKmRate: 12, returnPayEnabled: true, returnPayPerKm: 3 };
+    expect(
+      calculateTripPayout(3.4, cfg, { includeReturnPay: false, frozenPeakPay: 15 }),
+    ).toEqual({
+      basePay: 48,
+      returnPay: 0,
+      peakPay: 15,
+      total: 63,
+    });
+  });
+});
+
+describe('stripReturnPayOnCancel', () => {
+  it('keeps frozen rider_base_pay and zeroes rider_return_pay and rider_peak_pay', () => {
+    expect(stripReturnPayOnCancel({ rider_base_pay: 48, rider_earning: 58 })).toEqual({
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+      rider_earning: 48,
+    });
+  });
+
+  it('falls back to stored rider_earning on legacy rows without rider_base_pay', () => {
+    expect(stripReturnPayOnCancel({ rider_base_pay: null, rider_earning: 40 })).toEqual({
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+      rider_earning: 40,
+    });
+  });
+
+  it('only zeroes return and peak pay when both base and earning are null', () => {
+    expect(stripReturnPayOnCancel({ rider_base_pay: null, rider_earning: null })).toEqual({
+      rider_return_pay: 0,
+      rider_peak_pay: 0,
+    });
   });
 });
 

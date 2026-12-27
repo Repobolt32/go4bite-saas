@@ -43,7 +43,7 @@ import { resolveCustomerUnreachable } from '@/lib/unreachableService';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
-import { calculateRiderPayout } from '@/lib/riderPayout';
+import { calculateTripPayout } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { readRider24HHistory } from '@/lib/riderHistoryRead';
 import {
@@ -584,7 +584,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     earning = frozenEarning;
   } else if (distanceKm != null && Number.isFinite(distanceKm) && distanceKm >= 0) {
     const payoutConfig = await getRiderPayoutConfig(tenantId);
-    earning = calculateRiderPayout(distanceKm, payoutConfig);
+    earning = calculateTripPayout(distanceKm, payoutConfig).total;
   }
 
   if (earning === null) {
@@ -1803,7 +1803,7 @@ export async function getOffersForRider(
       if (order.rider_earning != null && Number.isFinite(Number(order.rider_earning))) {
         proj.rider_earning = Number(order.rider_earning);
       } else if (typeof order.distance_km === 'number' && offerPayoutConfig) {
-        proj.rider_earning = calculateRiderPayout(order.distance_km, offerPayoutConfig);
+        proj.rider_earning = calculateTripPayout(order.distance_km, offerPayoutConfig).total;
       }
       return proj;
     };

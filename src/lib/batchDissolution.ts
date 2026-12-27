@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { tenantDb, type TenantUpdate } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
-import { calculateRiderPayout, resolveOrderBasePay } from '@/lib/riderPayout';
+import { calculateTripPayout, resolveOrderBasePay } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 /**
@@ -34,6 +34,8 @@ interface SurvivorRow {
   id: string;
   order_status: string | null;
   rider_base_pay?: number | string | null;
+  rider_return_pay?: number | string | null;
+  rider_peak_pay?: number | string | null;
   rider_earning?: number | string | null;
   distance_km?: number | string | null;
 }
@@ -93,7 +95,10 @@ export async function dissolveBatchOnPreDispatchCancel(
     }
 
     const { data, error: selectError } = await tenantDb(restaurantId)
-      .select('orders', 'id, order_status, rider_base_pay, rider_earning, distance_km')
+      .select(
+        'orders',
+        'id, order_status, rider_base_pay, rider_return_pay, rider_peak_pay, rider_earning, distance_km',
+      )
       .eq('batch_id', batchId)
       .neq('id', cancelledOrderId);
 
@@ -129,20 +134,34 @@ export async function dissolveBatchOnPreDispatchCancel(
         batch_index: null,
       };
 
-      // #148: restore solo pay from frozen rider_base_pay (or legacy
-      // rider_earning / tenant rider config fallback, never delivery_fee).
-      let soloPay = resolveOrderBasePay({
+      // #148 / #150: restore solo trip payout (base + return + own frozen peak).
+      const frozenBase = resolveOrderBasePay({
         rider_base_pay: survivor.rider_base_pay,
         rider_earning: survivor.rider_earning,
       });
-      if (soloPay === null && survivor.distance_km != null) {
-        const dist = Number(survivor.distance_km);
-        if (Number.isFinite(dist) && dist >= 0) {
-          cachedPayoutConfig ??= await getRiderPayoutConfig(restaurantId);
-          soloPay = calculateRiderPayout(dist, cachedPayoutConfig);
-        }
+      const dist = survivor.distance_km != null ? Number(survivor.distance_km) : Number.NaN;
+      if (Number.isFinite(dist) && dist >= 0) {
+        cachedPayoutConfig ??= await getRiderPayoutConfig(restaurantId);
+        const trip = calculateTripPayout(dist, cachedPayoutConfig, {
+          frozenPeakPay: survivor.rider_peak_pay,
+        });
+        const basePay = frozenBase ?? trip.basePay;
+        const returnPay = trip.returnPay;
+        const peakPay = trip.peakPay;
+        patch.rider_base_pay = basePay;
+        patch.rider_return_pay = returnPay;
+        patch.rider_earning = basePay + returnPay + peakPay;
+      } else if (frozenBase !== null) {
+        const returnPay =
+          survivor.rider_return_pay != null && Number.isFinite(Number(survivor.rider_return_pay))
+            ? Number(survivor.rider_return_pay)
+            : 0;
+        const peakPay =
+          survivor.rider_peak_pay != null && Number.isFinite(Number(survivor.rider_peak_pay))
+            ? Number(survivor.rider_peak_pay)
+            : 0;
+        patch.rider_earning = frozenBase + returnPay + peakPay;
       }
-      if (soloPay !== null) patch.rider_earning = soloPay;
 
       const soloEta = readSoloEtaSnapshot(
         (batchRow as BatchSoloEtaRow | null)?.solo_eta_snapshot,

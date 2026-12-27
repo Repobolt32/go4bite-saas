@@ -17,7 +17,12 @@ import { closePickupCode } from '@/lib/pickupCode';
 import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
 import { readTodayCancelledOrders } from '@/lib/adminLayoutRead';
-import { calculateRiderPayout, resolveOrderBasePay } from '@/lib/riderPayout';
+import {
+  calculateRiderPayout,
+  calculateTripPayout,
+  resolveOrderBasePay,
+  stripReturnPayOnCancel,
+} from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 const ALLOWED_ORDER_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
@@ -67,7 +72,9 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
   try {
     const { data: survivors, error: selectError } = await supabaseAdmin
       .from('orders')
-      .select('id, distance_km, rider_base_pay, rider_earning, order_status, restaurant_id')
+      .select(
+        'id, distance_km, rider_base_pay, rider_return_pay, rider_peak_pay, rider_earning, order_status, restaurant_id',
+      )
       .eq('batch_id', batchId)
       .neq('id', excludedOrderId);
 
@@ -80,23 +87,45 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
         id: string;
         distance_km?: number | null;
         rider_base_pay?: number | null;
+        rider_return_pay?: number | null;
+        rider_peak_pay?: number | null;
         rider_earning?: number | null;
         order_status: string | null;
         restaurant_id?: string | null;
       };
       if (survivor.order_status === 'delivered' || survivor.order_status === 'cancelled') continue;
-      const updateData: { batch_id: null; batch_index: null; rider_earning?: number } = { batch_id: null, batch_index: null };
-      // #148: restore solo pay from frozen rider_base_pay (or legacy rider_earning / tenant rider config, never delivery_fee).
-      let soloPay = resolveOrderBasePay({
+      const updateData: {
+        batch_id: null;
+        batch_index: null;
+        rider_earning?: number;
+        rider_base_pay?: number;
+        rider_return_pay?: number;
+      } = { batch_id: null, batch_index: null };
+      // #148 / #150: restore solo trip payout (base + return + own frozen peak).
+      const frozenBase = resolveOrderBasePay({
         rider_base_pay: survivor.rider_base_pay,
         rider_earning: survivor.rider_earning,
       });
-      if (soloPay === null && survivor.distance_km != null && Number.isFinite(Number(survivor.distance_km))) {
+      const dist = survivor.distance_km != null ? Number(survivor.distance_km) : Number.NaN;
+      if (Number.isFinite(dist) && dist >= 0) {
         const payoutConfig = await getRiderPayoutConfig(survivor.restaurant_id);
-        soloPay = calculateRiderPayout(Number(survivor.distance_km), payoutConfig);
-      }
-      if (soloPay !== null && Number.isFinite(soloPay) && soloPay >= 0) {
-        updateData.rider_earning = soloPay;
+        const trip = calculateTripPayout(dist, payoutConfig, {
+          frozenPeakPay: survivor.rider_peak_pay,
+        });
+        const basePay = frozenBase ?? trip.basePay;
+        updateData.rider_base_pay = basePay;
+        updateData.rider_return_pay = trip.returnPay;
+        updateData.rider_earning = basePay + trip.returnPay + trip.peakPay;
+      } else if (frozenBase !== null) {
+        const returnPay =
+          survivor.rider_return_pay != null && Number.isFinite(Number(survivor.rider_return_pay))
+            ? Number(survivor.rider_return_pay)
+            : 0;
+        const peakPay =
+          survivor.rider_peak_pay != null && Number.isFinite(Number(survivor.rider_peak_pay))
+            ? Number(survivor.rider_peak_pay)
+            : 0;
+        updateData.rider_earning = frozenBase + returnPay + peakPay;
       }
       const { error: updateError } = await supabaseAdmin
         .from('orders')
@@ -134,7 +163,7 @@ export async function updateOrderStatus(
 
   const { data: order, error: fetchError } = await supabaseAdmin
     .from('orders')
-    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, accepted_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate')
+    .select('order_status, payment_status, payment_method, batch_id, rider_id, created_at, accepted_at, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, tax_amount, tax_rate, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay')
     .eq('id', orderId)
     .single();
 
@@ -178,6 +207,9 @@ export async function updateOrderStatus(
     cancellation_stage?: number;
     cancellation_fee_amount?: number;
     cancellation_refund_amount?: number;
+    rider_earning?: number;
+    rider_return_pay?: number;
+    rider_peak_pay?: number;
     pickup_otp_verified_at?: string;
     manual_dispatch?: boolean;
     manual_dispatch_note?: string;
@@ -263,6 +295,26 @@ export async function updateOrderStatus(
     // Admin/dashboard cancel is owner-caused: full refund, never a customer fee.
     updateData.cancellation_fee_amount = 0;
     updateData.cancellation_refund_amount = refundAmount;
+    if (cancelStage === 3 && order.rider_id) {
+      const stripped = stripReturnPayOnCancel({
+        rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
+        rider_earning: (order as { rider_earning?: number | null }).rider_earning,
+      });
+      Object.assign(updateData, stripped);
+      if (stripped.rider_earning === undefined && order.distance_km != null) {
+        const payoutConfig = await getRiderPayoutConfig(
+          (order as { restaurant_id?: string | null }).restaurant_id,
+        );
+        const computed = calculateRiderPayout(Number(order.distance_km), payoutConfig);
+        if (computed > 0) {
+          updateData.rider_earning = computed;
+        }
+      }
+    } else if (cancelStage === 2 && order.rider_id) {
+      updateData.rider_earning = 0;
+      updateData.rider_return_pay = 0;
+      updateData.rider_peak_pay = 0;
+    }
   }
 
   // BUG-014 race: guard the write with the status we validated against so a

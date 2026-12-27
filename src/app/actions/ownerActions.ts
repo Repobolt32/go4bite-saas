@@ -36,10 +36,10 @@ import { pickActiveRiderMembership } from '@/lib/riderMembership';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
 import {
-  calculateRiderPayout,
   computeSettlementBreakdown,
   hasSettlementActivity,
   resolveOrderBasePay,
+  validateReturnPayConfig,
   validateRiderPayoutConfig,
 } from '@/lib/riderPayout';
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
@@ -162,7 +162,7 @@ export async function getRestaurantSettings() {
       ? tenantDb(requestTenant.tenant.id)
           .select(
             'restaurant_settings_v2',
-            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
+            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
           )
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -180,6 +180,8 @@ export async function getRestaurantSettings() {
     min_order_amount?: number | null;
     delivery_rate_per_km?: number | null;
     rider_base_rate_per_km?: number | null;
+    return_pay_enabled?: boolean | null;
+    return_pay_per_km?: number | null;
     open_time?: string | null;
     close_time?: string | null;
     prep_time_minutes?: number | null;
@@ -196,6 +198,8 @@ export async function getRestaurantSettings() {
         min_order_amount: v2.min_order_amount,
         delivery_rate_per_km: v2.delivery_rate_per_km,
         rider_base_rate_per_km: v2.rider_base_rate_per_km,
+        return_pay_enabled: v2.return_pay_enabled,
+        return_pay_per_km: v2.return_pay_per_km,
         open_time: v2.open_time,
         close_time: v2.close_time,
         prep_time_minutes: v2.prep_time_minutes,
@@ -1085,45 +1089,58 @@ export async function getBatchRecommendations(): Promise<{
  * Spec: batch_todo.md §9.1.
  */
 async function resolveBatchStopEarnings(
-  firstRow: { rider_base_pay?: number | null; rider_earning?: number | null; distance_km?: number | null },
-  secondRow: { rider_base_pay?: number | null; rider_earning?: number | null; distance_km?: number | null },
+  firstRow: {
+    rider_base_pay?: number | null;
+    rider_peak_pay?: number | null;
+    rider_earning?: number | null;
+  },
+  secondRow: {
+    rider_base_pay?: number | null;
+    rider_peak_pay?: number | null;
+    rider_earning?: number | null;
+  },
+  distFirst: number,
+  distSecond: number,
   tenantId: string,
 ): Promise<
-  | { ok: true; earningFirstStop: number; earningSecondStop: number; tripDead: 0 }
+  | {
+      ok: true;
+      earningFirstStop: number;
+      earningSecondStop: number;
+      basePayFirstStop: number;
+      returnPayFirstStop: number;
+      basePaySecondStop: number;
+      returnPaySecondStop: number;
+      tripDead: 0;
+    }
   | { ok: false; error: string }
 > {
-  let firstPay = resolveOrderBasePay({
+  const payoutConfig = await getRiderPayoutConfig(tenantId);
+  const firstBase = resolveOrderBasePay({
     rider_base_pay: firstRow.rider_base_pay,
     rider_earning: firstRow.rider_earning,
   });
-  let secondPay = resolveOrderBasePay({
+  const secondBase = resolveOrderBasePay({
     rider_base_pay: secondRow.rider_base_pay,
     rider_earning: secondRow.rider_earning,
   });
-  if (firstPay === null || secondPay === null) {
-    const payoutConfig = await getRiderPayoutConfig(tenantId);
-    if (firstPay === null && firstRow.distance_km != null && Number.isFinite(Number(firstRow.distance_km))) {
-      firstPay = calculateRiderPayout(Number(firstRow.distance_km), payoutConfig);
-    }
-    if (secondPay === null && secondRow.distance_km != null && Number.isFinite(Number(secondRow.distance_km))) {
-      secondPay = calculateRiderPayout(Number(secondRow.distance_km), payoutConfig);
-    }
-  }
-  if (
-    firstPay === null ||
-    secondPay === null ||
-    !Number.isFinite(firstPay) ||
-    !Number.isFinite(secondPay) ||
-    firstPay < 0 ||
-    secondPay < 0
-  ) {
-    return { ok: false, error: 'Rider base pay unavailable for a stop — refresh and try again' };
-  }
-  const { feeA: earningFirstStop, feeB: earningSecondStop, tripDeadMiles: tripDead } = priceTrip(
-    firstPay,
-    secondPay,
-  );
-  return { ok: true, earningFirstStop, earningSecondStop, tripDead };
+
+  const priced = priceTrip(distFirst, distSecond, payoutConfig, {
+    basePayA: firstBase,
+    basePayB: secondBase,
+    peakPayA: firstRow.rider_peak_pay,
+    peakPayB: secondRow.rider_peak_pay,
+  });
+  return {
+    ok: true,
+    earningFirstStop: priced.feeA,
+    earningSecondStop: priced.feeB,
+    basePayFirstStop: priced.basePayA,
+    returnPayFirstStop: priced.returnPayA,
+    basePaySecondStop: priced.basePayB,
+    returnPaySecondStop: priced.returnPayB,
+    tripDead: priced.tripDeadMiles,
+  };
 }
 
 export async function combineAndDispatch(orderAId: string, orderBId: string) {
@@ -1280,13 +1297,29 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     if (!isDelayBatchable(batchedEtaMinEffective, soloEtaMin, promiseMin)) {
       return { success: false, error: 'Combine blocked: stop-2 would miss its promise' };
     }
-    // #148: each stop earns its own frozen rider_base_pay (or legacy
-    // rider_earning / tenant rider config fallback), never delivery_fee.
-    const batchPay = await resolveBatchStopEarnings(firstRow, secondRow, batchTenantId);
+    // #148 / #150: non-last stop gets base + own frozen peak (no return pay);
+    // last stop gets base + return pay + own frozen peak.
+    const distFirst = firstId === orderA.id ? distA : distB;
+    const distSecond = secondId === orderA.id ? distA : distB;
+    const batchPay = await resolveBatchStopEarnings(
+      firstRow,
+      secondRow,
+      distFirst,
+      distSecond,
+      batchTenantId,
+    );
     if (!batchPay.ok) {
       return { success: false, error: batchPay.error };
     }
-    const { earningFirstStop, earningSecondStop, tripDead } = batchPay;
+    const {
+      earningFirstStop,
+      earningSecondStop,
+      basePayFirstStop,
+      returnPayFirstStop,
+      basePaySecondStop,
+      returnPaySecondStop,
+      tripDead,
+    } = batchPay;
 
     // The combine rewrites stop-2's ETA to the batched trip. Keep the solo
     // values on the batch audit row so a pre-dispatch cancellation can restore
@@ -1317,6 +1350,10 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
       p_promise_min_stop2: promiseMin,
       p_trip_dead_miles: tripDead,
       p_created_by: 'admin',
+      p_base_pay_a: basePayFirstStop,
+      p_return_pay_a: returnPayFirstStop,
+      p_base_pay_b: basePaySecondStop,
+      p_return_pay_b: returnPaySecondStop,
     });
 
     if (rpcError) return { success: false, error: rpcError.message };
@@ -1573,13 +1610,29 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     if (!isDelayBatchable(batchedEtaMinEffective, soloEtaMin, promiseMin)) {
       return { success: false, error: 'Merge blocked: stop-2 would miss its promise' };
     }
-    // #148: each stop earns its own frozen rider_base_pay (or legacy
-    // rider_earning / tenant rider config fallback), never delivery_fee.
-    const batchPay = await resolveBatchStopEarnings(firstRow, secondRow, batchTenantId);
+    // #148 / #150: non-last stop gets base + own frozen peak (no return pay);
+    // last stop gets base + return pay + own frozen peak.
+    const distFirst = firstId === orderA.id ? distA : distB;
+    const distSecond = secondId === orderA.id ? distA : distB;
+    const batchPay = await resolveBatchStopEarnings(
+      firstRow,
+      secondRow,
+      distFirst,
+      distSecond,
+      batchTenantId,
+    );
     if (!batchPay.ok) {
       return { success: false, error: batchPay.error };
     }
-    const { earningFirstStop, earningSecondStop, tripDead } = batchPay;
+    const {
+      earningFirstStop,
+      earningSecondStop,
+      basePayFirstStop,
+      returnPayFirstStop,
+      basePaySecondStop,
+      returnPaySecondStop,
+      tripDead,
+    } = batchPay;
 
     const soloEtaSnapshot =
       secondRow.duration_seconds != null || secondRow.eta_minutes != null
@@ -1607,6 +1660,10 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
       p_promise_min_stop2: promiseMin,
       p_trip_dead_miles: tripDead,
       p_created_by: 'admin',
+      p_base_pay_a: basePayFirstStop,
+      p_return_pay_a: returnPayFirstStop,
+      p_base_pay_b: basePaySecondStop,
+      p_return_pay_b: returnPaySecondStop,
     });
 
     if (rpcError) return { success: false, error: rpcError.message };
@@ -1863,6 +1920,55 @@ export async function updateRiderBaseRate(
   return { success: true, data: { ratePerKm: parsed } };
 }
 
+/**
+ * #150: persist the owner's return pay toggle and per-km rate for the path
+ * tenant, independently of customer delivery_rate_per_km.
+ */
+export async function updateReturnPaySettings(input: {
+  enabled: boolean;
+  perKmRate: number;
+}): Promise<
+  | { success: true; data: { enabled: boolean; perKmRate: number } }
+  | { success: false; error: string }
+> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  const enabled = input?.enabled;
+  const parsedRate =
+    typeof input?.perKmRate === 'boolean' ? Number.NaN : Number(input?.perKmRate);
+  const validationError = validateReturnPayConfig({
+    returnPayEnabled: enabled,
+    returnPayPerKm: parsedRate,
+  });
+  if (validationError) {
+    return { success: false, error: validationError };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      return_pay_enabled: enabled,
+      return_pay_per_km: parsedRate,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error('Failed to save return pay settings:', error);
+    return { success: false, error: 'Failed to save return pay settings' };
+  }
+  revalidateTag('settings', { expire: 0 });
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/rider/dashboard');
+  return { success: true, data: { enabled, perKmRate: parsedRate } };
+}
+
 export async function updateMinOrderAmount(minAmount: number) {
   return updateNumericRestaurantSetting(
     'min_order_amount',
@@ -2050,7 +2156,10 @@ export async function getWeeklyRiderPayouts() {
   const mondayIso = new Date(`${mondayYyyy}-${mondayMm}-${mondayDd}T00:00:00+05:30`).toISOString();
 
   const { data: orders, error: ordersError } = await db
-    .select('orders', 'rider_id, rider_earning, rider_base_pay, distance_km, delivered_at, batch_id')
+    .select(
+      'orders',
+      'rider_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at, batch_id',
+    )
     .is('deleted_at', null)
     .eq('order_status', 'delivered')
     .not('rider_id', 'is', null)
@@ -2102,6 +2211,8 @@ export async function getWeeklyRiderPayouts() {
     rider_id: string | null;
     rider_earning: number | null;
     rider_base_pay: number | null;
+    rider_return_pay?: number | null;
+    rider_peak_pay?: number | null;
     distance_km: number | null;
     delivered_at: string | null;
     batch_id: string | null;

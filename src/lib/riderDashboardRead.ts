@@ -266,7 +266,10 @@ async function fetchActiveOrdersWithConfig(
   try {
     const [settingsRes, reportsRes] = await Promise.all([
       tenantDb(tenantId)
-        .select('restaurant_settings_v2', 'leave_at_door_enabled, rider_base_rate_per_km')
+        .select(
+          'restaurant_settings_v2',
+          'leave_at_door_enabled, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km',
+        )
         .maybeSingle(),
       rows.length > 0
         ? tenantDb(tenantId)

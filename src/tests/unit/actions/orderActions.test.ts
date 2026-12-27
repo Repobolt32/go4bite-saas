@@ -1715,7 +1715,43 @@ describe('orderActions', () => {
       const rpcCall = mocks.mockRpc.mock.calls[0][1];
       expect(rpcCall.p_order.delivery_fee).toBe(60);
       expect(rpcCall.p_order.rider_base_pay).toBe(42);
+      expect(rpcCall.p_order.rider_return_pay).toBe(0);
+      expect(rpcCall.p_order.rider_peak_pay).toBe(0);
       expect(rpcCall.p_order.rider_earning).toBe(42);
+    });
+
+    it('freezes rider_return_pay when return_pay_enabled is true and rider_peak_pay=0 at placement', async () => {
+      mocks.mockIn.mockResolvedValueOnce({
+        data: [{ id: 'item1', price: 200, name: 'Pizza' }],
+        error: null,
+      });
+      // distanceKm = 2.5 => basePay = ceil(2.5)*14 = 42; returnPay = round(2.5 * 4) = 10
+      mocks.mockMaybeSingle.mockImplementation(() => {
+        if (currentTable === 'restaurants') {
+          return Promise.resolve({ data: { latitude: 24.79, longitude: 85.01 }, error: null });
+        }
+        if (currentTable === 'restaurant_settings_v2') {
+          return Promise.resolve({
+            data: {
+              delivery_rate_per_km: 20,
+              rider_base_rate_per_km: 14,
+              return_pay_enabled: true,
+              return_pay_per_km: 4,
+              delivery_enabled: true,
+            },
+            error: null,
+          });
+        }
+        return Promise.resolve({ data: null, error: null });
+      });
+
+      const result = await createOrder(validInput);
+      expect(result.success).toBe(true);
+      const rpcCall = mocks.mockRpc.mock.calls[0][1];
+      expect(rpcCall.p_order.rider_base_pay).toBe(42);
+      expect(rpcCall.p_order.rider_return_pay).toBe(10);
+      expect(rpcCall.p_order.rider_peak_pay).toBe(0);
+      expect(rpcCall.p_order.rider_earning).toBe(52);
     });
 
     it('fails closed when restaurant_settings_v2 read returns an error', async () => {
@@ -1739,7 +1775,7 @@ describe('orderActions', () => {
       expect(mocks.mockRpc).not.toHaveBeenCalled();
     });
 
-    it('stage-3 customer cancel keeps frozen rider_base_pay (or legacy rider_earning), never delivery_fee', async () => {
+    it('stage-3 customer cancel strips return & peak pay and keeps frozen rider_base_pay, never delivery_fee', async () => {
       const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000).toISOString();
       mocks.mockSingle
         .mockResolvedValueOnce({
@@ -1751,8 +1787,10 @@ describe('orderActions', () => {
             payment_method: 'online',
             total_amount: 460,
             delivery_fee: 60,
-            rider_earning: 42,
+            rider_earning: 57,
             rider_base_pay: 42,
+            rider_return_pay: 10,
+            rider_peak_pay: 5,
             distance_km: 2.5,
             restaurant_id: 'tenant-A',
             rider_id: 'rider-1',
@@ -1778,11 +1816,13 @@ describe('orderActions', () => {
           order_status: 'cancelled',
           cancellation_stage: 3,
           rider_earning: 42,
+          rider_return_pay: 0,
+          rider_peak_pay: 0,
         }),
       );
     });
 
-    it('stage-3 customer cancel on legacy order (null rider_base_pay) falls back to stored rider_earning', async () => {
+    it('stage-3 customer cancel on legacy order (null rider_base_pay) keeps stored rider_earning and zeroes return/peak pay', async () => {
       const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000).toISOString();
       mocks.mockSingle
         .mockResolvedValueOnce({
@@ -1820,10 +1860,58 @@ describe('orderActions', () => {
         expect.objectContaining({
           order_status: 'cancelled',
           cancellation_stage: 3,
+          rider_earning: 35,
+          rider_return_pay: 0,
+          rider_peak_pay: 0,
         }),
       );
-      const cancelPayload = mocks.mockUpdate.mock.calls[0][0] as Record<string, unknown>;
-      expect(cancelPayload).not.toHaveProperty('rider_earning');
+    });
+
+    it('stage-2 customer cancel with an assigned rider zeroes earning, return pay, and peak pay', async () => {
+      const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000).toISOString();
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: {
+            id: 'order-1',
+            order_status: 'ready',
+            customer_phone: '1234567890',
+            payment_status: 'paid',
+            payment_method: 'online',
+            total_amount: 460,
+            delivery_fee: 60,
+            rider_earning: 52,
+            rider_base_pay: 42,
+            rider_return_pay: 10,
+            rider_peak_pay: 0,
+            distance_km: 2.5,
+            restaurant_id: 'tenant-A',
+            rider_id: 'rider-1',
+            created_at: fiveMinutesAgo,
+            accepted_at: fiveMinutesAgo,
+          },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 'order-1',
+            order_status: 'cancelled',
+            payment_status: 'requires_refund',
+            cancelled_by: 'customer',
+          },
+          error: null,
+        });
+
+      const result = await cancelOrder('order-1', 'Changed mind');
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          order_status: 'cancelled',
+          cancellation_stage: 2,
+          rider_earning: 0,
+          rider_return_pay: 0,
+          rider_peak_pay: 0,
+        }),
+      );
     });
   });
 });

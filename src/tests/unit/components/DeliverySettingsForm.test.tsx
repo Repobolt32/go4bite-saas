@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   getRestaurantSettings: vi.fn(),
   updateDeliveryRate: vi.fn(),
   updateRiderBaseRate: vi.fn(),
+  updateReturnPaySettings: vi.fn(),
   updateOperatingHours: vi.fn(),
   push: vi.fn(),
 }));
@@ -13,6 +14,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   getRestaurantSettings: mocks.getRestaurantSettings,
   updateDeliveryRate: mocks.updateDeliveryRate,
   updateRiderBaseRate: mocks.updateRiderBaseRate,
+  updateReturnPaySettings: mocks.updateReturnPaySettings,
   updateOperatingHours: mocks.updateOperatingHours,
 }));
 vi.mock('@/components/ui/ToastProvider', () => ({ useToast: () => ({ push: mocks.push }) }));
@@ -27,12 +29,15 @@ describe('DeliverySettingsForm (#148 customer vs rider rate split)', () => {
       data: {
         delivery_rate_per_km: 18,
         rider_base_rate_per_km: 14,
+        return_pay_enabled: false,
+        return_pay_per_km: 3,
         open_time: '09:00:00',
         close_time: '22:00:00',
       },
     });
     mocks.updateDeliveryRate.mockResolvedValue({ success: true, data: { ratePerKm: 18 } });
     mocks.updateRiderBaseRate.mockResolvedValue({ success: true, data: { ratePerKm: 14 } });
+    mocks.updateReturnPaySettings.mockResolvedValue({ success: true, data: { enabled: false, perKmRate: 3 } });
     mocks.updateOperatingHours.mockResolvedValue({ success: true });
   });
 
@@ -42,6 +47,8 @@ describe('DeliverySettingsForm (#148 customer vs rider rate split)', () => {
     expect(screen.getByLabelText('Closes at')).toHaveValue('22:00');
     expect(screen.getByLabelText(/Customer delivery charge/i)).toHaveValue(18);
     expect(screen.getByLabelText(/Rider base pay/i)).toHaveValue(14);
+    expect(screen.getByLabelText('Enable return pay')).not.toBeChecked();
+    expect(screen.getByLabelText('Return pay rate (₹/km)')).toHaveValue(3);
   });
 
   it('renders a live customer-vs-rider gap preview as rates change', async () => {
@@ -82,26 +89,48 @@ describe('DeliverySettingsForm (#148 customer vs rider rate split)', () => {
     expect(mocks.updateRiderBaseRate).not.toHaveBeenCalled();
   });
 
-  it('saves customer rate, rider rate, then hours and toasts once', async () => {
+  it('saves customer rate, rider rate, return pay, then hours and toasts once', async () => {
     render(<DeliverySettingsForm />);
     await waitFor(() => expect(screen.getByLabelText('Opens at')).toHaveValue('09:00'));
     fireEvent.change(screen.getByLabelText(/Customer delivery charge/i), { target: { value: '20' } });
     fireEvent.change(screen.getByLabelText(/Rider base pay/i), { target: { value: '15' } });
+    fireEvent.click(screen.getByLabelText('Enable return pay'));
+    fireEvent.change(screen.getByLabelText('Return pay rate (₹/km)'), { target: { value: '4' } });
+
+    // At 2 km: customer pays ₹40; rider earns Base ₹30 + Return ₹8 = ₹38 -> Customer margin +₹2
+    const preview = screen.getByTestId('delivery-gap-preview');
+    expect(preview).toHaveTextContent('Base ₹30 + Return ₹8');
+    expect(preview).toHaveTextContent('Rider earns ₹38');
+
     fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
     await waitFor(() => expect(mocks.updateDeliveryRate).toHaveBeenCalledWith(20));
     expect(mocks.updateRiderBaseRate).toHaveBeenCalledWith(15);
+    expect(mocks.updateReturnPaySettings).toHaveBeenCalledWith({ enabled: true, perKmRate: 4 });
     expect(mocks.updateOperatingHours).toHaveBeenCalledWith('09:00', '22:00');
     expect(mocks.push).toHaveBeenCalledWith(expect.stringMatching(/saved/i), 'success');
+  });
+
+  it('validates return pay rate inline without calling the server', async () => {
+    render(<DeliverySettingsForm />);
+    const returnRate = await screen.findByLabelText('Return pay rate (₹/km)');
+    await waitFor(() => expect(returnRate).toHaveValue(3));
+    fireEvent.change(returnRate, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/1 and ₹1,?000/i));
+    expect(mocks.updateReturnPaySettings).not.toHaveBeenCalled();
   });
 
   it('blocks saving and shows a load error when settings cannot be read', async () => {
     mocks.getRestaurantSettings.mockResolvedValue({ success: false, error: 'Database unreachable' });
     render(<DeliverySettingsForm />);
     expect(await screen.findByRole('alert')).toHaveTextContent(/could not load current delivery settings/i);
+    expect(screen.getByLabelText('Enable return pay')).toBeDisabled();
+    expect(screen.getByLabelText('Return pay rate (₹/km)')).toBeDisabled();
     const save = screen.getByRole('button', { name: /save delivery settings/i });
     expect(save).toBeDisabled();
     expect(mocks.updateDeliveryRate).not.toHaveBeenCalled();
     expect(mocks.updateRiderBaseRate).not.toHaveBeenCalled();
+    expect(mocks.updateReturnPaySettings).not.toHaveBeenCalled();
     expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
   });
 });

@@ -107,7 +107,7 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateReturnPaySettings, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -327,8 +327,10 @@ describe('ownerActions', () => {
             data: [
               {
                 rider_id: 'rider-1',
-                rider_earning: 36,
+                rider_earning: 45,
                 rider_base_pay: 36,
+                rider_return_pay: 9,
+                rider_peak_pay: 0,
                 distance_km: 3,
                 delivered_at: '2026-05-31T10:00:00.000Z',
               },
@@ -376,16 +378,18 @@ describe('ownerActions', () => {
 
       expect(result.success).toBe(true);
       expect(selectedCols[0]).toContain('rider_base_pay');
+      expect(selectedCols[0]).toContain('rider_return_pay');
+      expect(selectedCols[0]).toContain('rider_peak_pay');
       expect(result.data![0]).toMatchObject({
         weekDeliveries: 2,
-        weekDeliveryFees: 84,
-        deliveredEarnings: 84,
+        weekDeliveryFees: 93,
+        deliveredEarnings: 93,
         deliveredBasePay: 84,
-        deliveredReturnPay: 0,
+        deliveredReturnPay: 9,
         deliveredPeakPay: 0,
         cancelledLegEarnings: 24,
-        weekTotalDue: 108,
-        balance: 108,
+        weekTotalDue: 117,
+        balance: 117,
         hasPayableActivity: true,
       });
     });
@@ -1890,6 +1894,44 @@ describe('ownerActions', () => {
         { count: 'exact' },
       );
     });
+
+    it('applies return pay to stop 2 only and preserves each stop frozen peak pay (#150)', async () => {
+      const { getRiderPayoutConfig } = await import('@/lib/riderPayoutConfig');
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        perKmRate: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+      });
+      mocks.mockSingle
+        .mockResolvedValueOnce({
+          data: { ...orderARow, rider_peak_pay: 15 },
+          error: null,
+        })
+        .mockResolvedValueOnce({
+          data: { ...orderBRow, rider_peak_pay: 20 },
+          error: null,
+        })
+        .mockResolvedValueOnce({ data: riderRow, error: null });
+      tripMocks.getGoogleMapsTripRouteData.mockResolvedValueOnce({ ...tripRoute, distanceKm: 3.0 });
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+      mocks.mockIn.mockResolvedValueOnce({ error: null });
+
+      const result = await combineAndDispatch(ORDER_A_ID, ORDER_B_ID);
+      expect(result.success).toBe(true);
+      // Stop 1 (A, 1.5 km): base 24 + return 0 + peak 15 = 39
+      // Stop 2 (B, 2.2 km): base 36 + round(2.2 * 3) = 7 + peak 20 = 63
+      expect(mocks.mockRpc).toHaveBeenCalledWith(
+        'join_batch',
+        expect.objectContaining({
+          p_earning_a: 39,
+          p_base_pay_a: 24,
+          p_return_pay_a: 0,
+          p_earning_b: 63,
+          p_base_pay_b: 36,
+          p_return_pay_b: 7,
+        }),
+      );
+    });
   });
 
   describe('getLostBatchAlerts', () => {
@@ -2137,7 +2179,12 @@ describe('ownerActions', () => {
       });
       mocks.mockSingle.mockResolvedValueOnce({ data: { id: 1 }, error: null });
       tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
-        data: { delivery_rate_per_km: 18, rider_base_rate_per_km: 14 },
+        data: {
+          delivery_rate_per_km: 18,
+          rider_base_rate_per_km: 14,
+          return_pay_enabled: true,
+          return_pay_per_km: 4,
+        },
         error: null,
       });
 
@@ -2146,7 +2193,46 @@ describe('ownerActions', () => {
       expect(res.data).toMatchObject({
         delivery_rate_per_km: 18,
         rider_base_rate_per_km: 14,
+        return_pay_enabled: true,
+        return_pay_per_km: 4,
       });
+    });
+  });
+
+  describe('updateReturnPaySettings (#150)', () => {
+    it('rejects a non-admin session without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
+      await expect(updateReturnPaySettings({ enabled: true, perKmRate: 4 })).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized',
+      });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('validates boolean toggle and integer rate 1..1000 server-side', async () => {
+      await expect(updateReturnPaySettings({ enabled: true, perKmRate: 0 })).resolves.toMatchObject({ success: false });
+      await expect(updateReturnPaySettings({ enabled: true, perKmRate: 1001 })).resolves.toMatchObject({ success: false });
+      await expect(updateReturnPaySettings({ enabled: true, perKmRate: 2.5 })).resolves.toMatchObject({ success: false });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('writes return_pay_enabled and return_pay_per_km to restaurant_settings_v2 via tenantDb', async () => {
+      await expect(updateReturnPaySettings({ enabled: true, perKmRate: 4 })).resolves.toEqual({
+        success: true,
+        data: { enabled: true, perKmRate: 4 },
+      });
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({
+          restaurant_id: 'tenant-1',
+          return_pay_enabled: true,
+          return_pay_per_km: 4,
+          updated_at: expect.any(String),
+        }),
+        'restaurant_id',
+      );
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
     });
   });
 

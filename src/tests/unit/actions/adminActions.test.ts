@@ -524,6 +524,59 @@ describe('adminActions', () => {
       expect(capturedSurvivorUpdate).toEqual({ batch_id: null, batch_index: null, rider_earning: 40 });
       expect(mocks.mockFrom).toHaveBeenCalledWith('batches');
     });
+
+    it('should restore return pay on a batched survivor with distance_km when return pay is enabled', async () => {
+      const { getRiderPayoutConfig } = await import('@/lib/riderPayoutConfig');
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        perKmRate: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+      });
+      let capturedSurvivorUpdate: Record<string, unknown> | null = null;
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'pending', batch_id: 'batch-1', restaurant_id: 'tenant-1' }, error: null }) }) }) })
+        .mockReturnValueOnce(profileStub())
+        .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }) }) }) }) }) })
+        .mockReturnValueOnce({
+          select: () => ({
+            eq: () => ({
+              neq: () =>
+                Promise.resolve({
+                  data: [{
+                    id: 'survivor-id',
+                    rider_base_pay: 36,
+                    rider_return_pay: 0,
+                    rider_peak_pay: 10,
+                    rider_earning: 46,
+                    distance_km: 3.4,
+                    delivery_fee: 99,
+                    order_status: 'ready',
+                    restaurant_id: 'tenant-1',
+                  }],
+                  error: null,
+                }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          update: (payload: Record<string, unknown>) => {
+            capturedSurvivorUpdate = payload;
+            return { eq: () => Promise.resolve({ error: null }) };
+          },
+        })
+        .mockReturnValueOnce({ delete: () => ({ eq: () => Promise.resolve({ error: null }) }) });
+
+      const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+      expect(result.success).toBe(true);
+      expect(capturedSurvivorUpdate).toEqual({
+        batch_id: null,
+        batch_index: null,
+        rider_base_pay: 36,
+        rider_return_pay: 10,
+        rider_earning: 56,
+      });
+    });
   });
 
   describe('updatePaymentStatus', () => {

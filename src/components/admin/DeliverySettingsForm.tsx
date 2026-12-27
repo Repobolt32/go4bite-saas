@@ -5,6 +5,7 @@ import {
   getRestaurantSettings,
   updateDeliveryRate,
   updateOperatingHours,
+  updateReturnPaySettings,
   updateRiderBaseRate,
 } from '@/app/actions/ownerActions';
 import {
@@ -14,8 +15,9 @@ import {
   type DeliveryFeeConfig,
 } from '@/lib/deliveryFee';
 import {
+  DEFAULT_RETURN_PAY_PER_KM,
   DEFAULT_RIDER_PAYOUT,
-  calculateRiderPayout,
+  calculateTripPayout,
   validateRiderPayoutConfig,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
@@ -51,8 +53,14 @@ export default function DeliverySettingsForm() {
         const d = restoRes.data as Record<string, unknown>;
         const customerRate = Number(d.delivery_rate_per_km ?? DEFAULT_DELIVERY_FEE_CONFIG.perKmRate);
         const riderRate = Number(d.rider_base_rate_per_km ?? customerRate ?? DEFAULT_RIDER_PAYOUT.perKmRate);
+        const returnPayEnabled = d.return_pay_enabled === true;
+        const returnPayPerKm = Number(d.return_pay_per_km ?? DEFAULT_RETURN_PAY_PER_KM);
         setCustomerConfig({ perKmRate: customerRate });
-        setRiderConfig({ perKmRate: riderRate });
+        setRiderConfig({
+          perKmRate: riderRate,
+          returnPayEnabled,
+          returnPayPerKm,
+        });
         setOpenAt(typeof d.open_time === 'string' ? d.open_time.slice(0, 5) : '');
         setCloseAt(typeof d.close_time === 'string' ? d.close_time.slice(0, 5) : '');
         setLoading(false);
@@ -68,7 +76,17 @@ export default function DeliverySettingsForm() {
 
   const setRiderRate = (event: React.ChangeEvent<HTMLInputElement>) => {
     const raw = event.target.value;
-    setRiderConfig({ perKmRate: raw === '' ? NaN : Number(raw) });
+    setRiderConfig((prev) => ({ ...prev, perKmRate: raw === '' ? NaN : Number(raw) }));
+  };
+
+  const setReturnPayEnabled = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const checked = event.target.checked;
+    setRiderConfig((prev) => ({ ...prev, returnPayEnabled: checked }));
+  };
+
+  const setReturnPayRate = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = event.target.value;
+    setRiderConfig((prev) => ({ ...prev, returnPayPerKm: raw === '' ? NaN : Number(raw) }));
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -103,6 +121,11 @@ export default function DeliverySettingsForm() {
       if (!rateRes.success) { setError(rateRes.error ?? 'Failed to save customer delivery rate'); return; }
       const riderRes = await updateRiderBaseRate(riderConfig.perKmRate);
       if (!riderRes.success) { setError(riderRes.error ?? 'Failed to save rider base rate'); return; }
+      const returnRes = await updateReturnPaySettings({
+        enabled: Boolean(riderConfig.returnPayEnabled),
+        perKmRate: Number(riderConfig.returnPayPerKm),
+      });
+      if (!returnRes.success) { setError(returnRes.error ?? 'Failed to save return pay settings'); return; }
       const hoursRes = await updateOperatingHours(openNorm || null, closeNorm || null);
       if (!hoursRes.success) { setError(hoursRes.error ?? 'Failed to save operating hours'); return; }
       push('Delivery settings saved.', 'success');
@@ -113,12 +136,13 @@ export default function DeliverySettingsForm() {
     }
   };
 
+  const controlsDisabled = loading || submitting || !!loadError;
   const previewValid =
     validateDeliveryFeeConfig(customerConfig) === null &&
     validateRiderPayoutConfig(riderConfig) === null;
 
   return (
-    <form onSubmit={handleSubmit} className="max-w-xl space-y-5 bg-white p-6 rounded-2xl border border-slate-200">
+    <form onSubmit={handleSubmit} noValidate className="max-w-xl space-y-5 bg-white p-6 rounded-2xl border border-slate-200">
       <div>
         <h2 className="font-heading text-xl font-bold tracking-tight text-slate-900">Delivery &amp; fees</h2>
         <p className="mt-1 text-sm text-slate-500">
@@ -161,7 +185,7 @@ export default function DeliverySettingsForm() {
 
       <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-          Rider base pay
+          Rider payout
         </h3>
         <label className="block text-xs font-bold uppercase text-slate-500">
           Rider base pay (₹ per started km)
@@ -173,10 +197,41 @@ export default function DeliverySettingsForm() {
             step={1}
             value={Number.isNaN(riderConfig.perKmRate) ? '' : riderConfig.perKmRate}
             onChange={setRiderRate}
-            disabled={loading || submitting || !!loadError}
+            disabled={controlsDisabled}
             className="w-full mt-1 p-3 bg-white border border-slate-200 rounded-xl text-slate-900"
           />
         </label>
+
+        <div className="border-t border-slate-200/80 pt-3 space-y-3">
+          <label className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 cursor-pointer">
+            <input
+              aria-label="Enable return pay"
+              type="checkbox"
+              checked={Boolean(riderConfig.returnPayEnabled)}
+              onChange={setReturnPayEnabled}
+              disabled={controlsDisabled}
+              className="h-4 w-4 rounded border-slate-300 text-primary focus:ring-primary"
+            />
+            <span>Enable return pay (last stop / solo)</span>
+          </label>
+          <p className="text-xs text-slate-500">
+            Adds round(distance × rate) on solo orders and on the last stop of a batched trip.
+          </p>
+          <label className="block text-xs font-bold uppercase text-slate-500">
+            Return pay rate (₹/km)
+            <input
+              aria-label="Return pay rate (₹/km)"
+              type="number"
+              min={1}
+              max={1000}
+              step={1}
+              value={Number.isNaN(riderConfig.returnPayPerKm) ? '' : (riderConfig.returnPayPerKm ?? DEFAULT_RETURN_PAY_PER_KM)}
+              onChange={setReturnPayRate}
+              disabled={controlsDisabled}
+              className="w-full mt-1 p-3 bg-white border border-slate-200 rounded-xl text-slate-900"
+            />
+          </label>
+        </div>
       </div>
 
       {previewValid && (
@@ -190,15 +245,19 @@ export default function DeliverySettingsForm() {
           <div className="space-y-1.5 text-xs text-slate-600">
             {PREVIEW_DISTANCES_KM.map((km) => {
               const customerPays = calculateDeliveryFee(km, customerConfig);
-              const riderEarns = calculateRiderPayout(km, riderConfig);
-              const diff = riderEarns - customerPays;
+              const trip = calculateTripPayout(km, riderConfig);
+              const diff = trip.total - customerPays;
               return (
                 <div key={km} className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-slate-700">{km} km</span>
                   <span>
                     Customer pays <strong className="text-slate-900">₹{customerPays}</strong>
                     {' · '}
-                    Rider earns <strong className="text-slate-900">₹{riderEarns}</strong>
+                    Rider earns <strong className="text-slate-900">₹{trip.total}</strong>
+                    {' '}
+                    <span className="text-slate-500">
+                      (Base ₹{trip.basePay} + Return ₹{trip.returnPay})
+                    </span>
                     {' · '}
                     {diff > 0 ? (
                       <strong className="text-amber-700">Owner-funded gap ₹{diff}</strong>

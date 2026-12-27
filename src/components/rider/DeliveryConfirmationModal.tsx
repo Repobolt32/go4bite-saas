@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { X, CheckCircle, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
-import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { DEFAULT_RIDER_PAYOUT, calculateTripPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 
 interface ActiveOrder {
   id: string;
@@ -193,7 +193,7 @@ export default function DeliveryConfirmationModal({
             <div className="flex justify-between items-center text-xs pt-1">
               <span className="text-[#9C9C9C] font-medium">Rider Earning</span>
               <span className="text-[#3AB757] text-sm font-black">
-                ₹{order.rider_earning ?? (order.distance_km != null ? calculateRiderPayout(order.distance_km, payoutConfig) : 0)}
+                ₹{order.rider_earning ?? (order.distance_km != null ? calculateTripPayout(order.distance_km, payoutConfig).total : 0)}
               </span>
             </div>
           </div>

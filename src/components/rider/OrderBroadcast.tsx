@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Check, X } from 'lucide-react';
 import { acceptOrder, getOffersForRider, rejectOffer } from '@/app/actions/riderActions';
-import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { DEFAULT_RIDER_PAYOUT, calculateTripPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { logger } from '@/lib/logger';
 import { useToast } from '@/components/ui/ToastProvider';
 import { RIDER_OFFER_REFRESH_EVENT } from '@/hooks/usePushRegistration';
@@ -241,7 +241,7 @@ export default function OrderBroadcast({
             {(() => {
               const payout = broadcastOrder.rider_earning
                 ?? (broadcastOrder.distance_km != null
-                  ? calculateRiderPayout(broadcastOrder.distance_km, payoutConfig)
+                  ? calculateTripPayout(broadcastOrder.distance_km, payoutConfig).total
                   : 0);
               return (
                 <div className="mb-8">
