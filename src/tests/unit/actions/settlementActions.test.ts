@@ -125,6 +125,9 @@ describe('computeSettlementBreakdown', () => {
     );
     expect(result).toEqual({
       deliveredEarnings: 100,
+      deliveredBasePay: 100,
+      deliveredReturnPay: 0,
+      deliveredPeakPay: 0,
       cancelledLegEarnings: 89,
       penaltyTotal: 510,
       // A customer stage-2 line (77) and every return leg pay nothing.
@@ -500,6 +503,9 @@ describe('settleWeeklyPayout', () => {
       p_total_bonus: 0,
       p_total_amount: 246,
       p_notes: null,
+      p_delivered_base_pay: 246,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
 
     // No separate upsert or ledger write from the app layer.
@@ -564,6 +570,9 @@ describe('settleWeeklyPayout', () => {
       p_total_bonus: 0,
       p_total_amount: 101,
       p_notes: null,
+      p_delivered_base_pay: 101,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     });
   });
 
@@ -793,7 +802,95 @@ describe('settleWeeklyPayout', () => {
       p_restaurant_id: TENANT_ID,
       p_total_earnings: -60,
       p_total_amount: -60,
+      p_delivered_base_pay: 10,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
     }));
+  });
+
+  it('passes snapshotted delivered_base_pay with legacy fallback to settle_rider_week', async () => {
+    const selectedCols: string[] = [];
+    const mockOrders = [
+      {
+        id: 'o-1',
+        rider_id: VALID_RIDER_ID,
+        rider_earning: 36,
+        rider_base_pay: 36,
+        distance_km: 3.0,
+        delivered_at: '2026-06-15T10:00:00.000Z',
+      },
+      {
+        id: 'o-2',
+        rider_id: VALID_RIDER_ID,
+        rider_earning: 30,
+        rider_base_pay: null,
+        distance_km: 2.5,
+        delivered_at: '2026-06-15T12:00:00.000Z',
+      },
+    ];
+
+    const ordersChain: Record<string, unknown> = {
+      select: (cols: string) => {
+        selectedCols.push(cols);
+        return ordersChain;
+      },
+      is: () => ordersChain,
+      eq: () => ordersChain,
+      not: () => ordersChain,
+      in: () => ordersChain,
+      gte: () => ordersChain,
+      lte: () => ordersChain,
+      order: () => Promise.resolve({ data: mockOrders, error: null }),
+      then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    const settlementChain = {
+      select: () => settlementChain,
+      eq: () => settlementChain,
+      neq: () => settlementChain,
+      lt: () => settlementChain,
+      gt: () => settlementChain,
+      limit: () => Promise.resolve({ data: [], error: null }),
+      maybeSingle: () => Promise.resolve({ data: null, error: null }),
+      single: () => Promise.resolve({
+        data: {
+          id: 'settlement-1',
+          delivered_base_pay: 66,
+          delivered_return_pay: 0,
+          delivered_peak_pay: 0,
+        },
+        error: null,
+      }),
+    };
+
+    supabaseMocks.mockFrom.mockImplementation((table: string) => {
+      if (table === 'orders') return ordersChain;
+      if (table === 'rider_settlements') return settlementChain;
+      return emptyChain;
+    });
+    supabaseMocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+    const result = await settleWeeklyPayout({
+      riderId: VALID_RIDER_ID,
+      weekStart: '2026-06-15',
+      weekEnd: '2026-06-21',
+    });
+
+    expect(result.success).toBe(true);
+    expect(selectedCols[0]).toContain('rider_base_pay');
+    expect(supabaseMocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', {
+      p_restaurant_id: TENANT_ID,
+      p_rider_id: VALID_RIDER_ID,
+      p_week_start: '2026-06-15',
+      p_week_end: '2026-06-21',
+      p_total_deliveries: 2,
+      p_total_earnings: 66,
+      p_total_bonus: 0,
+      p_total_amount: 66,
+      p_notes: null,
+      p_delivered_base_pay: 66,
+      p_delivered_return_pay: 0,
+      p_delivered_peak_pay: 0,
+    });
   });
 });
 

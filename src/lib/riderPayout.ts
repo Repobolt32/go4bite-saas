@@ -111,23 +111,49 @@ export function isSettlementPayableCancellation(row: SettlementCancelledRow): bo
 /** A return leg is never paid; only its capped penalty is deducted. */
 export interface SettlementReturnRow { status?: string | null; penalty_amount?: number | null; }
 
+export interface SettlementDeliveredRow {
+  rider_earning?: number | null;
+  rider_base_pay?: number | null;
+  rider_return_pay?: number | null;
+  rider_peak_pay?: number | null;
+  distance_km?: number | null;
+}
+
 export interface SettlementBreakdown {
   deliveredEarnings: number;
+  deliveredBasePay: number;
+  deliveredReturnPay: number;
+  deliveredPeakPay: number;
   cancelledLegEarnings: number;
   penaltyTotal: number;
   netTotal: number;
 }
 
 export function computeSettlementBreakdown(
-  delivered: Array<{ rider_earning?: number | null; distance_km?: number | null }>,
+  delivered: SettlementDeliveredRow[],
   cancelledAfterPickup: SettlementCancelledRow[] = [],
   returns: SettlementReturnRow[] = [],
   payoutConfig: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
 ): SettlementBreakdown {
   let deliveredEarnings = 0;
+  let deliveredBasePay = 0;
+  let deliveredReturnPay = 0;
+  let deliveredPeakPay = 0;
+
   for (const o of delivered) {
-    deliveredEarnings +=
+    const orderTotal =
       o.rider_earning ?? (o.distance_km != null ? calculateRiderPayout(o.distance_km, payoutConfig) : 0);
+    deliveredEarnings += orderTotal;
+
+    const hasBreakdown =
+      o.rider_base_pay != null || o.rider_return_pay != null || o.rider_peak_pay != null;
+    if (hasBreakdown) {
+      deliveredBasePay += Number(o.rider_base_pay ?? 0);
+      deliveredReturnPay += Number(o.rider_return_pay ?? 0);
+      deliveredPeakPay += Number(o.rider_peak_pay ?? 0);
+    } else {
+      deliveredBasePay += Number(orderTotal);
+    }
   }
 
   const cancelledLegEarnings = cancelledAfterPickup
@@ -140,6 +166,9 @@ export function computeSettlementBreakdown(
 
   return {
     deliveredEarnings,
+    deliveredBasePay,
+    deliveredReturnPay,
+    deliveredPeakPay,
     cancelledLegEarnings,
     penaltyTotal,
     netTotal: deliveredEarnings + cancelledLegEarnings - penaltyTotal,

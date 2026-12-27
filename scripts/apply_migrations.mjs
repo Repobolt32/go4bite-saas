@@ -136,6 +136,7 @@ async function main() {
   'supabase/migrations/20261213000005_gst_invoice_serial.sql',
   'supabase/migrations/20261227000000_deliver_order_after_cancelled_stop1.sql',
   'supabase/migrations/20261227000001_tenant_rider_base_pay.sql',
+  'supabase/migrations/20261227000002_settlement_breakdown_snapshots.sql',
 ];
 
   // Drop old settle_rider_week if return type differed
