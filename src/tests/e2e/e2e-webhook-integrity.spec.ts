@@ -198,7 +198,7 @@ test.describe.serial('e2e webhook integrity', () => {
     await page.getByTestId('address-sheet-close').click();
     await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
-    const payButton = page.locator('button:has-text("Pay & Order")');
+    const payButton = page.locator('button:has-text("Place Order")');
     await expect(payButton).toBeEnabled({ timeout: 30000 });
     await payButton.click();
 

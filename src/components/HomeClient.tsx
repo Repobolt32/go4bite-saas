@@ -5,6 +5,7 @@ import { useMenu } from '@/hooks/useMenu';
 import { useCart } from '@/hooks/useCart';
 import { Category, HomeMenuData } from '@/types/menu';
 import Header from '@/components/Header';
+import type { DeliveryFeeConfig } from '@/lib/deliveryFee';
 import LiveOrderBanner from '@/components/LiveOrderBanner';
 import FloatingCart from '@/components/FloatingCart';
 import HomeFeed from '@/components/HomeFeed';
@@ -19,9 +20,11 @@ import { filterVegItems } from '@/lib/menuFilter';
 interface HomeClientProps {
   tenantId: string;
   initial: HomeMenuData | null;
+  restoCoords?: { lat: number; lng: number } | null;
+  feeConfig?: DeliveryFeeConfig | null;
 }
 
-export default function HomeClient({ tenantId, initial }: HomeClientProps) {
+export default function HomeClient({ tenantId, initial, restoCoords, feeConfig }: HomeClientProps) {
   const [activeTab, setActiveTab] = useState<CustomerTab>('home');
   const [activeCategory, setActiveCategory] = useState<Category | 'All'>('All');
   const fetched = useMenu(activeCategory, { enabled: initial === null });
@@ -59,7 +62,12 @@ export default function HomeClient({ tenantId, initial }: HomeClientProps) {
   return (
     <div className="customer-type min-h-screen bg-store-bg pb-40">
       <LiveOrderBanner key={tenantId} tenantId={tenantId} />
-      <Header variant={activeTab === 'home' ? 'dark' : 'light'} />
+      <Header
+        variant={activeTab === 'home' ? 'dark' : 'light'}
+        tenantId={tenantId}
+        restoCoords={restoCoords}
+        feeConfig={feeConfig}
+      />
 
       <main>
         {activeTab === 'home' && (
