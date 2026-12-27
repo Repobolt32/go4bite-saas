@@ -40,6 +40,7 @@ interface ActiveOrder {
   batch_id: string | null;
   batch_index: number | null;
   rider_accepted_at?: string | null;
+  created_at?: string | null;
   delivery_code_required?: boolean | null;
   payment_method?: string | null;
   leave_at_door_enabled?: boolean | null;
@@ -102,7 +103,14 @@ export default function TerminalView({
     : resolvedActiveOrders;
 
   const tripEarning = tripStops.reduce(
-    (sum, o) => sum + (o.rider_earning ?? (o.distance_km != null ? calculateTripPayout(o.distance_km, payoutConfig).total : 0)),
+    (sum, o) =>
+      sum +
+      (o.rider_earning ??
+        (o.distance_km != null
+          ? calculateTripPayout(o.distance_km, payoutConfig, {
+              placedAt: o.created_at ?? undefined,
+            }).total
+          : 0)),
     0,
   );
 
@@ -195,7 +203,9 @@ export default function TerminalView({
 
   const renderOrderDetails = (order: ActiveOrder) => {
     const orderPayout = order.distance_km != null
-      ? calculateTripPayout(order.distance_km, payoutConfig).total
+      ? calculateTripPayout(order.distance_km, payoutConfig, {
+          placedAt: order.created_at ?? undefined,
+        }).total
       : null;
     return (
       <div className="space-y-3 mb-6">

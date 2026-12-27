@@ -267,6 +267,74 @@ describe('dissolveBatchOnPreDispatchCancel (S2-10)', () => {
     });
   });
 
+  it('does not invent peak pay for a null-peak survivor when peak window is currently active', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T14:30:00.000Z')); // 20:00 IST
+    try {
+      const capturedPatches: Record<string, unknown>[] = [];
+      payoutConfigMocks.getRiderPayoutConfig.mockResolvedValueOnce({
+        perKmRate: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '22:00',
+        peakPayAmount: 30,
+      });
+
+      const survivorQuery: Record<string, unknown> = {
+        neq: () =>
+          Promise.resolve({
+            data: [{
+              id: SURVIVOR,
+              order_status: 'ready',
+              rider_base_pay: 36,
+              rider_return_pay: 0,
+              rider_peak_pay: null,
+              rider_earning: 36,
+              distance_km: 3.4,
+              delivery_fee: 99,
+            }],
+            error: null,
+          }),
+      };
+      survivorQuery.eq = () => survivorQuery;
+      dbMocks.select.mockReturnValue(survivorQuery);
+
+      const updateQuery: Record<string, unknown> = {
+        eq: () => updateQuery,
+        neq: () => updateQuery,
+        then: (resolve: (value: unknown) => void) => resolve({ error: null }),
+      };
+      dbMocks.update.mockImplementation((_table: string, patch: Record<string, unknown>) => {
+        capturedPatches.push(patch);
+        return updateQuery;
+      });
+
+      adminMocks.from.mockImplementation(() => ({
+        select: () => batchAuditChain(null),
+        delete: () => ({ eq: () => ({ eq: () => Promise.resolve({ error: null }) }) }),
+      }));
+
+      const result = await dissolveBatchOnPreDispatchCancel({
+        batchId: BATCH,
+        cancelledOrderId: CANCELLED,
+        restaurantId: TENANT,
+      });
+
+      expect(result.success).toBe(true);
+      expect(capturedPatches[1]).toEqual({
+        batch_id: null,
+        batch_index: null,
+        rider_base_pay: 36,
+        rider_return_pay: 10,
+        rider_earning: 46,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('skips delivered/cancelled survivors but still clears the cancelled row and removes the batch', async () => {
     const survivorQuery: Record<string, unknown> = {
       neq: () =>

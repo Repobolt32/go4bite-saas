@@ -15,6 +15,7 @@ interface BroadcastOrder {
   rider_id: string | null;
   distance_km: number | null;
   rider_earning: number | null;
+  created_at?: string | null;
   customer_name?: string;
   delivery_address?: string;
   [key: string]: unknown;
@@ -241,7 +242,12 @@ export default function OrderBroadcast({
             {(() => {
               const payout = broadcastOrder.rider_earning
                 ?? (broadcastOrder.distance_km != null
-                  ? calculateTripPayout(broadcastOrder.distance_km, payoutConfig).total
+                  ? calculateTripPayout(broadcastOrder.distance_km, payoutConfig, {
+                      placedAt:
+                        typeof broadcastOrder.created_at === 'string'
+                          ? broadcastOrder.created_at
+                          : undefined,
+                    }).total
                   : 0);
               return (
                 <div className="mb-8">

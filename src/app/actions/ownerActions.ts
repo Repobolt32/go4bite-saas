@@ -39,6 +39,7 @@ import {
   computeSettlementBreakdown,
   hasSettlementActivity,
   resolveOrderBasePay,
+  validatePeakPayConfig,
   validateReturnPayConfig,
   validateRiderPayoutConfig,
 } from '@/lib/riderPayout';
@@ -162,7 +163,7 @@ export async function getRestaurantSettings() {
       ? tenantDb(requestTenant.tenant.id)
           .select(
             'restaurant_settings_v2',
-            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
+            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
           )
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -182,6 +183,10 @@ export async function getRestaurantSettings() {
     rider_base_rate_per_km?: number | null;
     return_pay_enabled?: boolean | null;
     return_pay_per_km?: number | null;
+    peak_pay_enabled?: boolean | null;
+    peak_pay_start?: string | null;
+    peak_pay_end?: string | null;
+    peak_pay_amount?: number | null;
     open_time?: string | null;
     close_time?: string | null;
     prep_time_minutes?: number | null;
@@ -200,6 +205,10 @@ export async function getRestaurantSettings() {
         rider_base_rate_per_km: v2.rider_base_rate_per_km,
         return_pay_enabled: v2.return_pay_enabled,
         return_pay_per_km: v2.return_pay_per_km,
+        peak_pay_enabled: v2.peak_pay_enabled,
+        peak_pay_start: v2.peak_pay_start,
+        peak_pay_end: v2.peak_pay_end,
+        peak_pay_amount: v2.peak_pay_amount,
         open_time: v2.open_time,
         close_time: v2.close_time,
         prep_time_minutes: v2.prep_time_minutes,
@@ -1128,8 +1137,8 @@ async function resolveBatchStopEarnings(
   const priced = priceTrip(distFirst, distSecond, payoutConfig, {
     basePayA: firstBase,
     basePayB: secondBase,
-    peakPayA: firstRow.rider_peak_pay,
-    peakPayB: secondRow.rider_peak_pay,
+    peakPayA: firstRow.rider_peak_pay ?? 0,
+    peakPayB: secondRow.rider_peak_pay ?? 0,
   });
   return {
     ok: true,
@@ -1967,6 +1976,88 @@ export async function updateReturnPaySettings(input: {
   revalidatePath('/admin/orders');
   revalidatePath('/rider/dashboard');
   return { success: true, data: { enabled, perKmRate: parsedRate } };
+}
+
+/**
+ * #151: persist the owner's peak pay toggle, daily IST window, and fixed bonus
+ * for the path tenant.
+ */
+export async function updatePeakPaySettings(input: {
+  enabled: boolean;
+  startTime: string | null;
+  endTime: string | null;
+  amount: number;
+}): Promise<
+  | {
+      success: true;
+      data: {
+        enabled: boolean;
+        startTime: string | null;
+        endTime: string | null;
+        amount: number;
+      };
+    }
+  | { success: false; error: string }
+> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  const enabled = input?.enabled;
+  const startTime =
+    typeof input?.startTime === 'string'
+      ? input.startTime.trim() || null
+      : (input?.startTime ?? null);
+  const endTime =
+    typeof input?.endTime === 'string'
+      ? input.endTime.trim() || null
+      : (input?.endTime ?? null);
+  const rawAmount = input?.amount as unknown;
+  const parsedAmount =
+    rawAmount === undefined ||
+    rawAmount === null ||
+    rawAmount === '' ||
+    typeof rawAmount === 'boolean'
+      ? Number.NaN
+      : Number(rawAmount);
+
+  const validationError = validatePeakPayConfig({
+    peakPayEnabled: enabled,
+    peakPayStart: startTime,
+    peakPayEnd: endTime,
+    peakPayAmount: parsedAmount,
+  });
+  if (validationError) {
+    return { success: false, error: validationError };
+  }
+
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      peak_pay_enabled: enabled,
+      peak_pay_start: startTime,
+      peak_pay_end: endTime,
+      peak_pay_amount: parsedAmount,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error('Failed to save peak pay settings:', error);
+    return { success: false, error: 'Failed to save peak pay settings' };
+  }
+  revalidateTag('settings', { expire: 0 });
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/rider/dashboard');
+  return {
+    success: true,
+    data: { enabled, startTime, endTime, amount: parsedAmount },
+  };
 }
 
 export async function updateMinOrderAmount(minAmount: number) {

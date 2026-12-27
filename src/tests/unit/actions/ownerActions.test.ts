@@ -107,7 +107,7 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateReturnPaySettings, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateReturnPaySettings, updatePeakPaySettings, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -327,10 +327,10 @@ describe('ownerActions', () => {
             data: [
               {
                 rider_id: 'rider-1',
-                rider_earning: 45,
+                rider_earning: 60,
                 rider_base_pay: 36,
                 rider_return_pay: 9,
-                rider_peak_pay: 0,
+                rider_peak_pay: 15,
                 distance_km: 3,
                 delivered_at: '2026-05-31T10:00:00.000Z',
               },
@@ -382,14 +382,14 @@ describe('ownerActions', () => {
       expect(selectedCols[0]).toContain('rider_peak_pay');
       expect(result.data![0]).toMatchObject({
         weekDeliveries: 2,
-        weekDeliveryFees: 93,
-        deliveredEarnings: 93,
+        weekDeliveryFees: 108,
+        deliveredEarnings: 108,
         deliveredBasePay: 84,
         deliveredReturnPay: 9,
-        deliveredPeakPay: 0,
+        deliveredPeakPay: 15,
         cancelledLegEarnings: 24,
-        weekTotalDue: 117,
-        balance: 117,
+        weekTotalDue: 132,
+        balance: 132,
         hasPayableActivity: true,
       });
     });
@@ -2172,7 +2172,7 @@ describe('ownerActions', () => {
       expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
     });
 
-    it('getRestaurantSettings selects and returns rider_base_rate_per_km', async () => {
+    it('getRestaurantSettings selects and returns rider_base_rate_per_km and peak pay columns', async () => {
       requestTenantMocks.mockGetRequestTenant.mockResolvedValueOnce({
         kind: 'path',
         tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
@@ -2184,17 +2184,91 @@ describe('ownerActions', () => {
           rider_base_rate_per_km: 14,
           return_pay_enabled: true,
           return_pay_per_km: 4,
+          peak_pay_enabled: true,
+          peak_pay_start: '19:00',
+          peak_pay_end: '22:00',
+          peak_pay_amount: 25,
         },
         error: null,
       });
 
       const res = await getRestaurantSettings();
       expect(res.success).toBe(true);
+      expect(tenantMocks.mockTenantSelect).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.stringMatching(/peak_pay_enabled.*peak_pay_start.*peak_pay_end.*peak_pay_amount/),
+      );
       expect(res.data).toMatchObject({
         delivery_rate_per_km: 18,
         rider_base_rate_per_km: 14,
         return_pay_enabled: true,
         return_pay_per_km: 4,
+        peak_pay_enabled: true,
+        peak_pay_start: '19:00',
+        peak_pay_end: '22:00',
+        peak_pay_amount: 25,
+      });
+    });
+  });
+
+  describe('updatePeakPaySettings (#151)', () => {
+    it('rejects a non-admin session without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
+      await expect(
+        updatePeakPaySettings({ enabled: true, startTime: '19:00', endTime: '22:00', amount: 25 }),
+      ).resolves.toEqual({ success: false, error: 'Unauthorized' });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('validates 24h HH:MM window, start < end, and amount bounds server-side', async () => {
+      await expect(
+        updatePeakPaySettings({ enabled: true, startTime: null, endTime: '22:00', amount: 25 }),
+      ).resolves.toMatchObject({ success: false });
+      await expect(
+        updatePeakPaySettings({ enabled: true, startTime: '22:00', endTime: '19:00', amount: 25 }),
+      ).resolves.toMatchObject({ success: false });
+      await expect(
+        updatePeakPaySettings({ enabled: true, startTime: '19:00', endTime: '24:00', amount: 25 }),
+      ).resolves.toMatchObject({ success: false });
+      await expect(
+        updatePeakPaySettings({ enabled: true, startTime: '19:00', endTime: '22:00', amount: 0 }),
+      ).resolves.toMatchObject({ success: false });
+      await expect(
+        updatePeakPaySettings({ enabled: true, startTime: '19:00', endTime: '22:00', amount: 1001 }),
+      ).resolves.toMatchObject({ success: false });
+      await expect(
+        updatePeakPaySettings({ enabled: false, startTime: null, endTime: null, amount: 25 }),
+      ).resolves.toMatchObject({ success: false });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('writes peak pay columns to restaurant_settings_v2 via tenantDb', async () => {
+      await expect(
+        updatePeakPaySettings({ enabled: true, startTime: '19:00', endTime: '22:00', amount: 25 }),
+      ).resolves.toEqual({
+        success: true,
+        data: { enabled: true, startTime: '19:00', endTime: '22:00', amount: 25 },
+      });
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({
+          restaurant_id: 'tenant-1',
+          peak_pay_enabled: true,
+          peak_pay_start: '19:00',
+          peak_pay_end: '22:00',
+          peak_pay_amount: 25,
+          updated_at: expect.any(String),
+        }),
+        'restaurant_id',
+      );
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+
+      await expect(
+        updatePeakPaySettings({ enabled: false, startTime: null, endTime: null, amount: 0 }),
+      ).resolves.toEqual({
+        success: true,
+        data: { enabled: false, startTime: null, endTime: null, amount: 0 },
       });
     });
   });

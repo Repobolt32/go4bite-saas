@@ -363,8 +363,8 @@ export async function readLostBatchAlerts(
           })
         : null;
 
-      const tripA = calculateTripPayout(distA, cfg, { frozenPeakPay: rowA?.rider_peak_pay });
-      const tripB = calculateTripPayout(distB, cfg, { frozenPeakPay: rowB?.rider_peak_pay });
+      const tripA = calculateTripPayout(distA, cfg, { frozenPeakPay: rowA?.rider_peak_pay ?? 0 });
+      const tripB = calculateTripPayout(distB, cfg, { frozenPeakPay: rowB?.rider_peak_pay ?? 0 });
       const soloA =
         rowA?.rider_earning != null && Number.isFinite(Number(rowA.rider_earning))
           ? Number(rowA.rider_earning)

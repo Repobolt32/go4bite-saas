@@ -210,7 +210,8 @@ type ComputedOrderPricing =
 async function computeOrderPricing(
   input: OrderInput,
   restaurantId: string,
-  allowDeploymentFallback: boolean
+  allowDeploymentFallback: boolean,
+  placedAt: Date = new Date()
 ): Promise<ComputedOrderPricing> {
   // Fetch actual menu item prices from DB to prevent client-side price tampering
   const menuItemIds = input.items.map(item => item.id);
@@ -242,7 +243,7 @@ async function computeOrderPricing(
       tenant
         .select(
           'restaurant_settings_v2',
-          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km'
+          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount'
         )
         .maybeSingle(),
       legacySettingsPromise,
@@ -346,6 +347,10 @@ async function computeOrderPricing(
     rider_base_rate_per_km?: number | string | null;
     return_pay_enabled?: boolean | null;
     return_pay_per_km?: number | string | null;
+    peak_pay_enabled?: boolean | null;
+    peak_pay_start?: string | null;
+    peak_pay_end?: string | null;
+    peak_pay_amount?: number | string | null;
   } | null;
 
   if (tenantSettings) {
@@ -428,7 +433,7 @@ async function computeOrderPricing(
   }
 
   let deliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
-  const riderTripPayout = calculateTripPayout(distanceKm, payoutConfig);
+  const riderTripPayout = calculateTripPayout(distanceKm, payoutConfig, { placedAt });
 
   // Enforce max delivery radius: the tenant's v2 radius wins; the global row is
   // the deployment-tenant fallback for pre-v2 deployments.
@@ -524,7 +529,7 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
   }
 
   try {
-    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback);
+    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback, new Date());
     if (!pricing.ok) return { success: false, error: pricing.error };
     return {
       success: true,
@@ -674,7 +679,7 @@ export async function createOrder(input: OrderInput) {
       }
     }
 
-    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback);
+    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback, new Date());
     if (!pricing.ok) {
       return { success: false, error: pricing.error };
     }

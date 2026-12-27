@@ -1,8 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { priceTrip } from '@/lib/batchPricing';
 import type { RiderPayoutConfig } from '@/lib/riderPayout';
 
 describe('priceTrip (#150 last-stop return pay + frozen peak)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it('pays base only on both stops when return pay is disabled', () => {
     const config: RiderPayoutConfig = {
       perKmRate: 12,
@@ -68,6 +71,45 @@ describe('priceTrip (#150 last-stop return pay + frozen peak)', () => {
       peakPayB: 15,
       tripDeadMiles: 0,
       tripEarning: 128,
+    });
+  });
+
+  it('never invents peak pay from current clock when peakPayA/B are omitted or null', () => {
+    vi.useFakeTimers();
+    // 20:00 IST (14:30 UTC) — inside peak window
+    vi.setSystemTime(new Date('2026-12-27T14:30:00.000Z'));
+    const config: RiderPayoutConfig = {
+      perKmRate: 12,
+      returnPayEnabled: true,
+      returnPayPerKm: 3,
+      peakPayEnabled: true,
+      peakPayStart: '19:00',
+      peakPayEnd: '22:00',
+      peakPayAmount: 25,
+    };
+    expect(priceTrip(1.5, 3.4, config)).toEqual({
+      feeA: 24,
+      feeB: 58,
+      basePayA: 24,
+      returnPayA: 0,
+      peakPayA: 0,
+      basePayB: 48,
+      returnPayB: 10,
+      peakPayB: 0,
+      tripDeadMiles: 0,
+      tripEarning: 82,
+    });
+    expect(priceTrip(1.5, 3.4, config, { peakPayA: null, peakPayB: 25 })).toEqual({
+      feeA: 24,
+      feeB: 83,
+      basePayA: 24,
+      returnPayA: 0,
+      peakPayA: 0,
+      basePayB: 48,
+      returnPayB: 10,
+      peakPayB: 25,
+      tripDeadMiles: 0,
+      tripEarning: 107,
     });
   });
 

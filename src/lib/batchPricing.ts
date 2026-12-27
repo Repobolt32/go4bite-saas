@@ -48,11 +48,11 @@ export function priceTrip(
 ): TripPricing {
   const stopA = calculateTripPayout(distA, config, {
     includeReturnPay: false,
-    frozenPeakPay: options?.peakPayA,
+    frozenPeakPay: options?.peakPayA ?? 0,
   });
   const stopB = calculateTripPayout(distB, config, {
     includeReturnPay: true,
-    frozenPeakPay: options?.peakPayB,
+    frozenPeakPay: options?.peakPayB ?? 0,
   });
 
   const basePayA = pickBasePay(options?.basePayA, stopA.basePay);
