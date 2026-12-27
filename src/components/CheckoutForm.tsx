@@ -23,7 +23,19 @@ import { readAddressBook, type SavedAddress } from '@/lib/addressBook';
 import AddAddressSheet, { type DeliveryLocationState, type LocationStatus } from '@/components/AddAddressSheet';
 import { DELIVERY_ADDRESS_ERROR, isValidDeliveryAddress } from '@/lib/deliveryAddress';
 import { readCustomerCache, saveCustomerCache, saveSelectedDeliveryLocation } from '@/lib/customerCache';
+import {
+  CANCEL_FREE_WINDOW_SECONDS,
+  DEFAULT_CANCELLATION_POLICY,
+  cancellationPolicyCopy,
+  type CancellationPolicyCopyInput,
+} from '@/lib/cancellation';
 // BUG-055 fix lives in AddAddressSheet: store the google.maps.MapsEventListener handle and remove it on cleanup.
+
+const DEFAULT_BOOTSTRAP_CANCELLATION_POLICY: CancellationPolicyCopyInput = {
+  freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
+  feeType: DEFAULT_CANCELLATION_POLICY.type,
+  feeValue: DEFAULT_CANCELLATION_POLICY.value,
+};
 
 type OnlineCheckoutMode = 'upi' | 'full';
 
@@ -186,6 +198,9 @@ export default function CheckoutForm({
   const [activeOffers, setActiveOffers] = useState<ActiveOffer[]>([]);
   const [offersLoading, setOffersLoading] = useState(false);
   const [isRazorpayReady, setIsRazorpayReady] = useState(false);
+  const [cancellationPolicy, setCancellationPolicy] = useState<CancellationPolicyCopyInput>(
+    DEFAULT_BOOTSTRAP_CANCELLATION_POLICY,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -197,6 +212,7 @@ export default function CheckoutForm({
         setPaymentCfg({ enabled: payment.onlinePayEnabled, keyId: payment.keyId });
         setCodEnabled(res.data.codEnabled === true);
         setTaxCfg(tax);
+        setCancellationPolicy(res.data.cancellationPolicy ?? DEFAULT_BOOTSTRAP_CANCELLATION_POLICY);
         onTaxConfigChange?.(tax);
         if (Array.isArray(offers) && offers.length > 0) {
           setActiveOffers(offers.map((o: Record<string, unknown>) => ({
@@ -1036,6 +1052,15 @@ export default function CheckoutForm({
           </button>
         </div>
       )}
+
+      <div
+        data-testid="cancellation-policy"
+        className="bg-slate-50 border border-slate-100 rounded-2xl p-4"
+      >
+        <p className="text-xs font-semibold text-slate-600 leading-relaxed">
+          {cancellationPolicyCopy(cancellationPolicy)}
+        </p>
+      </div>
 
       {error && (
         <div className="bg-red-50 text-red-500 p-4 rounded-xl text-sm font-bold border border-red-100">
