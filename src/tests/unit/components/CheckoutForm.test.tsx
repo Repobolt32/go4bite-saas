@@ -207,7 +207,7 @@ describe('price-rise consent (F3)', () => {
     fireEvent.change(screen.getByPlaceholderText(/Complete Address/i), { target: { value: '123 Test St' } });
     fireEvent.click(screen.getByTestId('address-sheet-close'));
 
-    const payButton = screen.getByRole('button', { name: /Pay & Order/i });
+    const payButton = screen.getByRole('button', { name: /Place Order/i });
     fireEvent.click(payButton);
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
@@ -243,7 +243,7 @@ describe('price-rise consent (F3)', () => {
     fireEvent.change(screen.getByPlaceholderText(/Complete Address/i), { target: { value: '123 Test St' } });
     fireEvent.click(screen.getByTestId('address-sheet-close'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Pay & Order/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Place Order/i }));
 
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toBeInTheDocument();
@@ -283,7 +283,7 @@ describe('price-rise consent (F3)', () => {
     fireEvent.change(screen.getByPlaceholderText(/Complete Address/i), { target: { value: '123 Test St' } });
     fireEvent.click(screen.getByTestId('address-sheet-close'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Pay & Order/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Place Order/i }));
     await screen.findByRole('dialog');
 
     const cancelBtn = screen.getByTestId('price-cancel');

@@ -51,6 +51,14 @@ export interface RazorpayOptions {
   theme?: {
     color?: string;
   };
+  method?: {
+    upi?: boolean;
+    card?: boolean;
+    netbanking?: boolean;
+    wallet?: boolean;
+    emi?: boolean;
+    paylater?: boolean;
+  };
   modal?: {
     ondismiss?: () => void;
   };
