@@ -28,12 +28,14 @@ vi.mock('@/lib/supabaseAdmin', () => ({
   },
 }));
 
-vi.mock('@/lib/riderPayoutConfig', () => ({
+const payoutConfigMocks = vi.hoisted(() => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
     perKmRate: 12,
   }),
+}));
+
+vi.mock('@/lib/riderPayoutConfig', () => ({
+  getRiderPayoutConfig: payoutConfigMocks.getRiderPayoutConfig,
 }));
 
 const TENANT_ID = 'tenant-1';
@@ -94,7 +96,7 @@ function makeSettlementOrdersChain(opts: {
 }
 
 describe('computeSettlementBreakdown', () => {
-  const config = { upTo2Km: 30, upTo3_5Km: 40, perKmRate: 12 };
+  const config = { perKmRate: 12 };
 
   it('pays the distance slab when rider_earning is null', () => {
     const result = computeSettlementBreakdown(
@@ -196,6 +198,7 @@ describe('settleWeeklyPayout', () => {
     });
 
     expect(result.success).toBe(true);
+    expect(payoutConfigMocks.getRiderPayoutConfig).toHaveBeenCalledWith(TENANT_ID);
     // Delivered 41 + non-deleted cancelled 49; the deleted row never reaches the payload.
     expect(deletedAtFilters).toBe(2);
     expect(supabaseMocks.mockRpc).toHaveBeenCalledWith('settle_rider_week', expect.objectContaining({

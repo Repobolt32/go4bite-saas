@@ -224,7 +224,7 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
     };
   }
 
-  const payoutConfig = await getRiderPayoutConfig();
+  const payoutConfig = await getRiderPayoutConfig(tenantId);
   const totalEarnings = await computeSettlementEarnings(
     deliveredRows,
     cancelled,

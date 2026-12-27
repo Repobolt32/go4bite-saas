@@ -1,17 +1,32 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { getRestaurantSettings, updateDeliveryRate, updateOperatingHours } from '@/app/actions/ownerActions';
+import {
+  getRestaurantSettings,
+  updateDeliveryRate,
+  updateOperatingHours,
+  updateRiderBaseRate,
+} from '@/app/actions/ownerActions';
 import {
   DEFAULT_DELIVERY_FEE_CONFIG,
+  calculateDeliveryFee,
   validateDeliveryFeeConfig,
   type DeliveryFeeConfig,
 } from '@/lib/deliveryFee';
+import {
+  DEFAULT_RIDER_PAYOUT,
+  calculateRiderPayout,
+  validateRiderPayoutConfig,
+  type RiderPayoutConfig,
+} from '@/lib/riderPayout';
 import { useToast } from '@/components/ui/ToastProvider';
+
+const PREVIEW_DISTANCES_KM = [1.5, 2, 3.3] as const;
 
 export default function DeliverySettingsForm() {
   const { push } = useToast();
-  const [config, setConfig] = useState<DeliveryFeeConfig>(DEFAULT_DELIVERY_FEE_CONFIG);
+  const [customerConfig, setCustomerConfig] = useState<DeliveryFeeConfig>(DEFAULT_DELIVERY_FEE_CONFIG);
+  const [riderConfig, setRiderConfig] = useState<RiderPayoutConfig>(DEFAULT_RIDER_PAYOUT);
   const [openAt, setOpenAt] = useState('');
   const [closeAt, setCloseAt] = useState('');
   const [loading, setLoading] = useState(true);
@@ -34,9 +49,10 @@ export default function DeliverySettingsForm() {
           return;
         }
         const d = restoRes.data as Record<string, unknown>;
-        setConfig({
-          perKmRate: Number(d.delivery_rate_per_km ?? DEFAULT_DELIVERY_FEE_CONFIG.perKmRate),
-        });
+        const customerRate = Number(d.delivery_rate_per_km ?? DEFAULT_DELIVERY_FEE_CONFIG.perKmRate);
+        const riderRate = Number(d.rider_base_rate_per_km ?? customerRate ?? DEFAULT_RIDER_PAYOUT.perKmRate);
+        setCustomerConfig({ perKmRate: customerRate });
+        setRiderConfig({ perKmRate: riderRate });
         setOpenAt(typeof d.open_time === 'string' ? d.open_time.slice(0, 5) : '');
         setCloseAt(typeof d.close_time === 'string' ? d.close_time.slice(0, 5) : '');
         setLoading(false);
@@ -45,17 +61,27 @@ export default function DeliverySettingsForm() {
     return () => { cancelled = true; };
   }, []);
 
-  const setRate = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const setCustomerRate = (event: React.ChangeEvent<HTMLInputElement>) => {
     const raw = event.target.value;
-    setConfig({ perKmRate: raw === '' ? NaN : Number(raw) });
+    setCustomerConfig({ perKmRate: raw === '' ? NaN : Number(raw) });
+  };
+
+  const setRiderRate = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = event.target.value;
+    setRiderConfig({ perKmRate: raw === '' ? NaN : Number(raw) });
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (loadError) return;
     setError('');
-    const validation = validateDeliveryFeeConfig(config);
-    if (validation) { setError(validation); return; }
+
+    const customerValidation = validateDeliveryFeeConfig(customerConfig);
+    if (customerValidation) { setError(customerValidation); return; }
+
+    const riderValidation = validateRiderPayoutConfig(riderConfig);
+    if (riderValidation) { setError(riderValidation); return; }
+
     const openNorm = openAt.trim();
     const closeNorm = closeAt.trim();
     if ((openNorm && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(openNorm)) || (closeNorm && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(closeNorm))) {
@@ -70,10 +96,13 @@ export default function DeliverySettingsForm() {
       setError('Opening and closing times cannot be identical.');
       return;
     }
+
     setSubmitting(true);
     try {
-      const rateRes = await updateDeliveryRate(config.perKmRate);
-      if (!rateRes.success) { setError(rateRes.error ?? 'Failed to save delivery rate'); return; }
+      const rateRes = await updateDeliveryRate(customerConfig.perKmRate);
+      if (!rateRes.success) { setError(rateRes.error ?? 'Failed to save customer delivery rate'); return; }
+      const riderRes = await updateRiderBaseRate(riderConfig.perKmRate);
+      if (!riderRes.success) { setError(riderRes.error ?? 'Failed to save rider base rate'); return; }
       const hoursRes = await updateOperatingHours(openNorm || null, closeNorm || null);
       if (!hoursRes.success) { setError(hoursRes.error ?? 'Failed to save operating hours'); return; }
       push('Delivery settings saved.', 'success');
@@ -84,13 +113,17 @@ export default function DeliverySettingsForm() {
     }
   };
 
+  const previewValid =
+    validateDeliveryFeeConfig(customerConfig) === null &&
+    validateRiderPayoutConfig(riderConfig) === null;
+
   return (
-    <form onSubmit={handleSubmit} className="max-w-xl space-y-4 bg-white p-6 rounded-2xl border border-slate-200">
+    <form onSubmit={handleSubmit} className="max-w-xl space-y-5 bg-white p-6 rounded-2xl border border-slate-200">
       <div>
         <h2 className="font-heading text-xl font-bold tracking-tight text-slate-900">Delivery &amp; fees</h2>
         <p className="mt-1 text-sm text-slate-500">
-          One per-started-kilometre rate sets both the customer&apos;s delivery fee and the rider&apos;s pay.
-          Under 2 km the fee is at least ₹20. Charges apply on the next order.
+          Set your customer delivery charge and rider base pay independently (per started km,
+          ₹20 minimum under 2 km). Changes apply from the next order.
         </p>
       </div>
 
@@ -106,20 +139,81 @@ export default function DeliverySettingsForm() {
         </p>
       )}
 
-      <label className="block text-xs font-bold uppercase text-slate-500">
-        Delivery rate per started km (₹)
-        <input
-          aria-label="Delivery rate per started km"
-          type="number"
-          min={1}
-          max={1000}
-          step={1}
-          value={Number.isNaN(config.perKmRate) ? '' : config.perKmRate}
-          onChange={setRate}
-          disabled={loading || submitting || !!loadError}
-          className="w-full mt-1 p-3 border border-slate-200 rounded-xl text-slate-900"
-        />
-      </label>
+      <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+          Customer delivery charge
+        </h3>
+        <label className="block text-xs font-bold uppercase text-slate-500">
+          Customer delivery charge (₹ per started km)
+          <input
+            aria-label="Customer delivery charge per started km"
+            type="number"
+            min={1}
+            max={1000}
+            step={1}
+            value={Number.isNaN(customerConfig.perKmRate) ? '' : customerConfig.perKmRate}
+            onChange={setCustomerRate}
+            disabled={loading || submitting || !!loadError}
+            className="w-full mt-1 p-3 bg-white border border-slate-200 rounded-xl text-slate-900"
+          />
+        </label>
+      </div>
+
+      <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+          Rider base pay
+        </h3>
+        <label className="block text-xs font-bold uppercase text-slate-500">
+          Rider base pay (₹ per started km)
+          <input
+            aria-label="Rider base pay per started km"
+            type="number"
+            min={1}
+            max={1000}
+            step={1}
+            value={Number.isNaN(riderConfig.perKmRate) ? '' : riderConfig.perKmRate}
+            onChange={setRiderRate}
+            disabled={loading || submitting || !!loadError}
+            className="w-full mt-1 p-3 bg-white border border-slate-200 rounded-xl text-slate-900"
+          />
+        </label>
+      </div>
+
+      {previewValid && (
+        <div
+          data-testid="delivery-gap-preview"
+          className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2"
+        >
+          <p className="text-xs font-bold uppercase tracking-wider text-slate-700">
+            Customer vs Rider Preview
+          </p>
+          <div className="space-y-1.5 text-xs text-slate-600">
+            {PREVIEW_DISTANCES_KM.map((km) => {
+              const customerPays = calculateDeliveryFee(km, customerConfig);
+              const riderEarns = calculateRiderPayout(km, riderConfig);
+              const diff = riderEarns - customerPays;
+              return (
+                <div key={km} className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">{km} km</span>
+                  <span>
+                    Customer pays <strong className="text-slate-900">₹{customerPays}</strong>
+                    {' · '}
+                    Rider earns <strong className="text-slate-900">₹{riderEarns}</strong>
+                    {' · '}
+                    {diff > 0 ? (
+                      <strong className="text-amber-700">Owner-funded gap ₹{diff}</strong>
+                    ) : diff < 0 ? (
+                      <strong className="text-emerald-700">Customer margin +₹{-diff}</strong>
+                    ) : (
+                      <span className="text-slate-500">₹0 gap</span>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-4">
         <label className="block text-xs font-bold uppercase text-slate-500">

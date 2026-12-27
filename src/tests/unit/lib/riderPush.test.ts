@@ -174,6 +174,17 @@ describe('notifyRidersOfOrder', () => {
     expect(sub.endpoint).toBe(WEB_SUB.token);
   });
 
+  it('includes frozen rider_earning in the push notification body when available', async () => {
+    mockDb({ order: { ...ORDER, rider_earning: 48 } });
+    const fcmRes = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal('fetch', fcmRes);
+
+    await notifyRidersOfOrder('o1');
+
+    const [, init] = fcmRes.mock.calls[0] as unknown as [string, RequestInit];
+    expect(String(init?.body)).toContain('₹48');
+  });
+
   it('never rings a rider whose active membership is another tenant', async () => {
     // The order is tenant A. Only rider A is an active member there; B's
     // subscription row exists but must be filtered out before delivery.

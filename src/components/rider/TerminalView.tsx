@@ -101,7 +101,10 @@ export default function TerminalView({
       )
     : resolvedActiveOrders;
 
-  const tripEarning = tripStops.reduce((sum, o) => sum + (o.rider_earning ?? 0), 0);
+  const tripEarning = tripStops.reduce(
+    (sum, o) => sum + (o.rider_earning ?? (o.distance_km != null ? calculateRiderPayout(o.distance_km, payoutConfig) : 0)),
+    0,
+  );
 
   const lastStop = isBatchTrip ? tripStops[tripStops.length - 1] : null;
   const earlierStops = isBatchTrip ? tripStops.slice(0, -1) : [];
@@ -520,6 +523,7 @@ export default function TerminalView({
             isOpen={true}
             onClose={() => setConfirmingOrderId(null)}
             onConfirm={(code) => onDelivered(confirmingOrder.id, code)}
+            payoutConfig={payoutConfig}
           />
         );
       })()}

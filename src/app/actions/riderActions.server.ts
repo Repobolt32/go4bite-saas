@@ -43,6 +43,8 @@ import { resolveCustomerUnreachable } from '@/lib/unreachableService';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
 import { withTimeout } from '@/lib/withTimeout';
+import { calculateRiderPayout } from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { readRider24HHistory } from '@/lib/riderHistoryRead';
 import {
   readRiderEarningsHistory,
@@ -544,7 +546,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
 
   const { data: order, error: orderError } = await supabaseAdmin
     .from('orders')
-    .select('distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning, delivery_fee')
+    .select('distance_km, duration_seconds, lat, lng, prep_deadline, created_at, rider_earning, rider_base_pay')
     .eq('id', orderId)
     .single();
 
@@ -570,19 +572,23 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     durationSeconds = est.durationSeconds;
   }
 
-  // S2-02: the rider's earning is the delivery fee checkout already stored on
-  // the order. There is no separate payout formula to recompute here.
-  const storedFee = Number(order.delivery_fee);
-  if (order.delivery_fee != null && Number.isFinite(storedFee)) {
-    earning = storedFee;
-  } else if (order.rider_earning != null && Number.isFinite(Number(order.rider_earning))) {
-    earning = Number(order.rider_earning);
+  // #148: prefer the placement-frozen rider_earning and never overwrite it on
+  // accept. Legacy rows with null rider_earning fall back to the tenant's
+  // rider_base_rate_per_km config (never delivery_fee).
+  const frozenEarning =
+    order.rider_earning != null && Number.isFinite(Number(order.rider_earning)) && Number(order.rider_earning) > 0
+      ? Number(order.rider_earning)
+      : null;
+
+  if (frozenEarning !== null) {
+    earning = frozenEarning;
+  } else if (distanceKm != null && Number.isFinite(distanceKm) && distanceKm >= 0) {
+    const payoutConfig = await getRiderPayoutConfig(tenantId);
+    earning = calculateRiderPayout(distanceKm, payoutConfig);
   }
 
   if (earning === null) {
-    // P18: no stored fee and no prior earning means pay cannot be derived. Do
-    // not invent a flat amount — refuse the accept so dispatch can fix the
-    // order instead of silently mispaying the rider.
+    // P18: no frozen earning and no computable distance means pay cannot be derived.
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
 
@@ -638,9 +644,10 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     // so round here or PostgREST rejects the cast ("invalid input syntax").
     updateData.distance_km = distanceKm;
     updateData.duration_seconds = Math.round(durationSeconds);
-    updateData.rider_earning = earning;
-  } else {
-    // No computable distance: preserve the prior earning resolved above.
+    if (frozenEarning === null) {
+      updateData.rider_earning = earning;
+    }
+  } else if (frozenEarning === null) {
     updateData.rider_earning = earning;
   }
 
@@ -1008,15 +1015,14 @@ export async function markOrderAsDeliveredRider(
     }
   }
 
-  // S2-05: pay is the order's stored delivery fee, exactly what the customer
-  // was charged. Only a legacy row whose fee is null falls back to its stored
-  // earning. The RPC recomputes this same rule; the action refuses early so the
-  // rider sees an actionable message instead of an opaque RPC failure.
-  const storedFee = order.delivery_fee != null ? Number(order.delivery_fee) : null;
+  // #148: prefer the frozen rider_earning stored at placement; only a legacy
+  // row with null/0 rider_earning falls back to its stored delivery_fee.
+  // Matches deliver_order SQL RPC priority.
   const storedEarning = order.rider_earning != null ? Number(order.rider_earning) : null;
-  const deliveryEarning = storedFee != null && Number.isFinite(storedFee) && storedFee > 0
-    ? storedFee
-    : (storedEarning != null && Number.isFinite(storedEarning) && storedEarning > 0 ? storedEarning : null);
+  const storedFee = order.delivery_fee != null ? Number(order.delivery_fee) : null;
+  const deliveryEarning = storedEarning != null && Number.isFinite(storedEarning) && storedEarning > 0
+    ? storedEarning
+    : (storedFee != null && Number.isFinite(storedFee) && storedFee > 0 ? storedFee : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
@@ -1758,7 +1764,7 @@ export async function getOffersForRider(
 
     const { data: candidatesRaw, error: candErr } = await supabaseAdmin
       .from('orders')
-      .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at')
+      .select('id, lat, lng, distance_km, duration_seconds, prep_deadline, order_status, created_at, rapido_booked_at, rider_earning')
       .eq('restaurant_id', tenantId)
       .is('rider_id', null)
       .is('rapido_booked_at', null)
@@ -1769,6 +1775,17 @@ export async function getOffersForRider(
       logger.error('getOffersForRider candidate fetch failed:', candErr);
       return { success: false, error: candErr.message };
     }
+
+    let candidates = ((candidatesRaw as unknown as OrderRecord[]) || []).filter(o => !isOrderStale(o as unknown as { prep_deadline?: string | null; created_at?: string | null }));
+    candidates = candidates.filter(o => (o as unknown as { lat: number | null; lng: number | null }).lat != null && (o as unknown as { lat: number | null; lng: number | null }).lng != null);
+    candidates = candidates.filter(o => (o as unknown as { rapido_booked_at?: string | null }).rapido_booked_at == null);
+
+    const needsPayoutFallback = candidates.some(
+      (c) =>
+        (c as unknown as { rider_earning?: number | null; distance_km?: number | null }).rider_earning == null &&
+        typeof (c as unknown as { distance_km?: number | null }).distance_km === 'number',
+    );
+    const offerPayoutConfig = needsPayoutFallback ? await getRiderPayoutConfig(tenantId) : null;
 
     const projectOfferForRider = (order: Record<string, unknown>) => {
       const proj: Record<string, unknown> = {
@@ -1783,12 +1800,13 @@ export async function getOffersForRider(
       if (order.distance_km !== undefined) proj.distance_km = order.distance_km;
       if (order.duration_seconds !== undefined) proj.duration_seconds = order.duration_seconds;
       if (order.pickup_area !== undefined) proj.pickup_area = order.pickup_area;
+      if (order.rider_earning != null && Number.isFinite(Number(order.rider_earning))) {
+        proj.rider_earning = Number(order.rider_earning);
+      } else if (typeof order.distance_km === 'number' && offerPayoutConfig) {
+        proj.rider_earning = calculateRiderPayout(order.distance_km, offerPayoutConfig);
+      }
       return proj;
     };
-
-    let candidates = ((candidatesRaw as unknown as OrderRecord[]) || []).filter(o => !isOrderStale(o as unknown as { prep_deadline?: string | null; created_at?: string | null }));
-    candidates = candidates.filter(o => (o as unknown as { lat: number | null; lng: number | null }).lat != null && (o as unknown as { lat: number | null; lng: number | null }).lng != null);
-    candidates = candidates.filter(o => (o as unknown as { rapido_booked_at?: string | null }).rapido_booked_at == null);
 
     // tenantDb adds the restaurant_id predicate; the rider id narrows it to
     // this rider's own rejections at the active tenant.

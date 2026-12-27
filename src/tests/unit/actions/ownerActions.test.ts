@@ -59,8 +59,6 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
     perKmRate: 12,
   }),
 }));
@@ -109,7 +107,7 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -1466,7 +1464,9 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: '2026-05-31T10:00:00.000Z',
       food_ready_at: null,
-      delivery_fee: 24,
+      delivery_fee: 99,
+      rider_earning: 24,
+      rider_base_pay: 24,
       eta_minutes: 10,
       restaurant_id: 'tenant-1',
     };
@@ -1482,7 +1482,9 @@ describe('ownerActions', () => {
       prep_deadline: '2099-01-01T00:00:00.000Z',
       rider_accepted_at: null,
       food_ready_at: null,
-      delivery_fee: 36,
+      delivery_fee: 99,
+      rider_earning: 36,
+      rider_base_pay: 36,
       eta_minutes: 12,
       restaurant_id: 'tenant-1',
     };
@@ -2005,6 +2007,64 @@ describe('ownerActions', () => {
     });
   });
 
+  describe('updateRiderBaseRate (#148)', () => {
+    it('rejects a non-admin session without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
+      await expect(updateRiderBaseRate(15)).resolves.toEqual({ success: false, error: 'Unauthorized' });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('rejects a zero, negative, fractional, or out-of-range rate', async () => {
+      await expect(updateRiderBaseRate(0)).resolves.toMatchObject({ success: false });
+      await expect(updateRiderBaseRate(-1)).resolves.toMatchObject({ success: false });
+      await expect(updateRiderBaseRate(12.5)).resolves.toMatchObject({ success: false });
+      await expect(updateRiderBaseRate(1001)).resolves.toMatchObject({ success: false });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('writes rider_base_rate_per_km to the path tenant only without touching delivery_rate_per_km or app_settings', async () => {
+      await expect(updateRiderBaseRate(16)).resolves.toEqual({
+        success: true,
+        data: { ratePerKm: 16 },
+      });
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({
+          restaurant_id: 'tenant-1',
+          rider_base_rate_per_km: 16,
+          updated_at: expect.any(String),
+        }),
+        'restaurant_id',
+      );
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ delivery_rate_per_km: expect.anything() }),
+        expect.anything(),
+      );
+      expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+    });
+
+    it('getRestaurantSettings selects and returns rider_base_rate_per_km', async () => {
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValueOnce({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+      });
+      mocks.mockSingle.mockResolvedValueOnce({ data: { id: 1 }, error: null });
+      tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
+        data: { delivery_rate_per_km: 18, rider_base_rate_per_km: 14 },
+        error: null,
+      });
+
+      const res = await getRestaurantSettings();
+      expect(res.success).toBe(true);
+      expect(res.data).toMatchObject({
+        delivery_rate_per_km: 18,
+        rider_base_rate_per_km: 14,
+      });
+    });
+  });
+
   describe('updateCancellationPolicy + updateMinOrderAmount', () => {
     it('rejects a non-admin session', async () => {
       mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
@@ -2276,7 +2336,9 @@ describe('ownerActions', () => {
       distance_km: 1.5,
       duration_seconds: 300,
       prep_deadline: '2099-01-01T00:00:00.000Z',
-      delivery_fee: 24,
+      delivery_fee: 99,
+      rider_earning: 24,
+      rider_base_pay: 24,
       eta_minutes: 10,
       restaurant_id: 'tenant-1',
     };
@@ -2291,7 +2353,9 @@ describe('ownerActions', () => {
       distance_km: 2.2,
       duration_seconds: 480,
       prep_deadline: '2099-01-01T00:00:00.000Z',
-      delivery_fee: 36,
+      delivery_fee: 99,
+      rider_earning: 36,
+      rider_base_pay: 36,
       eta_minutes: 12,
       restaurant_id: 'tenant-1',
     };
@@ -2768,6 +2832,16 @@ describe('ownerActions', () => {
       expect(result.success).toBe(false);
       expect(result.error).toBe('Batch: deliver stop 1 first');
       expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('prefers rider_earning over delivery_fee when both are present', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: {} });
+      mocks.mockFrom.mockReturnValueOnce(overrideFetch({ ...baseOrder, rider_earning: 36, delivery_fee: null }));
+      mocks.mockRpc.mockResolvedValueOnce({ error: null });
+
+      const result = await ownerConfirmDelivery(ORDER_ID, 'rider stuck at door');
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc).toHaveBeenCalledWith('deliver_order', expect.objectContaining({ p_order_id: ORDER_ID }));
     });
 
     it('no distance → no payable earning → actionable refusal, no credit', async () => {

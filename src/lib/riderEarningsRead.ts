@@ -256,7 +256,7 @@ export async function readRiderEarningsHistory(
     notes: string | null;
   } | null;
 
-  const payoutConfig = await getRiderPayoutConfig();
+  const payoutConfig = await getRiderPayoutConfig(tenantId);
 
   const deliveredByDate = new Map<string, RiderDeliveredRow[]>();
   for (const row of delivered) {

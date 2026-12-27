@@ -4,6 +4,8 @@ import { findLostBatchPairs, type BatchableOrder, type LatLng } from '@/lib/batc
 import { getRestoCoordinates } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { RETURN_PENALTY_WINDOW_DAYS } from '@/lib/cancellation';
+import { calculateRiderPayout, resolveOrderBasePay } from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 export interface BatchRecommendationResult {
   kind: 'combine';
@@ -45,13 +47,14 @@ export interface BatchOrderRow {
   prep_deadline: string | null;
   rider_accepted_at: string | null;
   food_ready_at: string | null;
-  delivery_fee: number | null;
+  rider_earning: number | null;
+  rider_base_pay?: number | null;
   eta_minutes: number | null;
   restaurant_id?: string | null;
 }
 
 export const BATCH_ORDER_COLS =
-  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, delivery_fee, eta_minutes, restaurant_id';
+  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, rider_earning, rider_base_pay, eta_minutes, restaurant_id';
 
 export function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
   return {
@@ -317,15 +320,35 @@ export async function readLostBatchAlerts(
     );
 
     const alerts: LostBatchAlert[] = [];
+    const payoutCache = new Map<string, Awaited<ReturnType<typeof getRiderPayoutConfig>>>();
+    const resolveStopPay = async (row: BatchOrderRow | undefined): Promise<number> => {
+      if (!row) return 0;
+      const stored = resolveOrderBasePay({
+        rider_base_pay: row.rider_base_pay,
+        rider_earning: row.rider_earning,
+      });
+      if (stored !== null) return stored;
+      if (row.distance_km != null && Number.isFinite(Number(row.distance_km))) {
+        const key = row.restaurant_id ?? tenantId ?? '';
+        let cfg = payoutCache.get(key);
+        if (!cfg) {
+          cfg = await getRiderPayoutConfig(key || null);
+          payoutCache.set(key, cfg);
+        }
+        return calculateRiderPayout(Number(row.distance_km), cfg);
+      }
+      return 0;
+    };
+
     for (const p of pairs) {
       const verdict = verdicts.get(p.key);
       if (!verdict || !verdict.feasible) continue;
       const riderId = riderByPairKey.get(p.key)!;
       const rowA = heldRowById.get(p.orderA.id);
       const rowB = heldRowById.get(p.orderB.id);
-      // S2-10: each stop pays its own stored delivery fee — no slab formula.
-      const feeA = Number(rowA?.delivery_fee ?? 0);
-      const feeB = Number(rowB?.delivery_fee ?? 0);
+      // #148: each stop pays its own frozen rider base pay / rider config, never delivery_fee.
+      const soloA = await resolveStopPay(rowA);
+      const soloB = await resolveStopPay(rowB);
       alerts.push({
         kind: 'merge',
         riderId,
@@ -333,9 +356,9 @@ export async function readLostBatchAlerts(
         orderAId: p.orderA.id,
         orderBId: p.orderB.id,
         tripKm: Math.round(verdict.tripKm * 100) / 100,
-        soloA: Number.isFinite(feeA) ? feeA : 0,
-        soloB: Number.isFinite(feeB) ? feeB : 0,
-        tripEarning: (Number.isFinite(feeA) ? feeA : 0) + (Number.isFinite(feeB) ? feeB : 0),
+        soloA,
+        soloB,
+        tripEarning: soloA + soloB,
       });
     }
     return { success: true, data: alerts };
