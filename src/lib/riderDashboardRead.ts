@@ -1,7 +1,11 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
 import { pickActiveRiderMembership } from '@/lib/riderMembership';
-import { computeSettlementBreakdown } from '@/lib/riderPayout';
+import {
+  DEFAULT_RIDER_PAYOUT,
+  computeSettlementBreakdown,
+  type RiderPayoutConfig,
+} from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { tenantDb } from '@/lib/tenantDb';
 import { withTimeout } from '@/lib/withTimeout';
@@ -160,7 +164,7 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
   const needsPayoutFallback = weekDelivered.some(
     (o) => o.rider_earning == null && o.distance_km != null,
   );
-  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig() : undefined;
+  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig(tenantId) : undefined;
 
   const weekBreakdown = computeSettlementBreakdown(
     weekDelivered,
@@ -331,6 +335,7 @@ export interface RiderDashboardData {
   activeOrders?: Record<string, unknown>[];
   pendingReturns?: RiderPendingReturn[];
   penaltyNotice?: { count: number; total: number } | null;
+  payoutConfig?: RiderPayoutConfig;
   authExpired?: boolean;
   error?: string;
 }
@@ -356,10 +361,11 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
       activeOrders: [],
       pendingReturns: [],
       penaltyNotice: null,
+      payoutConfig: { ...DEFAULT_RIDER_PAYOUT },
     };
   }
 
-  const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult] =
+  const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult, payoutConfigResult] =
     await Promise.allSettled([
       withTimeout(computeRiderStats(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
       withTimeout(fetchActiveOrders(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
@@ -369,6 +375,7 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
         RIDER_DB_TIMEOUT_MS,
         'rider week returns',
       ),
+      withTimeout(getRiderPayoutConfig(tenantId), RIDER_DB_TIMEOUT_MS, 'rider payout config'),
     ]);
 
   if (weekReturnsResult.status === 'rejected') {
@@ -390,6 +397,8 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
       activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined,
     pendingReturns:
       pendingReturnsResult.status === 'fulfilled' ? pendingReturnsResult.value : undefined,
+    payoutConfig:
+      payoutConfigResult.status === 'fulfilled' ? payoutConfigResult.value : { ...DEFAULT_RIDER_PAYOUT },
     penaltyNotice: weekReturnsOk
       ? penalized.length > 0
         ? {

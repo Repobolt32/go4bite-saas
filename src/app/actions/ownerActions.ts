@@ -35,7 +35,13 @@ import { readOrderPickupCode, readRiderInfoById } from '@/lib/ownerOrderDetailsR
 import { pickActiveRiderMembership } from '@/lib/riderMembership';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
-import { computeSettlementBreakdown, hasSettlementActivity } from '@/lib/riderPayout';
+import {
+  calculateRiderPayout,
+  computeSettlementBreakdown,
+  hasSettlementActivity,
+  resolveOrderBasePay,
+  validateRiderPayoutConfig,
+} from '@/lib/riderPayout';
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
 import { getRequestTenant, resolveOrderTenant } from '@/lib/requestTenant';
 import { tenantDb, type TenantInsert } from '@/lib/tenantDb';
@@ -156,7 +162,7 @@ export async function getRestaurantSettings() {
       ? tenantDb(requestTenant.tenant.id)
           .select(
             'restaurant_settings_v2',
-            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
+            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
           )
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -173,6 +179,7 @@ export async function getRestaurantSettings() {
     cancellation_fee?: number | null;
     min_order_amount?: number | null;
     delivery_rate_per_km?: number | null;
+    rider_base_rate_per_km?: number | null;
     open_time?: string | null;
     close_time?: string | null;
     prep_time_minutes?: number | null;
@@ -188,6 +195,7 @@ export async function getRestaurantSettings() {
         cancellation_fee: v2.cancellation_fee,
         min_order_amount: v2.min_order_amount,
         delivery_rate_per_km: v2.delivery_rate_per_km,
+        rider_base_rate_per_km: v2.rider_base_rate_per_km,
         open_time: v2.open_time,
         close_time: v2.close_time,
         prep_time_minutes: v2.prep_time_minutes,
@@ -908,14 +916,14 @@ export async function ownerConfirmDelivery(orderId: string, reason: string) {
     }
   }
 
-  // S2-05: pay is the order's stored delivery fee — exactly what the customer
-  // was charged. Only a legacy null-fee row falls back to its stored earning.
-  // The RPC recomputes the same rule; this early check gives a clear message.
-  const storedFee = order.delivery_fee != null ? Number(order.delivery_fee) : null;
+  // #148: prefer the frozen rider_earning stored at placement; only a legacy
+  // row with null/0 rider_earning falls back to its stored delivery_fee.
+  // Matches deliver_order SQL RPC priority.
   const storedEarning = order.rider_earning != null ? Number(order.rider_earning) : null;
-  const deliveryEarning = storedFee != null && Number.isFinite(storedFee) && storedFee > 0
-    ? storedFee
-    : (storedEarning != null && Number.isFinite(storedEarning) && storedEarning > 0 ? storedEarning : null);
+  const storedFee = order.delivery_fee != null ? Number(order.delivery_fee) : null;
+  const deliveryEarning = storedEarning != null && Number.isFinite(storedEarning) && storedEarning > 0
+    ? storedEarning
+    : (storedFee != null && Number.isFinite(storedFee) && storedFee > 0 ? storedFee : null);
   if (deliveryEarning == null) {
     return { success: false, error: 'Delivery pay unavailable — ask the owner to re-dispatch this order' };
   }
@@ -1058,6 +1066,48 @@ export async function getBatchRecommendations(): Promise<{
  * guess), prices the trip per §11, and joins atomically via join_batch.
  * Spec: batch_todo.md §9.1.
  */
+async function resolveBatchStopEarnings(
+  firstRow: { rider_base_pay?: number | null; rider_earning?: number | null; distance_km?: number | null },
+  secondRow: { rider_base_pay?: number | null; rider_earning?: number | null; distance_km?: number | null },
+  tenantId: string,
+): Promise<
+  | { ok: true; earningFirstStop: number; earningSecondStop: number; tripDead: 0 }
+  | { ok: false; error: string }
+> {
+  let firstPay = resolveOrderBasePay({
+    rider_base_pay: firstRow.rider_base_pay,
+    rider_earning: firstRow.rider_earning,
+  });
+  let secondPay = resolveOrderBasePay({
+    rider_base_pay: secondRow.rider_base_pay,
+    rider_earning: secondRow.rider_earning,
+  });
+  if (firstPay === null || secondPay === null) {
+    const payoutConfig = await getRiderPayoutConfig(tenantId);
+    if (firstPay === null && firstRow.distance_km != null && Number.isFinite(Number(firstRow.distance_km))) {
+      firstPay = calculateRiderPayout(Number(firstRow.distance_km), payoutConfig);
+    }
+    if (secondPay === null && secondRow.distance_km != null && Number.isFinite(Number(secondRow.distance_km))) {
+      secondPay = calculateRiderPayout(Number(secondRow.distance_km), payoutConfig);
+    }
+  }
+  if (
+    firstPay === null ||
+    secondPay === null ||
+    !Number.isFinite(firstPay) ||
+    !Number.isFinite(secondPay) ||
+    firstPay < 0 ||
+    secondPay < 0
+  ) {
+    return { ok: false, error: 'Rider base pay unavailable for a stop — refresh and try again' };
+  }
+  const { feeA: earningFirstStop, feeB: earningSecondStop, tripDeadMiles: tripDead } = priceTrip(
+    firstPay,
+    secondPay,
+  );
+  return { ok: true, earningFirstStop, earningSecondStop, tripDead };
+}
+
 export async function combineAndDispatch(orderAId: string, orderBId: string) {
   try {
     const auth = await verifyAdminSession();
@@ -1212,24 +1262,13 @@ export async function combineAndDispatch(orderAId: string, orderBId: string) {
     if (!isDelayBatchable(batchedEtaMinEffective, soloEtaMin, promiseMin)) {
       return { success: false, error: 'Combine blocked: stop-2 would miss its promise' };
     }
-    // S2-10: each stop earns its own stored delivery fee (the fee checkout
-    // charged the customer). No trip discount, no dead-mile term.
-    const firstFee = Number(firstRow.delivery_fee);
-    const secondFee = Number(secondRow.delivery_fee);
-    if (
-      firstRow.delivery_fee == null ||
-      secondRow.delivery_fee == null ||
-      !Number.isFinite(firstFee) ||
-      !Number.isFinite(secondFee) ||
-      firstFee < 0 ||
-      secondFee < 0
-    ) {
-      return { success: false, error: 'Delivery fee unavailable for a stop — refresh and try again' };
+    // #148: each stop earns its own frozen rider_base_pay (or legacy
+    // rider_earning / tenant rider config fallback), never delivery_fee.
+    const batchPay = await resolveBatchStopEarnings(firstRow, secondRow, batchTenantId);
+    if (!batchPay.ok) {
+      return { success: false, error: batchPay.error };
     }
-    const { feeA: earningFirstStop, feeB: earningSecondStop, tripDeadMiles: tripDead } = priceTrip(
-      firstFee,
-      secondFee,
-    );
+    const { earningFirstStop, earningSecondStop, tripDead } = batchPay;
 
     // The combine rewrites stop-2's ETA to the batched trip. Keep the solo
     // values on the batch audit row so a pre-dispatch cancellation can restore
@@ -1516,24 +1555,13 @@ export async function combineHeldPair(orderAId: string, orderBId: string) {
     if (!isDelayBatchable(batchedEtaMinEffective, soloEtaMin, promiseMin)) {
       return { success: false, error: 'Merge blocked: stop-2 would miss its promise' };
     }
-    // S2-10: each stop earns its own stored delivery fee (the fee checkout
-    // charged the customer). No trip discount, no dead-mile term.
-    const firstFee = Number(firstRow.delivery_fee);
-    const secondFee = Number(secondRow.delivery_fee);
-    if (
-      firstRow.delivery_fee == null ||
-      secondRow.delivery_fee == null ||
-      !Number.isFinite(firstFee) ||
-      !Number.isFinite(secondFee) ||
-      firstFee < 0 ||
-      secondFee < 0
-    ) {
-      return { success: false, error: 'Delivery fee unavailable for a stop — refresh and try again' };
+    // #148: each stop earns its own frozen rider_base_pay (or legacy
+    // rider_earning / tenant rider config fallback), never delivery_fee.
+    const batchPay = await resolveBatchStopEarnings(firstRow, secondRow, batchTenantId);
+    if (!batchPay.ok) {
+      return { success: false, error: batchPay.error };
     }
-    const { feeA: earningFirstStop, feeB: earningSecondStop, tripDeadMiles: tripDead } = priceTrip(
-      firstFee,
-      secondFee,
-    );
+    const { earningFirstStop, earningSecondStop, tripDead } = batchPay;
 
     const soloEtaSnapshot =
       secondRow.duration_seconds != null || secondRow.eta_minutes != null
@@ -1775,6 +1803,48 @@ export async function updateDeliveryRate(
   return { success: true, data: { ratePerKm: parsed } };
 }
 
+/**
+ * #148: persist the owner's per-started-kilometre rider base payout rate for
+ * the path tenant, independently of customer delivery_rate_per_km.
+ */
+export async function updateRiderBaseRate(
+  ratePerKm: number,
+): Promise<
+  | { success: true; data: { ratePerKm: number } }
+  | { success: false; error: string }
+> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  const parsed = Number(ratePerKm);
+  const validationError = validateRiderPayoutConfig({ perKmRate: parsed });
+  if (validationError) {
+    return { success: false, error: validationError };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      rider_base_rate_per_km: parsed,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error('Failed to save rider base rate:', error);
+    return { success: false, error: 'Failed to save rider base rate' };
+  }
+  revalidateTag('settings', { expire: 0 });
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/rider/dashboard');
+  return { success: true, data: { ratePerKm: parsed } };
+}
+
 export async function updateMinOrderAmount(minAmount: number) {
   return updateNumericRestaurantSetting(
     'min_order_amount',
@@ -1987,7 +2057,7 @@ export async function getWeeklyRiderPayouts() {
       .select('order_returns', 'rider_id, status, penalty_amount')
       .in('status', ['returned', 'force_closed'])
       .gte('confirmed_at', mondayIso),
-    getRiderPayoutConfig(),
+    getRiderPayoutConfig(tenantRes.tenantId),
   ]);
 
   if (cancelledRes.error) {

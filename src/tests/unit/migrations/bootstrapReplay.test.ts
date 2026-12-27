@@ -1400,6 +1400,161 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
             AND p.pronargs = 2`,
       );
       expect(settlementDescription.rows[0]?.description).toMatch(/LEGACY-ONLY/i);
+
+      // -------------------------------------------------------------------
+      // #148 (B1): Tenant rider base pay split, frozen at placement
+      // -------------------------------------------------------------------
+      // 1. restaurant_settings_v2.rider_base_rate_per_km exists, defaults 12,
+      //    enforces CHECK (1..1000), and backfilled from delivery_rate_per_km.
+      const settingsCols = await client.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'restaurant_settings_v2'
+            AND column_name = 'rider_base_rate_per_km'`,
+      );
+      expect(settingsCols.rows).toHaveLength(1);
+
+      const settlementCols = await client.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'rider_settlements'
+            AND column_name IN ('delivered_base_pay', 'delivered_return_pay', 'delivered_peak_pay')`,
+      );
+      expect(settlementCols.rows.map((r) => r.column_name).sort()).toEqual([
+        'delivered_base_pay',
+        'delivered_peak_pay',
+        'delivered_return_pay',
+      ]);
+
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2 SET rider_base_rate_per_km = 0 WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2 SET rider_base_rate_per_km = 1001 WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+
+      // 2. create_order_with_items persists rider_earning and rider_base_pay independently of delivery_fee.
+      const b1OrderId = (
+        await client.query<{ id: string }>(
+          'SELECT public.create_order_with_items($1::jsonb, $2::jsonb, $3::uuid) AS id',
+          [
+            JSON.stringify({
+              customer_name: 'B1 Customer',
+              customer_phone: '9000004001',
+              delivery_address: 'B1 Lane',
+              items: [{ name: 'Idli', price: 100, quantity: 1 }],
+              total_amount: 148,
+              delivery_fee: 48,
+              rider_earning: 36,
+              rider_base_pay: 36,
+              payment_method: 'online',
+              payment_status: 'paid',
+              order_status: 'created',
+              lat: 24.79,
+              lng: 85.01,
+              distance_km: 3,
+            }),
+            JSON.stringify([{ price_at_order: 100, quantity: 1 }]),
+            tA,
+          ],
+        )
+      ).rows[0].id;
+
+      const b1Created = await client.query<{
+        delivery_fee: string;
+        rider_earning: string;
+        rider_base_pay: string;
+      }>(
+        'SELECT delivery_fee, rider_earning, rider_base_pay FROM public.orders WHERE id = $1',
+        [b1OrderId],
+      );
+      expect(Number(b1Created.rows[0].delivery_fee)).toBe(48);
+      expect(Number(b1Created.rows[0].rider_earning)).toBe(36);
+      expect(Number(b1Created.rows[0].rider_base_pay)).toBe(36);
+
+      // 3. deliver_order prefers frozen rider_earning (36) over delivery_fee (48).
+      const b1Rider = (
+        await client.query<{ id: string }>(
+          "INSERT INTO public.riders (username, phone, password_hash, name, is_active, is_online, total_earnings) VALUES ('b1rider881', '9999900881', 'hash', 'B1 Rider', true, true, 0) RETURNING id",
+        )
+      ).rows[0].id;
+      await client.query(
+        `INSERT INTO public.rider_memberships (rider_id, restaurant_id, status) VALUES ($1, $2, 'active')`,
+        [b1Rider, tA],
+      );
+      await client.query(
+        `UPDATE public.orders
+            SET rider_id = $2, order_status = 'out_for_delivery', pickup_otp_verified_at = now(), delivery_code_required = false
+          WHERE id = $1`,
+        [b1OrderId, b1Rider],
+      );
+      await client.query(
+        'SELECT public.deliver_order($1::uuid, $2::uuid, $3::uuid, NULL::text, NULL::text)',
+        [tA, b1OrderId, b1Rider],
+      );
+
+      const riderAfterDeliver = await client.query<{ total_earnings: string }>(
+        'SELECT total_earnings FROM public.riders WHERE id = $1',
+        [b1Rider],
+      );
+      expect(Number(riderAfterDeliver.rows[0].total_earnings)).toBe(36);
+
+      // 4. deliver_order_leave_at_door prefers frozen rider_earning (30) over delivery_fee (55).
+      const b1LeaveOrderId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id, rider_earning, rider_base_pay,
+              lat, lng, restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('B1 Leave', '9000004002', 'Addr', '[]'::jsonb, 555, 55, 'online', 'paid',
+                   'out_for_delivery', $1, 30, 30, 24.79, 85.01, $2, now(), false)
+           RETURNING id`,
+          [b1Rider, tA],
+        )
+      ).rows[0].id;
+      await client.query('SELECT public.deliver_order_leave_at_door($1, $2, $3, 24.79, 85.01)', [
+        tA,
+        b1LeaveOrderId,
+        b1Rider,
+      ]);
+      const riderAfterLeave = await client.query<{ total_earnings: string }>(
+        'SELECT total_earnings FROM public.riders WHERE id = $1',
+        [b1Rider],
+      );
+      expect(Number(riderAfterLeave.rows[0].total_earnings)).toBe(66);
+
+      // 5. resolve_customer_unreachable prefers rider_base_pay (28) over delivery_fee (60).
+      const b1UnreachOrderId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id, rider_earning, rider_base_pay,
+              lat, lng, restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('B1 Unreach', '9000004003', 'Addr', '[]'::jsonb, 560, 60, 'online', 'paid',
+                   'out_for_delivery', $1, 28, 28, 24.79, 85.01, $2, now(), false)
+           RETURNING id`,
+          [b1Rider, tA],
+        )
+      ).rows[0].id;
+      const b1UnreachRes = await client.query<{ outcome: string; rider_earning: string }>(
+        `SELECT outcome, rider_earning FROM public.resolve_customer_unreachable(
+           $1, $2, $3, 'owner', 'owner_resolved', 'unreachable', 'no answer', 560, 0, now(), false, false
+         )`,
+        [tA, b1UnreachOrderId, b1Rider],
+      );
+      expect(b1UnreachRes.rows[0]?.outcome).toBe('cancelled');
+      expect(Number(b1UnreachRes.rows[0]?.rider_earning)).toBe(28);
+      const b1UnreachRow = await client.query<{ rider_earning: string }>(
+        'SELECT rider_earning FROM public.orders WHERE id = $1',
+        [b1UnreachOrderId],
+      );
+      expect(Number(b1UnreachRow.rows[0]?.rider_earning)).toBe(28);
     } finally {
       await pg.stop();
     }

@@ -83,8 +83,6 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
     perKmRate: 12,
   }),
 }));
@@ -711,14 +709,12 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(true);
       expect((result as unknown as AcceptOrderSuccess).distanceKm).toBe(5.2);
-      // S2-02: earning is the stored order fee, not a recomputed payout.
-      expect((result as unknown as AcceptOrderSuccess).earning).toBe(63);
+      // #148: computes from tenant rider payout config when rider_earning is null, never delivery_fee (ceil(5.2)*12 = 72)
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(72);
     });
 
-    it('S2-02: earning equals the stored delivery fee, never a recomputed payout', async () => {
-      // ₹77 is not what the old payout formula would derive from 5.2 km
-      // (ceil(12 × 5.2) = 63); the stored fee must win.
-      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, rider_earning: null, delivery_fee: 77 };
+    it('#148: preserves frozen rider_earning without overwriting it or reading delivery_fee', async () => {
+      const mockOrder = { distance_km: 5.2, duration_seconds: 600, lat: 24.79, lng: 85.01, rider_earning: 54, delivery_fee: 99 };
       const mockRider = { phone: '8888888888', is_online: true };
       let capturedUpdate: Record<string, unknown> | null = null;
 
@@ -740,8 +736,8 @@ describe('riderActions', () => {
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(true);
-      expect((result as unknown as AcceptOrderSuccess).earning).toBe(77);
-      expect((capturedUpdate as unknown as { rider_earning: number }).rider_earning).toBe(77);
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(54);
+      expect(capturedUpdate).not.toHaveProperty('rider_earning');
     });
 
     it('should use estimateRoadRoute when distance_km is missing (zero Google calls)', async () => {
@@ -780,7 +776,7 @@ describe('riderActions', () => {
       const est = estimateRoadRoute({ lat: 24.79, lng: 85.01 }, { lat: 24.79, lng: 85.01 });
       expect((result as unknown as AcceptOrderSuccess).distanceKm).toBeCloseTo(est.distanceKm, 2);
       expect((result as unknown as AcceptOrderSuccess).durationSeconds).toBeCloseTo(est.durationSeconds, 0);
-      expect((result as unknown as AcceptOrderSuccess).earning).toBe(24);
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(20); // 0 km floored to ₹20 via tenant rider config
       // second accept within TTL reuses same estimate without extra Google
       expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
     });
@@ -823,7 +819,7 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(true);
       expect((result as unknown as AcceptOrderSuccess).earning).toBe(55);
-      expect((capturedUpdate as unknown as { rider_earning: number }).rider_earning).toBe(55);
+      expect((capturedUpdate as Record<string, unknown>)).not.toHaveProperty('rider_earning');
       expect((capturedUpdate as Record<string, unknown>)).not.toHaveProperty('distance_km');
     });
 
@@ -996,9 +992,13 @@ describe('riderActions', () => {
       expect(result.success).toBe(true);
       expect(distanceMocks.getGoogleMapsRouteData).not.toHaveBeenCalled();
       const est = estimateRoadRoute({ lat: 24.79, lng: 85.01 }, { lat: 24.8, lng: 85.0 });
-      // No stored delivery_fee on this legacy row, so the prior earning is kept.
+      // Frozen rider_earning is preserved without overwriting it in the update payload.
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(60);
       expect(updateMock).toHaveBeenCalledWith(
-        expect.objectContaining({ rider_earning: 60, distance_km: expect.any(Number), duration_seconds: expect.any(Number) }),
+        expect.objectContaining({ distance_km: expect.any(Number), duration_seconds: expect.any(Number) }),
+      );
+      expect(updateMock).toHaveBeenCalledWith(
+        expect.not.objectContaining({ rider_earning: expect.anything() }),
       );
       expect(est.distanceKm).toBeGreaterThan(0);
     });
@@ -1030,8 +1030,9 @@ describe('riderActions', () => {
       const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(result.success).toBe(true);
+      expect((result as unknown as AcceptOrderSuccess).earning).toBe(60);
       expect(updateMock).toHaveBeenCalledWith(
-        expect.objectContaining({ rider_earning: 60 }),
+        expect.not.objectContaining({ rider_earning: expect.anything() }),
       );
       expect(updateMock).toHaveBeenCalledWith(
         expect.not.objectContaining({ distance_km: expect.anything() }),
@@ -1896,9 +1897,9 @@ describe('riderActions', () => {
       const result = await getRiderStats(VALID_RIDER_ID, 'valid_token');
 
       expect(result.weekDeliveries).toBe(2);
-      expect(result.weekEarnings).toBe(81);
+      expect(result.weekEarnings).toBe(77); // 3.0 km * 12 + 41
       expect(result.todayDeliveries).toBe(2);
-      expect(result.todayEarnings).toBe(81);
+      expect(result.todayEarnings).toBe(77);
       expect(result.todayDistanceKm).toBe(5);
     });
 
@@ -2348,7 +2349,7 @@ describe('riderActions', () => {
         deliveredRows,
         cancelledRows,
         returnRows,
-        { upTo2Km: 30, upTo3_5Km: 40, perKmRate: 12 },
+        { perKmRate: 12 },
       );
 
       mocks.mockFrom
@@ -2615,10 +2616,10 @@ describe('riderActions', () => {
       expect(result.data).toEqual([]);
     });
 
-    it('0 active → all candidates (non-stale, with lat/lng)', async () => {
+    it('0 active → all candidates (non-stale, with lat/lng) including projected rider_earning', async () => {
       const candidates = [
-        { id: '77777777-7777-7777-7777-777777777777', order_status: 'preparing', rider_id: null, lat: 24.79, lng: 85.01, distance_km: 2, prep_deadline: null, created_at: new Date().toISOString() },
-        { id: '88888888-8888-8888-8888-888888888888', order_status: 'ready', rider_id: null, lat: 24.79, lng: 85.02, distance_km: 3, prep_deadline: null, created_at: new Date().toISOString() },
+        { id: '77777777-7777-7777-7777-777777777777', order_status: 'preparing', rider_id: null, lat: 24.79, lng: 85.01, distance_km: 2, rider_earning: 30, prep_deadline: null, created_at: new Date().toISOString() },
+        { id: '88888888-8888-8888-8888-888888888888', order_status: 'ready', rider_id: null, lat: 24.79, lng: 85.02, distance_km: 3, rider_earning: null, prep_deadline: null, created_at: new Date().toISOString() },
       ];
       mocks.mockFrom
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, rider_memberships: [{ id: 'membership-a', restaurant_id: TENANT_A, status: 'active' }] }, error: null }) }) }) })
@@ -2630,6 +2631,8 @@ describe('riderActions', () => {
 
       expect(result.success).toBe(true);
       expect(result.data).toHaveLength(2);
+      expect((result.data![0] as unknown as { rider_earning?: number }).rider_earning).toBe(30);
+      expect((result.data![1] as unknown as { rider_earning?: number }).rider_earning).toBe(36);
     });
 
     it('1 active + non-batchable candidate → excluded', async () => {

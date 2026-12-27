@@ -28,8 +28,6 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
     perKmRate: 12,
   }),
 }));
@@ -76,7 +74,9 @@ const heldRowA = {
   prep_deadline: null,
   rider_accepted_at: '2026-05-31T10:00:00.000Z',
   food_ready_at: null,
-  delivery_fee: 24,
+  delivery_fee: 99,
+  rider_earning: 24,
+  rider_base_pay: 24,
   eta_minutes: 10,
   restaurant_id: 'tenant-1',
 };
@@ -92,7 +92,9 @@ const heldRowB = {
   prep_deadline: '2099-01-01T00:00:00.000Z',
   rider_accepted_at: null,
   food_ready_at: null,
-  delivery_fee: 36,
+  delivery_fee: 99,
+  rider_earning: 36,
+  rider_base_pay: 36,
   eta_minutes: 12,
   restaurant_id: 'tenant-1',
 };

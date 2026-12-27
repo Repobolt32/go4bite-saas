@@ -15,6 +15,12 @@ import { RazorpayPaymentCallback, VerifyPaymentResult } from '@/types/payment';
 import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from '@/lib/distanceRoutes';
 import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
+import {
+  calculateRiderPayout,
+  payoutConfigFromRow,
+  resolveOrderBasePay,
+} from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
 import { closePickupCode } from '@/lib/pickupCode';
 import { customerSessionAllowsOrder } from '@/lib/customerSession';
@@ -186,6 +192,7 @@ type ComputedOrderPricing =
       ok: true;
       serverTotal: number;
       deliveryFee: number;
+      riderBasePay: number;
       distanceKm: number;
       durationSeconds: number;
       routePolyline: string | null;
@@ -233,7 +240,7 @@ async function computeOrderPricing(
       tenant
         .select(
           'restaurant_settings_v2',
-          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km'
+          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km, rider_base_rate_per_km'
         )
         .maybeSingle(),
       legacySettingsPromise,
@@ -249,6 +256,10 @@ async function computeOrderPricing(
   if (profileError) {
     logger.error('[computeOrderPricing] restaurant_profile read error:', profileError);
     return { ok: false, error: 'Failed to read tax configuration' };
+  }
+  if (settingsRes.error) {
+    logger.error('[computeOrderPricing] restaurant_settings_v2 read error:', settingsRes.error);
+    return { ok: false, error: 'Failed to read delivery configuration' };
   }
   const profile = profileData as { tax_enabled?: boolean | null; gst_rate?: number | string | null } | null;
 
@@ -330,6 +341,7 @@ async function computeOrderPricing(
     delivery_enabled?: boolean | null;
     max_delivery_radius?: number | string | null;
     delivery_rate_per_km?: number | string | null;
+    rider_base_rate_per_km?: number | string | null;
   } | null;
 
   if (tenantSettings) {
@@ -350,6 +362,9 @@ async function computeOrderPricing(
   // singleton. `tenantSettings` already falls back to the legacy row only for
   // the deployment bridge; another tenant never inherits it.
   const feeConfig = deliveryFeeConfigFromRow(
+    tenantSettings as Record<string, unknown> | null,
+  );
+  const payoutConfig = payoutConfigFromRow(
     tenantSettings as Record<string, unknown> | null,
   );
 
@@ -409,6 +424,7 @@ async function computeOrderPricing(
   }
 
   let deliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
+  const riderBasePay = calculateRiderPayout(distanceKm, payoutConfig);
 
   // Enforce max delivery radius: the tenant's v2 radius wins; the global row is
   // the deployment-tenant fallback for pre-v2 deployments.
@@ -438,6 +454,7 @@ async function computeOrderPricing(
     ok: true,
     serverTotal: finalTotal,
     deliveryFee,
+    riderBasePay,
     distanceKm,
     durationSeconds,
     routePolyline,
@@ -705,6 +722,8 @@ export async function createOrder(input: OrderInput) {
       duration_seconds: pricing.durationSeconds,
       discount_amount: pricing.discountAmount,
       delivery_fee: pricing.deliveryFee,
+      rider_earning: pricing.riderBasePay,
+      rider_base_pay: pricing.riderBasePay,
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
       delivery_code_required: true,
@@ -1251,7 +1270,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     const { data: order, error: fetchError } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, accepted_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
+      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, accepted_at, rider_id, total_amount, items, delivery_fee, rider_earning, rider_base_pay, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
 
@@ -1372,22 +1391,21 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
     };
-    // S2-06 (ADR-0003/0005): a dispatched cancel pays the rider the order's
-    // delivery fee once. `rider_earning` is the settlement line the weekly
-    // payout reads, so persist the same stored fee checkout charged. Only
-    // overwrite it when a positive fee exists: `Number(null) === 0`, so the
-    // `!= null` branch is what protects a legacy row's known earning. A
-    // customer stage-2 cancel pays the rider nothing, so clear the earning
-    // accept stored — the settlement must not pay a trip that never started.
-    const deliveryFeeRupees = Number(order.delivery_fee);
-    if (
-      stage === 3 &&
-      order.rider_id &&
-      order.delivery_fee != null &&
-      Number.isFinite(deliveryFeeRupees) &&
-      deliveryFeeRupees > 0
-    ) {
-      updatePayload.rider_earning = deliveryFeeRupees;
+    // #148: stage-3 cancel pays the rider's frozen base pay (falling back to
+    // stored rider_earning for legacy rows, or tenant rider config if both are
+    // null) — never delivery_fee. Customer stage-2 cancel pays nothing.
+    if (stage === 3 && order.rider_id) {
+      let resolvedPay = resolveOrderBasePay({
+        rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
+        rider_earning: (order as { rider_earning?: number | null }).rider_earning,
+      });
+      if ((resolvedPay == null || resolvedPay <= 0) && order.distance_km != null) {
+        const payoutConfig = await getRiderPayoutConfig(order.restaurant_id);
+        resolvedPay = calculateRiderPayout(Number(order.distance_km), payoutConfig);
+      }
+      if (resolvedPay != null && Number.isFinite(resolvedPay) && resolvedPay > 0) {
+        updatePayload.rider_earning = resolvedPay;
+      }
     } else if (stage === 2 && order.rider_id) {
       updatePayload.rider_earning = 0;
     }

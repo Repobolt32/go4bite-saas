@@ -25,14 +25,6 @@ vi.mock('./OrderBroadcast', () => ({
   ),
 }));
 
-vi.mock('@/lib/riderPayout', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/riderPayout')>();
-  return {
-    ...actual,
-    calculateRiderPayout: (distanceKm: number) => (distanceKm <= 2 ? 30 : distanceKm <= 3.5 ? 40 : Math.ceil(12 * distanceKm)),
-  };
-});
-
 const defaultStats = {
   todayEarnings: 500,
   todayDeliveries: 3,

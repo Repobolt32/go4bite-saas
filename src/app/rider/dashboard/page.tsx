@@ -24,6 +24,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { readDashCache, writeDashCache, clearDashCache } from '@/lib/riderDashCache';
 import { hideRiderSplash } from '@/lib/capacitorSplash';
 import { TimeoutError, withAbortTimeout } from '@/lib/withTimeout';
+import { DEFAULT_RIDER_PAYOUT, type RiderPayoutConfig } from '@/lib/riderPayout';
 import type { RiderHistoryRow } from '@/lib/riderHistoryRead';
 
 interface RiderSession {
@@ -79,6 +80,7 @@ interface DashboardApiResponse {
   activeOrders?: ActiveOrder[];
   pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
   penaltyNotice?: { count: number; total: number } | null;
+  payoutConfig?: RiderPayoutConfig;
   authExpired?: boolean;
   error?: string;
 }
@@ -106,6 +108,7 @@ export default function RiderDashboardPage() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [penaltyNotice, setPenaltyNotice] = useState<{ count: number; total: number } | null>(null);
   const [penaltyDismissed, setPenaltyDismissed] = useState(false);
+  const [payoutConfig, setPayoutConfig] = useState<RiderPayoutConfig>(DEFAULT_RIDER_PAYOUT);
   const router = useRouter();
   const { push } = useToast();
 
@@ -349,6 +352,7 @@ export default function RiderDashboardPage() {
       }
       if (res.pendingReturns !== undefined) setPendingReturns(res.pendingReturns);
       if (res.penaltyNotice !== undefined) setPenaltyNotice(res.penaltyNotice);
+      if (res.payoutConfig !== undefined) setPayoutConfig(res.payoutConfig);
 
       if (!isLoggingOutRef.current && currentRider.restaurantId) {
         writeDashCache(currentRider.restaurantId, {
@@ -801,6 +805,7 @@ export default function RiderDashboardPage() {
           restoLng={restoCoords.lng}
           onReturnVerified={handleReturnVerified}
           onPickupVerified={handlePickupVerified}
+          payoutConfig={payoutConfig}
         />
       ) : activeTab === 'earnings' ? (
         <EarningsView
@@ -816,6 +821,7 @@ export default function RiderDashboardPage() {
           loading={historyLoading || (!rider.token && historyOrders.length === 0 && !historyError)}
           error={historyError}
           onRetry={() => void fetchHistory(true)}
+          payoutConfig={payoutConfig}
         />
       )}
 

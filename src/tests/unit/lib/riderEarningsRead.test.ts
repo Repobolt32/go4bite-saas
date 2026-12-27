@@ -78,8 +78,6 @@ describe('readRiderEarningsHistory tenant scoping', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hoisted.getRiderPayoutConfig.mockResolvedValue({
-      upTo2Km: 30,
-      upTo3_5Km: 40,
       perKmRate: 12,
     });
   });
@@ -174,6 +172,7 @@ describe('readRiderEarningsHistory tenant scoping', () => {
     const result = await readRiderEarningsHistory(RIDER_ID, 'tenant-a');
 
     expect(hoisted.tenantDb).toHaveBeenCalledWith('tenant-a');
+    expect(hoisted.getRiderPayoutConfig).toHaveBeenCalledWith('tenant-a');
     expect(result.success).toBe(true);
     if (result.success) {
       const totalCancelled = result.data.weekDays.reduce(

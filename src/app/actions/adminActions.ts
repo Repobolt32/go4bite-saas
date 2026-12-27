@@ -17,6 +17,8 @@ import { closePickupCode } from '@/lib/pickupCode';
 import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
 import { readTodayCancelledOrders } from '@/lib/adminLayoutRead';
+import { calculateRiderPayout, resolveOrderBasePay } from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 const ALLOWED_ORDER_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
 const ALLOWED_PAYMENT_STATUSES = ['pending', 'paid', 'failed', 'requires_refund', 'refund_processing', 'refunded'];
@@ -65,7 +67,7 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
   try {
     const { data: survivors, error: selectError } = await supabaseAdmin
       .from('orders')
-      .select('id, distance_km, delivery_fee, order_status')
+      .select('id, distance_km, rider_base_pay, rider_earning, order_status, restaurant_id')
       .eq('batch_id', batchId)
       .neq('id', excludedOrderId);
 
@@ -74,13 +76,27 @@ async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): 
     }
 
     for (const row of survivors ?? []) {
-      const survivor = row as { id: string; delivery_fee: number | null; order_status: string | null };
+      const survivor = row as {
+        id: string;
+        distance_km?: number | null;
+        rider_base_pay?: number | null;
+        rider_earning?: number | null;
+        order_status: string | null;
+        restaurant_id?: string | null;
+      };
       if (survivor.order_status === 'delivered' || survivor.order_status === 'cancelled') continue;
       const updateData: { batch_id: null; batch_index: null; rider_earning?: number } = { batch_id: null, batch_index: null };
-      // S2-10 / ADR-0005: the survivor's solo pay is its own delivery fee.
-      const soloFee = Number(survivor.delivery_fee);
-      if (survivor.delivery_fee != null && Number.isFinite(soloFee) && soloFee >= 0) {
-        updateData.rider_earning = soloFee;
+      // #148: restore solo pay from frozen rider_base_pay (or legacy rider_earning / tenant rider config, never delivery_fee).
+      let soloPay = resolveOrderBasePay({
+        rider_base_pay: survivor.rider_base_pay,
+        rider_earning: survivor.rider_earning,
+      });
+      if (soloPay === null && survivor.distance_km != null && Number.isFinite(Number(survivor.distance_km))) {
+        const payoutConfig = await getRiderPayoutConfig(survivor.restaurant_id);
+        soloPay = calculateRiderPayout(Number(survivor.distance_km), payoutConfig);
+      }
+      if (soloPay !== null && Number.isFinite(soloPay) && soloPay >= 0) {
+        updateData.rider_earning = soloPay;
       }
       const { error: updateError } = await supabaseAdmin
         .from('orders')

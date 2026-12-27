@@ -1,22 +1,40 @@
+/**
+ * Tenant-configurable rider base payout math (#148).
+ *
+ * Customer delivery charge (`delivery_rate_per_km` in deliveryFee.ts) and
+ * rider base payout (`rider_base_rate_per_km` here) are independent tenant
+ * settings on `restaurant_settings_v2`, using the same per-started-km + ₹20
+ * floor under 2 km formula.
+ */
+
+export const DEFAULT_RIDER_BASE_RATE_PER_KM = 12;
+export const MIN_RIDER_BASE_RATE_PER_KM = 1;
+export const MAX_RIDER_BASE_RATE_PER_KM = 1000;
+export const MIN_RIDER_BASE_PAY_RUPEES = 20;
+export const RIDER_BASE_FLOOR_KM = 2;
+
+const STARTED_KM_EPSILON = 1e-9;
+
 export interface RiderPayoutConfig {
-  upTo2Km: number;
-  upTo3_5Km: number;
   perKmRate: number;
 }
 
 export const DEFAULT_RIDER_PAYOUT: RiderPayoutConfig = {
-  upTo2Km: 30,
-  upTo3_5Km: 40,
-  perKmRate: 12,
+  perKmRate: DEFAULT_RIDER_BASE_RATE_PER_KM,
 };
 
-const MIN_RUPEE = 1;
-const MAX_RUPEE = 1000;
-
 function isWholeRupee(value: number): boolean {
-  return Number.isInteger(value) && value >= MIN_RUPEE && value <= MAX_RUPEE;
+  return (
+    Number.isInteger(value) &&
+    value >= MIN_RIDER_BASE_RATE_PER_KM &&
+    value <= MAX_RIDER_BASE_RATE_PER_KM
+  );
 }
 
+/**
+ * Computes a rider's base pay for a trip distance using the tenant's
+ * `rider_base_rate_per_km` (per started km, ₹20 floor under 2 km).
+ */
 export function calculateRiderPayout(
   distanceKm: number,
   config: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
@@ -26,16 +44,55 @@ export function calculateRiderPayout(
       `Invalid delivery distance: ${distanceKm}. Distance must be a non-negative finite number.`,
     );
   }
-  if (distanceKm <= 2) return config.upTo2Km;
-  if (distanceKm <= 3.5) return config.upTo3_5Km;
-  return Math.ceil(config.perKmRate * distanceKm - 1e-9);
+  const rate = Number(config?.perKmRate);
+  if (!isWholeRupee(rate)) {
+    throw new RangeError(
+      `Invalid rider base rate: ${config?.perKmRate}. Rate must be a whole rupee between ₹${MIN_RIDER_BASE_RATE_PER_KM} and ₹${MAX_RIDER_BASE_RATE_PER_KM}.`,
+    );
+  }
+
+  const startedKm = Math.ceil(distanceKm - STARTED_KM_EPSILON);
+  const metered = startedKm * rate;
+  return distanceKm < RIDER_BASE_FLOOR_KM
+    ? Math.max(MIN_RIDER_BASE_PAY_RUPEES, metered)
+    : metered;
+}
+
+/**
+ * Resolves an order's rider base pay, preferring the placement-frozen
+ * `rider_base_pay`, falling back to stored `rider_earning` for legacy rows,
+ * and finally recomputing from `distance_km` + tenant config when both are null.
+ */
+export function resolveOrderBasePay(
+  order: {
+    rider_base_pay?: number | string | null;
+    rider_earning?: number | string | null;
+    distance_km?: number | string | null;
+  },
+  config: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
+): number | null {
+  if (order.rider_base_pay != null) {
+    const base = Number(order.rider_base_pay);
+    if (Number.isFinite(base) && base >= 0) return base;
+  }
+  if (order.rider_earning != null) {
+    const earning = Number(order.rider_earning);
+    if (Number.isFinite(earning) && earning >= 0) return earning;
+  }
+  if (order.distance_km != null) {
+    const dist = Number(order.distance_km);
+    if (Number.isFinite(dist) && dist >= 0) {
+      return calculateRiderPayout(dist, config);
+    }
+  }
+  return null;
 }
 
 /**
  * A cancelled order line is payable only when the rider's trip was committed
  * to under the S2 rules:
- * - stage 3 (customer cancel after dispatch) pays the delivery fee once;
- * - an owner Unable-to-Fulfil at stage 2 (`utf_at` stamped) pays the same fee
+ * - stage 3 (customer cancel after dispatch) pays the rider pay once;
+ * - an owner Unable-to-Fulfil at stage 2 (`utf_at` stamped) pays the same
  *   at the owner's expense;
  * - customer stage 0/1/2 cancellations pay nothing.
  */
@@ -103,18 +160,9 @@ export function hasSettlementActivity(
 }
 
 export function validateRiderPayoutConfig(config: RiderPayoutConfig): string | null {
-  if (!isWholeRupee(config.upTo2Km)) {
-    return 'Up-to-2 km payout must be a whole number between ₹1 and ₹1,000.';
-  }
-  if (!isWholeRupee(config.upTo3_5Km)) {
-    return '2–3.5 km payout must be a whole number between ₹1 and ₹1,000.';
-  }
-  if (!isWholeRupee(config.perKmRate)) {
-    return 'Per-km rate must be a whole number between ₹1 and ₹1,000.';
-  }
-  if (config.perKmRate * 3.5 < config.upTo3_5Km) {
-    const minRate = Math.ceil(config.upTo3_5Km / 3.5);
-    return `Per-km rate must be at least ₹${minRate}/km so a 3.5 km trip never pays less than ₹${config.upTo3_5Km}.`;
+  const rate = Number(config?.perKmRate);
+  if (!isWholeRupee(rate)) {
+    return `Rider base rate must be a whole number between ₹${MIN_RIDER_BASE_RATE_PER_KM} and ₹${MAX_RIDER_BASE_RATE_PER_KM} per km.`;
   }
   return null;
 }
@@ -122,10 +170,12 @@ export function validateRiderPayoutConfig(config: RiderPayoutConfig): string | n
 export function payoutConfigFromRow(
   row: Record<string, unknown> | null | undefined,
 ): RiderPayoutConfig {
+  const raw = row?.rider_base_rate_per_km;
+  if (raw === null || raw === undefined || raw === '') {
+    return { ...DEFAULT_RIDER_PAYOUT };
+  }
   const config: RiderPayoutConfig = {
-    upTo2Km: Number(row?.rider_pay_up_to_2_km ?? DEFAULT_RIDER_PAYOUT.upTo2Km),
-    upTo3_5Km: Number(row?.rider_pay_up_to_3_5_km ?? DEFAULT_RIDER_PAYOUT.upTo3_5Km),
-    perKmRate: Number(row?.rider_pay_per_km ?? DEFAULT_RIDER_PAYOUT.perKmRate),
+    perKmRate: Number(raw),
   };
-  return validateRiderPayoutConfig(config) === null ? config : DEFAULT_RIDER_PAYOUT;
+  return validateRiderPayoutConfig(config) === null ? config : { ...DEFAULT_RIDER_PAYOUT };
 }

@@ -3,10 +3,10 @@ import { render, screen } from '@testing-library/react';
 
 import PayoutSettingsForm from '@/components/admin/PayoutSettingsForm';
 
-describe('PayoutSettingsForm (S2-02)', () => {
-  it('explains that rider pay equals the customer delivery fee', () => {
+describe('PayoutSettingsForm (#148)', () => {
+  it('explains that rider base pay is configured independently under Delivery & fees', () => {
     render(<PayoutSettingsForm />);
-    expect(screen.getByText(/rider's pay equals the customer's delivery fee/i)).toBeInTheDocument();
+    expect(screen.getByText(/rider base pay is configured independently/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /delivery & fees/i })).toHaveAttribute(
       'href',
       '/admin/settings?tab=delivery',

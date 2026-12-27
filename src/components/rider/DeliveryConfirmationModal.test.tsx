@@ -35,6 +35,20 @@ describe('DeliveryConfirmationModal', () => {
     expect(screen.getByText('₹60')).toBeInTheDocument();
   });
 
+  it('falls back to tenant payoutConfig when rider_earning is null', () => {
+    render(
+      <DeliveryConfirmationModal
+        order={{ ...mockOrder, distance_km: 3, rider_earning: null }}
+        payoutConfig={{ perKmRate: 15 }}
+        isOpen={true}
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('₹45')).toBeInTheDocument();
+  });
+
   it('should call onClose when Cancel is clicked', () => {
     const onClose = vi.fn();
     render(

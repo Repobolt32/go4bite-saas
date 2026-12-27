@@ -35,14 +35,6 @@ vi.mock('@/components/rider/OrderBroadcast', () => ({
   default: () => <div data-testid="order-broadcast" />,
 }));
 
-vi.mock('@/lib/riderPayout', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/riderPayout')>();
-  return {
-    ...actual,
-    calculateRiderPayout: (distanceKm: number) => (distanceKm <= 2 ? 30 : distanceKm <= 3.5 ? 40 : Math.ceil(12 * distanceKm)),
-  };
-});
-
 const baseOrder = {
   id: 'order-1',
   friendly_id: 'FR-001',

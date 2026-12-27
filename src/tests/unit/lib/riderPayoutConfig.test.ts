@@ -2,13 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   mockMaybeSingle: vi.fn(),
-  mockEq: vi.fn(),
   mockSelect: vi.fn(),
-  mockFrom: vi.fn(),
+  mockTenantDb: vi.fn(),
+  mockAdminFrom: vi.fn(),
+}));
+
+vi.mock('@/lib/tenantDb', () => ({
+  tenantDb: mocks.mockTenantDb,
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.mockFrom },
+  supabaseAdmin: { from: mocks.mockAdminFrom },
 }));
 
 vi.mock('@/lib/logger', () => ({
@@ -22,48 +26,54 @@ import { logger } from '@/lib/logger';
 describe('getRiderPayoutConfig', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.mockFrom.mockReturnValue({ select: mocks.mockSelect });
-    mocks.mockSelect.mockReturnValue({ eq: mocks.mockEq });
-    mocks.mockEq.mockReturnValue({ maybeSingle: mocks.mockMaybeSingle });
+    mocks.mockTenantDb.mockReturnValue({ select: mocks.mockSelect });
+    mocks.mockSelect.mockReturnValue({ maybeSingle: mocks.mockMaybeSingle });
   });
 
-  it('reads the three columns from app_settings id=global', async () => {
+  it('reads rider_base_rate_per_km from restaurant_settings_v2 via tenantDb(tenantId)', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
-      data: { rider_pay_up_to_2_km: 25, rider_pay_up_to_3_5_km: 45, rider_pay_per_km: 15 },
+      data: { rider_base_rate_per_km: 18 },
       error: null,
     });
 
-    await expect(getRiderPayoutConfig()).resolves.toEqual({
-      upTo2Km: 25,
-      upTo3_5Km: 45,
-      perKmRate: 15,
+    await expect(getRiderPayoutConfig('tenant-1')).resolves.toEqual({
+      perKmRate: 18,
     });
-    expect(mocks.mockFrom).toHaveBeenCalledWith('app_settings');
+    expect(mocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
     expect(mocks.mockSelect).toHaveBeenCalledWith(
-      'rider_pay_up_to_2_km, rider_pay_up_to_3_5_km, rider_pay_per_km',
+      'restaurant_settings_v2',
+      'rider_base_rate_per_km',
     );
-    expect(mocks.mockEq).toHaveBeenCalledWith('id', 'global');
+    expect(mocks.mockAdminFrom).not.toHaveBeenCalled();
+  });
+
+  it('returns DEFAULT_RIDER_PAYOUT without querying DB when tenantId is missing', async () => {
+    await expect(getRiderPayoutConfig(null)).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
+    await expect(getRiderPayoutConfig(undefined)).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
+    await expect(getRiderPayoutConfig('')).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
+    expect(mocks.mockTenantDb).not.toHaveBeenCalled();
+    expect(mocks.mockAdminFrom).not.toHaveBeenCalled();
   });
 
   it('falls back to defaults on a read error', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({ data: null, error: { message: 'boom' } });
 
-    await expect(getRiderPayoutConfig()).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
+    await expect(getRiderPayoutConfig('tenant-1')).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
     expect(logger.warn).toHaveBeenCalled();
   });
 
   it('falls back to defaults on invalid stored values', async () => {
     mocks.mockMaybeSingle.mockResolvedValue({
-      data: { rider_pay_up_to_2_km: 30, rider_pay_up_to_3_5_km: 40, rider_pay_per_km: 1 },
+      data: { rider_base_rate_per_km: 0 },
       error: null,
     });
 
-    await expect(getRiderPayoutConfig()).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
+    await expect(getRiderPayoutConfig('tenant-1')).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
   });
 
   it('falls back to defaults when the query throws', async () => {
     mocks.mockMaybeSingle.mockRejectedValue(new Error('network'));
 
-    await expect(getRiderPayoutConfig()).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
+    await expect(getRiderPayoutConfig('tenant-1')).resolves.toEqual(DEFAULT_RIDER_PAYOUT);
   });
 });
