@@ -25,8 +25,8 @@ interface OrderCardProps {
   onDispatch?: (id: string) => void;
   onMarkDelivered?: (orderId: string) => void;
   onConfirmDeliveryOverride?: (orderId: string) => void;
-  onBookRapido?: (orderId: string) => void;
-  onUnbookRapido?: (orderId: string) => void;
+  onBookRapido?: (orderId: string) => Promise<{ success: boolean; error?: string }>;
+  onUnbookRapido?: (orderId: string) => Promise<{ success: boolean; error?: string }>;
   // Audited post-accept exit. Secondary and confirm-twice; offered on
   // preparing/ready orders, with or without a rider.
   onCancelOrder?: (orderId: string, reason: string) => Promise<boolean>;
@@ -281,56 +281,24 @@ function OrderCardInner({
           </div>
         )}
 
-        {/* Rapido fallback — collapsed icon on EVERY card, display-only (zero DB writes) */}
-        <div className="flex justify-end">
-          <RapidoDispatch
-            orderId={order.id}
-            friendlyId={order.friendly_id}
-            customerName={order.customer_name}
-            customerPhone={order.customer_phone}
-            deliveryAddress={order.delivery_address}
-            lat={order.lat ?? null}
-            lng={order.lng ?? null}
-            totalAmount={order.total_amount}
-          />
-        </div>
-
-        {/* Rapido booking controls */}
-        {!isRapidoBooked &&
-          !order.rider_id &&
-          ['preparing', 'ready'].includes(order.order_status ?? '') &&
-          onBookRapido && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => onBookRapido(order.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-700 text-[9px] font-semibold uppercase tracking-wide transition-colors disabled:opacity-50"
-              >
-                <Bike size={12} className="shrink-0" />
-                Book Rapido
-              </button>
-            </div>
-          )}
-
-        {isRapidoBooked && order.order_status !== 'out_for_delivery' && (
-          <div className="flex items-center justify-between p-2.5 rounded-xl border border-orange-200 bg-orange-50/70">
-            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 text-[9px] font-semibold uppercase tracking-wide border border-orange-300">
-              <Bike size={12} className="shrink-0" />
-              Booked for Rapido
-            </span>
-            {onUnbookRapido && (
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => onUnbookRapido(order.id)}
-                className="text-[10px] font-semibold text-orange-600 hover:text-orange-800 underline underline-offset-2 disabled:opacity-50"
-              >
-                Unbook
-              </button>
-            )}
-          </div>
-        )}
+        {/* Unified Rapido panel (QR minting + Book/Booked/Dispatched/Unbook + WhatsApp tools) */}
+        <RapidoDispatch
+          orderId={order.id}
+          friendlyId={order.friendly_id}
+          customerName={order.customer_name}
+          customerPhone={order.customer_phone}
+          deliveryAddress={order.delivery_address}
+          lat={order.lat ?? null}
+          lng={order.lng ?? null}
+          totalAmount={order.total_amount}
+          orderStatus={order.order_status || 'confirmed'}
+          riderId={order.rider_id}
+          isRapidoBooked={isRapidoBooked}
+          updating={updating}
+          onBookRapido={onBookRapido}
+          onUnbookRapido={onUnbookRapido}
+          onDispatch={onDispatch}
+        />
 
         {order.order_status === 'out_for_delivery' && (
           <OFDElapsedTimer

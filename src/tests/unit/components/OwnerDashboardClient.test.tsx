@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   printReceipt: vi.fn().mockResolvedValue({ ok: true }),
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
+  bookForRapido: vi.fn().mockResolvedValue({ success: true }),
+  unbookRapido: vi.fn().mockResolvedValue({ success: true }),
+  createRapidoDropUrl: vi.fn(),
   cancelOrderByOwner: vi.fn(),
   ownerConfirmDelivery: vi.fn(),
   getRiderInfoById: vi.fn(),
@@ -30,6 +33,16 @@ vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+vi.mock('qrcode', () => ({
+  default: {
+    toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,QRDATA'),
+  },
+}));
+
+vi.mock('@/app/actions/rapidoDropActions', () => ({
+  createRapidoDropUrl: mocks.createRapidoDropUrl,
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   acceptOrder: mocks.acceptOrder,
   markFoodReady: vi.fn().mockResolvedValue({ success: true }),
@@ -37,6 +50,8 @@ vi.mock('@/app/actions/ownerActions', () => ({
   markDeliveredByOwner: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: mocks.ownerConfirmDelivery,
   cancelOrderByOwner: mocks.cancelOrderByOwner,
+  bookForRapido: mocks.bookForRapido,
+  unbookRapido: mocks.unbookRapido,
   toggleOnlineStatus: vi.fn().mockResolvedValue({ success: true, data: { online_status: true } }),
   getRestaurantSettings: vi.fn().mockResolvedValue({
     success: true,
@@ -109,6 +124,15 @@ describe('OwnerDashboardClient', () => {
     });
     mocks.ownerConfirmDelivery.mockResolvedValue({ success: true });
     mocks.cancelOrderByOwner.mockResolvedValue({ success: true, data: { id: '0', warnings: [] } });
+    mocks.bookForRapido.mockResolvedValue({ success: true });
+    mocks.unbookRapido.mockResolvedValue({ success: true });
+    mocks.createRapidoDropUrl.mockResolvedValue({
+      success: true,
+      data: {
+        url: 'https://app.example.com/drop/token-abc',
+        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      },
+    });
     mocks.getRiderInfoById.mockResolvedValue(null);
     const emptyOk = (data: unknown) => ({
       ok: true,
@@ -355,6 +379,88 @@ describe('OwnerDashboardClient', () => {
         expect(screen.queryByText(/Rider offline — trip won’t dispatch/i)).not.toBeInTheDocument(),
       );
       expect(screen.getByText('Batched B')).toBeInTheDocument();
+    });
+  });
+
+  describe('owner Rapido panel booking and unbooking', () => {
+    it('books and unbooks Rapido from the order card panel without window.confirm', async () => {
+      const confirmSpy = vi.fn(() => true);
+      vi.stubGlobal('confirm', confirmSpy);
+      const readyOrder = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000055',
+        order_status: 'ready',
+        rider_id: null,
+        rapido_booked_at: null,
+      } as unknown as OrderRow);
+
+      render(
+        <ToastProvider>
+          <OwnerDashboardClient initialOrders={[readyOrder]} initialOnlineStatus={true} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Book$/i }));
+
+      await waitFor(() =>
+        expect(mocks.bookForRapido).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000055')
+      );
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(await screen.findByTestId('rapido-booked-badge')).toHaveTextContent('Booked');
+
+      fireEvent.click(screen.getByRole('button', { name: /^Unbook$/i }));
+      await waitFor(() =>
+        expect(mocks.unbookRapido).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000055')
+      );
+      await waitFor(() => expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument());
+    });
+
+    it('surfaces book/unbook errors inline inside RapidoDispatch and rolls back optimistic state', async () => {
+      vi.stubGlobal('confirm', vi.fn(() => true));
+      mocks.bookForRapido.mockResolvedValueOnce({ success: false, error: 'Already assigned' });
+      mocks.unbookRapido.mockResolvedValueOnce({ success: false, error: 'Cannot unbook now' });
+
+      const readyOrder = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000056',
+        order_status: 'ready',
+        rider_id: null,
+        rapido_booked_at: null,
+      } as unknown as OrderRow);
+
+      const { unmount } = render(
+        <ToastProvider>
+          <OwnerDashboardClient initialOrders={[readyOrder]} initialOnlineStatus={true} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Book$/i }));
+
+      expect(await screen.findByTestId('rapido-control-error')).toHaveTextContent('Already assigned');
+      expect(screen.queryByTestId('rapido-booked-badge')).not.toBeInTheDocument();
+      unmount();
+
+      const bookedOrder = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000057',
+        order_status: 'ready',
+        rider_id: null,
+        rapido_booked_at: '2026-12-27T10:00:00Z',
+      } as unknown as OrderRow);
+
+      render(
+        <ToastProvider>
+          <OwnerDashboardClient initialOrders={[bookedOrder]} initialOnlineStatus={true} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Unbook$/i }));
+
+      expect(await screen.findByTestId('rapido-control-error')).toHaveTextContent('Cannot unbook now');
+      expect(screen.getByTestId('rapido-booked-badge')).toHaveTextContent('Booked');
     });
   });
 });
