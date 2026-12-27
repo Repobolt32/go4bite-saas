@@ -5,7 +5,7 @@ vi.mock('jose', () => ({ jwtVerify: vi.fn() }));
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { proxy } from '@/proxy';
-import { TENANT_HEADER } from '@/lib/tenantSlug';
+import { RESERVED_SLUGS, TENANT_HEADER, normalizeTenantSlug } from '@/lib/tenantSlug';
 
 function createRequest(
   pathname: string,
@@ -75,6 +75,23 @@ describe('proxy tenant resolution', () => {
     await proxy(createRequest('/t/abc123'));
     expect(rewriteSpy).not.toHaveBeenCalled();
     expect(nextSpy).toHaveBeenCalled();
+  });
+
+  it('reserves the drop slug and sets noindex, no-store, and no-referrer headers on /drop routes', async () => {
+    expect(RESERVED_SLUGS.has('drop')).toBe(true);
+    expect(normalizeTenantSlug('drop')).toBeNull();
+
+    const rewriteSpy = vi.spyOn(NextResponse, 'rewrite');
+    const nextSpy = vi.spyOn(NextResponse, 'next');
+
+    for (const path of ['/drop', '/drop/abc123']) {
+      const response = await proxy(createRequest(path));
+      expect(rewriteSpy).not.toHaveBeenCalled();
+      expect(nextSpy).toHaveBeenCalled();
+      expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    }
   });
 
   it('redirects /<slug>/admin/* to the slug login page', async () => {
