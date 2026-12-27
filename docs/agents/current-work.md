@@ -6,7 +6,35 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Now
 
-- **CI/testing alignment (2026-12-27, uncommitted):** `package.json` adds
+- **Spec #135 implementation complete on `spec/135-integration` (2026-12-27, PR #156):**
+  all remaining adoption tickets implemented on a single integration branch (`spec/135-integration`,
+  targeting `master` via PR #156) with `npm run verify:spec` passing (exit 0: `lint` 0 errors /
+  4 pre-existing warnings, `typecheck`, `verify:static` 17 static + 13 tenant gates, `440` unit
+  files / `4205` tests, `test:db` embedded-Postgres migration replay `1` file / `3` tests across
+  `151` migrations, `next build` 20/20 static pages, `verify:build-secrets` clean):
+  - **Workstream C (`#140`–`#143`):** tenant-scoped `AddAddressSheet` + delivery-location row (`#140`),
+    `HeaderLocationChip` wired via `HomeClient` -> `Header` when `tenantId` is present (`#141`),
+    Razorpay UPI-only `"Pay using PhonePe UPI"` + primary `"Place Order"` + phone-gated COD driven
+    from tenant bootstrap without `NEXT_PUBLIC_*` UI gating or edits to approval-gated
+    `paymentSettingsActions.ts` (`#142`), and tenant-derived `cancellationPolicyCopy` (`#143`).
+  - **Workstream A (`#144`–`#147`):** order card header redesign & unified `cancelOrderByOwner`
+    (`#144`/`#145`, ported from `spec/135-owner-orders`), `rapido-drop` JWT role + `/drop/[token]`
+    page + reserved `'drop'` slug + `/drop/*` proxy headers under `#132` approval (`#146`), and
+    unified `RapidoDispatch` panel with `qrcode` QR minting, live countdown, `"New QR"`, Book/Unbook/
+    Dispatched controls, and preserved WhatsApp tools (`#147`), plus tenant-scoping hardening on
+    `bookForRapido`/`unbookRapido` and `tenantDb(tenantId)` conversions in `ownerActions.ts`.
+  - **Workstream B (`#148`–`#151`):** three additive migrations (`20261227000001_tenant_rider_base_pay.sql`,
+    `20261227000002_settlement_breakdown_snapshots.sql`, `20261227000003_return_pay_and_peak_pay.sql`)
+    splitting tenant `rider_base_rate_per_km`, adding return-pay and IST peak-pay toggles/windows,
+    freezing `rider_earning` / `rider_base_pay` / `rider_return_pay` / `rider_peak_pay` at placement,
+    flipping `deliver_order` / `resolve_customer_unreachable` / batching / cancellations / rider reads off
+    `delivery_fee`, extending `settle_rider_week` (12 args) + owner settlement views (`Base pay`,
+    `Return pay`, `Peak pay`) while keeping rider surfaces total-only, and regenerating
+    `src/types/database.types.ts` via `npm run db:types`.
+  - **Operational follow-up before merge:** apply the 3 new `20261227000001`–`20261227000003`
+    migrations to the env test DB (`npm run test:integration` / Playwright E2E against hosted DB,
+    and update `src/tests/e2e/acceptance-payout.spec.ts` if targeting the new split payout UI).
+- **CI/testing alignment (2026-12-27):** `package.json` adds
   `test:e2e:full` (`playwright test`) and `verify:predeploy` is now
   `npm run verify:spec && npm run test:e2e:full`. `.github/workflows/ci.yml` adds an
   on-demand/nightly `full-e2e` job (`workflow_dispatch` or `schedule`,
