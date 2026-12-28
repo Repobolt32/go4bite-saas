@@ -60,7 +60,8 @@ jobs:
     # Playwright suite is nightly/on-demand; the DB integration suite runs
     # alongside this job on push/PR and nightly/on-demand.
     if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    runs-on: ubuntu-latest
+    # ubuntu-latest now resolves to 26.04, which Playwright 1.59 has no build for.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Shares one throwaway Supabase with the integration/full-e2e jobs — never overlap.
     concurrency:
