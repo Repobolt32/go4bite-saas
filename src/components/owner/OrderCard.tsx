@@ -11,7 +11,6 @@ import PickupCodePanel from './PickupCodePanel';
 import ReturnControl from './ReturnControl';
 import ReturnOtpPanel from './ReturnOtpPanel';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
-import { UNABLE_TO_FULFIL_REASONS } from '@/lib/orderBell';
 import RapidoDispatch from './RapidoDispatch';
 
 
@@ -26,11 +25,11 @@ interface OrderCardProps {
   onDispatch?: (id: string) => void;
   onMarkDelivered?: (orderId: string) => void;
   onConfirmDeliveryOverride?: (orderId: string) => void;
-  onBookRapido?: (orderId: string) => void;
-  onUnbookRapido?: (orderId: string) => void;
-  // S1-06: audited post-accept exit. Secondary and confirm-twice; only offered
-  // on preparing/ready orders with no rider.
-  onUnableToFulfil?: (orderId: string, reason: string) => void | Promise<void>;
+  onBookRapido?: (orderId: string) => Promise<{ success: boolean; error?: string }>;
+  onUnbookRapido?: (orderId: string) => Promise<{ success: boolean; error?: string }>;
+  // Audited post-accept exit. Secondary and confirm-twice; offered on
+  // preparing/ready orders, with or without a rider.
+  onCancelOrder?: (orderId: string, reason: string) => Promise<boolean>;
   recommendation?: BatchRecommendationResult | null;
   anchorFriendlyId?: string;
   onCombine?: (orderAId: string, orderBId: string) => void;
@@ -55,6 +54,12 @@ const statusBadge = (status: string | null) => {
     cancelled: 'bg-gray-50 text-gray-500 border-gray-200',
   };
   return `px-3 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border ${colors[status || 'confirmed'] || colors.confirmed}`;
+};
+
+const paymentBadgeColors = {
+  COD: 'border-blue-200 bg-blue-50 text-blue-700',
+  PAID: 'border-green-200 bg-green-50 text-green-700',
+  UNPAID: 'border-red-200 bg-red-50 text-red-700',
 };
 
 function OFDElapsedTimer({ startedAt, isRapido, overdueAfter = 60, remindPhone, orderId }: { startedAt: string | null; isRapido: boolean; overdueAfter?: number; remindPhone?: string | null; orderId?: string }) {
@@ -109,7 +114,7 @@ function OrderCardInner({
   onConfirmDeliveryOverride,
   onBookRapido,
   onUnbookRapido,
-  onUnableToFulfil,
+  onCancelOrder,
   recommendation,
   anchorFriendlyId,
   onCombine,
@@ -125,16 +130,15 @@ function OrderCardInner({
 }: OrderCardProps) {
   const [recDismissed, setRecDismissed] = useState(false);
   const [mergeDismissed, setMergeDismissed] = useState(false);
-  // S1-06: Unable to Fulfil is never one tap — opening it and confirming are
-  // two deliberate actions, with a reason required in between.
-  const [utfOpen, setUtfOpen] = useState(false);
-  const [utfReason, setUtfReason] = useState('');
-  const [utfSubmitting, setUtfSubmitting] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
   // Rider presence, reported up by RiderPanel (null = unknown → fail open).
   const [riderOnline, setRiderOnline] = useState<boolean | null>(null);
   const riderOffline = riderOnline === false;
   const isBatchedTrip = !!order.batch_id;
   const isRapidoBooked = !!order.rapido_booked_at;
+  const paymentBadge = order.payment_method === 'cod' ? 'COD' : order.payment_status === 'paid' ? 'PAID' : 'UNPAID';
   // The server refuses batched-trip dispatch for offline riders (E4), so the
   // button is disabled up-front. Solo dispatch has no online check server-side,
   // so it stays enabled — the chip still warns.
@@ -155,15 +159,17 @@ function OrderCardInner({
     !mergeDismissed &&
     !order.batch_id;
 
-  const handleConfirmUnableToFulfil = async () => {
-    if (!onUnableToFulfil || !utfReason || utfSubmitting) return;
-    setUtfSubmitting(true);
+  const handleConfirmCancellation = async () => {
+    const reason = cancelReason.trim();
+    if (!onCancelOrder || reason.length < 3 || reason.length > 500 || cancelSubmitting || updating) return;
+    setCancelSubmitting(true);
     try {
-      await onUnableToFulfil(order.id, utfReason);
-      setUtfOpen(false);
-      setUtfReason('');
+      if (await onCancelOrder(order.id, reason)) {
+        setCancelOpen(false);
+        setCancelReason('');
+      }
     } finally {
-      setUtfSubmitting(false);
+      setCancelSubmitting(false);
     }
   };
   return (
@@ -176,13 +182,16 @@ function OrderCardInner({
     >
       <div className="flex flex-col gap-4">
         {/* Header */}
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="text-primary/60 font-mono font-bold text-xs bg-primary/5 px-2 py-1 rounded-lg">
               {formatFriendlyId(order.friendly_id, order.id)}
             </span>
             <span className={statusBadge(order.order_status)}>
               {order.order_status?.replace(/_/g, ' ')}
+            </span>
+            <span className={`rounded-full border px-3 py-1 text-[9px] font-semibold tracking-wide ${paymentBadgeColors[paymentBadge]}`}>
+              {paymentBadge}
             </span>
             {order.order_status === 'out_for_delivery' && order.pickup_otp_verified_at && (
               <span
@@ -212,8 +221,24 @@ function OrderCardInner({
               <PrepTimer prepDeadline={order.prep_deadline} />
             )}
           </div>
-          <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
-          <p className="text-[10px] font-bold text-slate-400">{order.customer_phone}</p>
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
+            <div className="flex flex-wrap items-center gap-x-3">
+              <p className="text-sm font-semibold text-slate-800">{order.customer_name}</p>
+              {order.customer_phone ? (
+                <a
+                  href={`tel:${order.customer_phone}`}
+                  className="inline-flex min-h-8 items-center text-xs font-semibold text-primary underline underline-offset-2"
+                >
+                  {order.customer_phone}
+                </a>
+              ) : null}
+            </div>
+            {order.total_amount != null && (
+              <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-slate-800">
+                INR {order.total_amount}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Items */}
@@ -233,9 +258,6 @@ function OrderCardInner({
             <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-semibold uppercase tracking-wide whitespace-nowrap">
               Rider earns ₹{order.rider_earning}
             </span>
-          )}
-          {order.total_amount && (
-            <span className="font-semibold text-slate-800 ml-auto">INR {order.total_amount}</span>
           )}
         </div>
 
@@ -259,56 +281,24 @@ function OrderCardInner({
           </div>
         )}
 
-        {/* Rapido fallback — collapsed icon on EVERY card, display-only (zero DB writes) */}
-        <div className="flex justify-end">
-          <RapidoDispatch
-            orderId={order.id}
-            friendlyId={order.friendly_id}
-            customerName={order.customer_name}
-            customerPhone={order.customer_phone}
-            deliveryAddress={order.delivery_address}
-            lat={order.lat ?? null}
-            lng={order.lng ?? null}
-            totalAmount={order.total_amount}
-          />
-        </div>
-
-        {/* Rapido booking controls */}
-        {!isRapidoBooked &&
-          !order.rider_id &&
-          ['preparing', 'ready'].includes(order.order_status ?? '') &&
-          onBookRapido && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => onBookRapido(order.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-700 text-[9px] font-semibold uppercase tracking-wide transition-colors disabled:opacity-50"
-              >
-                <Bike size={12} className="shrink-0" />
-                Book Rapido
-              </button>
-            </div>
-          )}
-
-        {isRapidoBooked && order.order_status !== 'out_for_delivery' && (
-          <div className="flex items-center justify-between p-2.5 rounded-xl border border-orange-200 bg-orange-50/70">
-            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 text-[9px] font-semibold uppercase tracking-wide border border-orange-300">
-              <Bike size={12} className="shrink-0" />
-              Booked for Rapido
-            </span>
-            {onUnbookRapido && (
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => onUnbookRapido(order.id)}
-                className="text-[10px] font-semibold text-orange-600 hover:text-orange-800 underline underline-offset-2 disabled:opacity-50"
-              >
-                Unbook
-              </button>
-            )}
-          </div>
-        )}
+        {/* Unified Rapido panel (QR minting + Book/Booked/Dispatched/Unbook + WhatsApp tools) */}
+        <RapidoDispatch
+          orderId={order.id}
+          friendlyId={order.friendly_id}
+          customerName={order.customer_name}
+          customerPhone={order.customer_phone}
+          deliveryAddress={order.delivery_address}
+          lat={order.lat ?? null}
+          lng={order.lng ?? null}
+          totalAmount={order.total_amount}
+          orderStatus={order.order_status || 'confirmed'}
+          riderId={order.rider_id}
+          isRapidoBooked={isRapidoBooked}
+          updating={updating}
+          onBookRapido={onBookRapido}
+          onUnbookRapido={onUnbookRapido}
+          onDispatch={onDispatch}
+        />
 
         {order.order_status === 'out_for_delivery' && (
           <OFDElapsedTimer
@@ -496,63 +486,56 @@ function OrderCardInner({
           )}
         </div>
 
-        {/* S1-06/S2-08: secondary, confirm-twice post-accept exit. Available
-            with or without a rider until dispatch; a rider's delivery fee is
-            paid at the restaurant's expense. */}
         {(order.order_status === 'preparing' || order.order_status === 'ready') &&
-          onUnableToFulfil && (
+          onCancelOrder && (
             <div className="rounded-2xl border border-red-100 bg-red-50/50 p-3">
-              {!utfOpen ? (
+              {!cancelOpen ? (
                 <button
                   type="button"
-                  onClick={() => setUtfOpen(true)}
+                  onClick={() => setCancelOpen(true)}
                   disabled={updating}
                   className="w-full py-2 text-[10px] font-semibold uppercase tracking-wide text-red-600 hover:text-red-700 disabled:opacity-50"
                 >
-                  Unable to fulfil&hellip;
+                  Cancel order
                 </button>
               ) : (
                 <div className="flex flex-col gap-2">
-                  <p className="text-[10px] font-semibold text-red-700">
-                    This cancels the order and refunds the customer in full.
-                    {order.rider_id
-                      ? " The assigned rider's delivery fee is paid at the restaurant's expense."
-                      : ''}{' '}
-                    Declare it only if the order cannot be fulfilled.
-                  </p>
-                  <select
-                    aria-label="Unable to fulfil reason"
-                    value={utfReason}
-                    onChange={(e) => setUtfReason(e.target.value)}
-                    disabled={utfSubmitting}
-                    className="h-10 w-full rounded-xl border border-red-200 bg-white px-2 text-[11px] font-semibold text-slate-700 disabled:opacity-60"
-                  >
-                    <option value="">Choose a reason&hellip;</option>
-                    {UNABLE_TO_FULFIL_REASONS.map((reason) => (
-                      <option key={reason} value={reason}>
-                        {reason}
-                      </option>
-                    ))}
-                  </select>
+                  {order.payment_method !== 'cod' && (
+                    <p className="text-[10px] font-semibold text-red-700">
+                      Any captured payment will be refunded in full.
+                    </p>
+                  )}
+                  <label className="text-[11px] font-semibold text-slate-700">
+                    Cancellation reason
+                    <textarea
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      maxLength={500}
+                      required
+                      rows={2}
+                      disabled={cancelSubmitting}
+                      className="mt-1 w-full rounded-xl border border-red-200 bg-white p-2 disabled:opacity-60"
+                    />
+                  </label>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        setUtfOpen(false);
-                        setUtfReason('');
+                        setCancelOpen(false);
+                        setCancelReason('');
                       }}
-                      disabled={utfSubmitting}
+                      disabled={cancelSubmitting}
                       className="flex-1 rounded-xl border border-slate-200 bg-white py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-600 disabled:opacity-50"
                     >
                       Back
                     </button>
                     <button
                       type="button"
-                      onClick={handleConfirmUnableToFulfil}
-                      disabled={!utfReason || utfSubmitting || updating}
+                      onClick={handleConfirmCancellation}
+                      disabled={cancelReason.trim().length < 3 || cancelSubmitting || updating}
                       className="flex-1 rounded-xl bg-red-600 py-2 text-[10px] font-semibold uppercase tracking-wide text-white hover:bg-red-700 disabled:opacity-50"
                     >
-                      {utfSubmitting ? 'Cancelling…' : 'Confirm unable to fulfil'}
+                      {cancelSubmitting ? 'Cancelling…' : 'Confirm cancellation'}
                     </button>
                   </div>
                 </div>

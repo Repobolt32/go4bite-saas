@@ -28,8 +28,6 @@ vi.mock('@/lib/pickupCode', () => ({
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
     perKmRate: 12,
   }),
 }));

@@ -32,7 +32,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   dispatchOrder: mocks.dispatchOrder,
   markDeliveredByOwner: vi.fn(),
   ownerConfirmDelivery: vi.fn(),
-  ownerUnableToFulfil: vi.fn(),
+  cancelOrderByOwner: vi.fn(),
   toggleOnlineStatus: vi.fn(),
   combineAndDispatch: vi.fn(),
   combineHeldPair: vi.fn(),
@@ -99,7 +99,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       const u = String(url);
       if (isOrdersListUrl(u)) return emptyOk(snapshotOrders);
       if (u.startsWith('/api/admin/dashboard-snapshot')) {
-        return emptyOk({ penaltyCandidates: [], usage: null });
+        return emptyOk({ penaltyCandidates: [] });
       }
       return emptyOk([]);
     });

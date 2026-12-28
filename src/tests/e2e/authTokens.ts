@@ -163,16 +163,22 @@ export async function mintAdminToken(): Promise<string> {
 
 /**
  * S4-02: the admin surface only honours the account-bound `__Host-` cookie.
- * `url` keeps it host-only (a `__Host-` cookie may not carry a Domain).
+ *
+ * Use `domain` + `path: '/'` rather than `url`: Playwright/Chromium rejects a
+ * `__Host-` cookie passed as `{ url: 'http://localhost:3000', secure: true }`
+ * with `Protocol error (Storage.setCookies): Invalid cookie fields`. The
+ * domain form is still accepted as host-only and is sent on http://localhost.
  */
 export function adminSessionCookie(
   value: string,
   baseURL = process.env.E2E_BASE_URL || 'http://localhost:3000',
 ) {
+  const hostname = new URL(baseURL).hostname;
   return {
     name: ADMIN_SESSION_COOKIE,
     value,
-    url: baseURL,
+    domain: hostname,
+    path: '/',
     httpOnly: true,
     secure: true,
     sameSite: 'Strict' as const,

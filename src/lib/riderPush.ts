@@ -54,11 +54,17 @@ function buildContent(order: {
   id: string;
   payment_method: string | null;
   distance_km: number | null;
+  rider_earning?: number | string | null;
 }): OrderPushContent {
   const parts: string[] = [];
   if (typeof order.distance_km === 'number') parts.push(`${order.distance_km.toFixed(1)} km`);
   if (order.payment_method === 'cod') parts.push('cash on delivery');
-  const body = parts.length > 0 ? `New delivery nearby — ${parts.join(', ')}` : 'New delivery nearby';
+  const earning = order.rider_earning != null ? Number(order.rider_earning) : NaN;
+  const earningSuffix = Number.isFinite(earning) && earning > 0 ? ` · ₹${earning}` : '';
+  const body =
+    parts.length > 0
+      ? `New delivery nearby — ${parts.join(', ')}${earningSuffix}`
+      : `New delivery nearby${earningSuffix}`;
   return { orderId: order.id, title: 'New order available', body };
 }
 
@@ -105,7 +111,7 @@ export async function notifyRidersOfOrder(orderId: string): Promise<void> {
   try {
     const { data: order } = await supabaseAdmin
       .from('orders')
-      .select('id, payment_method, total_amount, distance_km, restaurant_id')
+      .select('id, payment_method, total_amount, distance_km, restaurant_id, rider_earning')
       .eq('id', orderId)
       .maybeSingle();
     if (!order) return;
@@ -115,6 +121,7 @@ export async function notifyRidersOfOrder(orderId: string): Promise<void> {
       payment_method: string | null;
       distance_km: number | null;
       restaurant_id?: string | null;
+      rider_earning?: number | string | null;
     };
     const tenantId = orderRow.restaurant_id;
     if (!tenantId) return;

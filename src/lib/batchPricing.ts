@@ -1,20 +1,80 @@
+import {
+  DEFAULT_RIDER_PAYOUT,
+  calculateTripPayout,
+  type RiderPayoutConfig,
+} from '@/lib/riderPayout';
+
 /**
- * Shared trip pricing for both combine paths (combineAndDispatch + combineHeldPair).
+ * Shared trip pricing for combine paths (combineAndDispatch + combineHeldPair)
+ * and lost-batch advisories.
  *
- * S2-10 / ADR-0005: a batch pays EACH stop its own delivery fee — the same
- * number checkout charged that order. There is no trip discount, no dead-mile
- * term, and no second payout formula: the customer's fee is the rider's pay.
+ * #150: non-last stop (stop 1) earns base pay + own frozen peak pay (no return
+ * pay); last stop (stop 2) earns base pay + return pay + own frozen peak pay.
+ * Preserves each stop's frozen base pay when supplied, and never reads customer
+ * delivery_fee.
  */
+export interface TripPriceOptions {
+  basePayA?: number | null;
+  basePayB?: number | null;
+  peakPayA?: number | null;
+  peakPayB?: number | null;
+}
+
 export interface TripPricing {
   feeA: number;
   feeB: number;
+  basePayA: number;
+  returnPayA: number;
+  peakPayA: number;
+  basePayB: number;
+  returnPayB: number;
+  peakPayB: number;
   tripDeadMiles: 0;
   tripEarning: number;
 }
 
-export function priceTrip(feeA: number, feeB: number): TripPricing {
-  if (!Number.isFinite(feeA) || !Number.isFinite(feeB) || feeA < 0 || feeB < 0) {
-    throw new RangeError(`Invalid stop delivery fee: A=${feeA}, B=${feeB}`);
+function pickBasePay(override: number | null | undefined, fallback: number): number {
+  if (override != null && Number.isFinite(override) && override >= 0) {
+    return override;
   }
-  return { feeA, feeB, tripDeadMiles: 0, tripEarning: feeA + feeB };
+  return fallback;
+}
+
+export function priceTrip(
+  distA: number,
+  distB: number,
+  config: RiderPayoutConfig = DEFAULT_RIDER_PAYOUT,
+  options?: TripPriceOptions,
+): TripPricing {
+  const stopA = calculateTripPayout(distA, config, {
+    includeReturnPay: false,
+    frozenPeakPay: options?.peakPayA ?? 0,
+  });
+  const stopB = calculateTripPayout(distB, config, {
+    includeReturnPay: true,
+    frozenPeakPay: options?.peakPayB ?? 0,
+  });
+
+  const basePayA = pickBasePay(options?.basePayA, stopA.basePay);
+  const returnPayA = 0;
+  const peakPayA = stopA.peakPay;
+  const feeA = basePayA + returnPayA + peakPayA;
+
+  const basePayB = pickBasePay(options?.basePayB, stopB.basePay);
+  const returnPayB = stopB.returnPay;
+  const peakPayB = stopB.peakPay;
+  const feeB = basePayB + returnPayB + peakPayB;
+
+  return {
+    feeA,
+    feeB,
+    basePayA,
+    returnPayA,
+    peakPayA,
+    basePayB,
+    returnPayB,
+    peakPayB,
+    tripDeadMiles: 0,
+    tripEarning: feeA + feeB,
+  };
 }

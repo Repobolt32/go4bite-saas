@@ -2,7 +2,7 @@ import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 import { test, expect, type Browser } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 import { setCustomerSession } from './e2eSession';
 import * as dotenv from 'dotenv';
 dotenv.config();
@@ -337,14 +337,7 @@ test.describe.serial('W2-W5 manual verification', () => {
     test.setTimeout(90000);
     const adminToken = await mintAdminToken();
     await page.context().addCookies([
-      {
-        name: '__Host-admin_session',
-        value: adminToken,
-        url: 'http://localhost:3000',
-        httpOnly: true,
-        secure: true,
-        sameSite: 'Strict',
-      },
+      adminSessionCookie(adminToken),
     ]);
     const response = await page.goto(`/admin/orders?q=${TAG}`);
     expect(response?.status()).toBe(200);

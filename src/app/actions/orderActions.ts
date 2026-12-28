@@ -15,6 +15,13 @@ import { RazorpayPaymentCallback, VerifyPaymentResult } from '@/types/payment';
 import { getGoogleMapsRouteData, getGoogleMapsRouteDataForAddress } from '@/lib/distanceRoutes';
 import { fetchLegRouteCached, legRouteKey } from '@/lib/tripRouteCache';
 import { calculateDeliveryFee, deliveryFeeConfigFromRow } from '@/lib/deliveryFee';
+import {
+  buildStageCancelRiderPayPatch,
+  calculateTripPayout,
+  payoutConfigFromRow,
+  type TripPayoutBreakdown,
+} from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { verifyCustomerSession, signCustomerSession } from '@/lib/auth';
 import { closePickupCode } from '@/lib/pickupCode';
 import { customerSessionAllowsOrder } from '@/lib/customerSession';
@@ -30,7 +37,6 @@ import { logger } from '@/lib/logger';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
 import { applyOffers } from '@/lib/offers';
 import { toPaise, fromPaise, computeBillMath } from '@/lib/billMath';
-import { getLicenseState } from '@/lib/license';
 import { computeOrderCancellation, resolveCancelStage } from '@/lib/cancellation';
 import { loadCancellationPolicy } from '@/lib/orderSettings';
 import {
@@ -187,6 +193,7 @@ type ComputedOrderPricing =
       ok: true;
       serverTotal: number;
       deliveryFee: number;
+      riderTripPayout: TripPayoutBreakdown;
       distanceKm: number;
       durationSeconds: number;
       routePolyline: string | null;
@@ -202,7 +209,8 @@ type ComputedOrderPricing =
 async function computeOrderPricing(
   input: OrderInput,
   restaurantId: string,
-  allowDeploymentFallback: boolean
+  allowDeploymentFallback: boolean,
+  placedAt: Date = new Date()
 ): Promise<ComputedOrderPricing> {
   // Fetch actual menu item prices from DB to prevent client-side price tampering
   const menuItemIds = input.items.map(item => item.id);
@@ -234,7 +242,7 @@ async function computeOrderPricing(
       tenant
         .select(
           'restaurant_settings_v2',
-          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km'
+          'min_order_amount, open_time, close_time, delivery_enabled, max_delivery_radius, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount'
         )
         .maybeSingle(),
       legacySettingsPromise,
@@ -250,6 +258,10 @@ async function computeOrderPricing(
   if (profileError) {
     logger.error('[computeOrderPricing] restaurant_profile read error:', profileError);
     return { ok: false, error: 'Failed to read tax configuration' };
+  }
+  if (settingsRes.error) {
+    logger.error('[computeOrderPricing] restaurant_settings_v2 read error:', settingsRes.error);
+    return { ok: false, error: 'Failed to read delivery configuration' };
   }
   const profile = profileData as { tax_enabled?: boolean | null; gst_rate?: number | string | null } | null;
 
@@ -331,6 +343,13 @@ async function computeOrderPricing(
     delivery_enabled?: boolean | null;
     max_delivery_radius?: number | string | null;
     delivery_rate_per_km?: number | string | null;
+    rider_base_rate_per_km?: number | string | null;
+    return_pay_enabled?: boolean | null;
+    return_pay_per_km?: number | string | null;
+    peak_pay_enabled?: boolean | null;
+    peak_pay_start?: string | null;
+    peak_pay_end?: string | null;
+    peak_pay_amount?: number | string | null;
   } | null;
 
   if (tenantSettings) {
@@ -351,6 +370,9 @@ async function computeOrderPricing(
   // singleton. `tenantSettings` already falls back to the legacy row only for
   // the deployment bridge; another tenant never inherits it.
   const feeConfig = deliveryFeeConfigFromRow(
+    tenantSettings as Record<string, unknown> | null,
+  );
+  const payoutConfig = payoutConfigFromRow(
     tenantSettings as Record<string, unknown> | null,
   );
 
@@ -410,6 +432,7 @@ async function computeOrderPricing(
   }
 
   let deliveryFee = calculateDeliveryFee(distanceKm, feeConfig);
+  const riderTripPayout = calculateTripPayout(distanceKm, payoutConfig, { placedAt });
 
   // Enforce max delivery radius: the tenant's v2 radius wins; the global row is
   // the deployment-tenant fallback for pre-v2 deployments.
@@ -439,6 +462,7 @@ async function computeOrderPricing(
     ok: true,
     serverTotal: finalTotal,
     deliveryFee,
+    riderTripPayout,
     distanceKm,
     durationSeconds,
     routePolyline,
@@ -469,24 +493,12 @@ export type QuoteResult =
 /**
  * Price-only preview for the checkout modal: same validation + pricing
  * pipeline as createOrder, but NO idempotency read and NO DB write. It does
- * enforce the license gate and a per-network budget because every quote can
- * trigger a billable Google Maps route lookup.
+ * enforce a per-network budget because every quote can trigger a billable
+ * Google Maps route lookup.
  */
 export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
   const validation = validateOrderInput(input);
   if (!validation.ok) return { success: false, error: validation.error };
-
-  const licenseStatus = await getLicenseState()
-    .then((state) => (state === 'locked' ? 'locked' : 'ok'))
-    .catch(() =>
-      process.env.LICENSE_FAIL_MODE === 'closed' || process.env.NODE_ENV === 'production' ? 'closed' : 'ok'
-    );
-  if (licenseStatus !== 'ok') {
-    return {
-      success: false,
-      error: 'Online ordering is temporarily unavailable. Please call the restaurant to place your order.',
-    };
-  }
 
   let clientIp = 'untrusted';
   try {
@@ -516,7 +528,7 @@ export async function quoteOrder(input: OrderInput): Promise<QuoteResult> {
   }
 
   try {
-    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback);
+    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback, new Date());
     if (!pricing.ok) return { success: false, error: pricing.error };
     return {
       success: true,
@@ -616,17 +628,6 @@ export async function createOrder(input: OrderInput) {
       }
     }
 
-    const licenseStatus = await getLicenseState()
-      .then((state) => (state === 'locked' ? 'locked' : 'ok'))
-      .catch(() =>
-        process.env.LICENSE_FAIL_MODE === 'closed' || process.env.NODE_ENV === 'production' ? 'closed' : 'ok'
-      );
-    if (licenseStatus !== 'ok') {
-      return {
-        success: false as const,
-        error: 'Online ordering is temporarily unavailable. Please call the restaurant to place your order.',
-      };
-    }
     // VC-5.4: phone-only limiting lets one attacker flood orders by rotating
     // burner numbers. Cap the source network too, before any DB/pricing work.
     let clientIp = 'untrusted';
@@ -677,7 +678,7 @@ export async function createOrder(input: OrderInput) {
       }
     }
 
-    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback);
+    const pricing = await computeOrderPricing(input, restaurantId, allowDeploymentFallback, new Date());
     if (!pricing.ok) {
       return { success: false, error: pricing.error };
     }
@@ -729,6 +730,10 @@ export async function createOrder(input: OrderInput) {
       duration_seconds: pricing.durationSeconds,
       discount_amount: pricing.discountAmount,
       delivery_fee: pricing.deliveryFee,
+      rider_earning: pricing.riderTripPayout.total,
+      rider_base_pay: pricing.riderTripPayout.basePay,
+      rider_return_pay: pricing.riderTripPayout.returnPay,
+      rider_peak_pay: pricing.riderTripPayout.peakPay,
       applied_offers: pricing.appliedOffers.length > 0 ? pricing.appliedOffers : null,
       idempotency_key: input.idempotency_key?.trim() || null,
       delivery_code_required: true,
@@ -1275,7 +1280,7 @@ export async function cancelOrder(orderId: string, reason?: string) {
 
     const { data: order, error: fetchError } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, accepted_at, rider_id, total_amount, items, delivery_fee, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
+      .select('id, order_status, customer_phone, payment_status, payment_method, created_at, accepted_at, rider_id, total_amount, items, delivery_fee, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, discount_amount, restaurant_id, distance_km, batch_id, razorpay_payment_id, delivered_at, tax_amount, tax_rate')
       .eq('id', orderId)
       .single();
 
@@ -1396,25 +1401,23 @@ export async function cancelOrder(orderId: string, reason?: string) {
       // a late capture must inherit exactly this refund, never fall back to 0.
       cancellation_refund_amount: refundAmount,
     };
-    // S2-06 (ADR-0003/0005): a dispatched cancel pays the rider the order's
-    // delivery fee once. `rider_earning` is the settlement line the weekly
-    // payout reads, so persist the same stored fee checkout charged. Only
-    // overwrite it when a positive fee exists: `Number(null) === 0`, so the
-    // `!= null` branch is what protects a legacy row's known earning. A
-    // customer stage-2 cancel pays the rider nothing, so clear the earning
-    // accept stored — the settlement must not pay a trip that never started.
-    const deliveryFeeRupees = Number(order.delivery_fee);
-    if (
-      stage === 3 &&
-      order.rider_id &&
-      order.delivery_fee != null &&
-      Number.isFinite(deliveryFeeRupees) &&
-      deliveryFeeRupees > 0
-    ) {
-      updatePayload.rider_earning = deliveryFeeRupees;
-    } else if (stage === 2 && order.rider_id) {
-      updatePayload.rider_earning = 0;
-    }
+    // #148 / #150: stage-3 cancel strips return & peak pay and keeps frozen
+    // rider_base_pay (or legacy rider_earning when rider_base_pay is null;
+    // falls back to tenant rider config if both are null). Customer stage-2
+    // cancel with an assigned rider zeroes earning, return pay, and peak pay.
+    Object.assign(
+      updatePayload,
+      await buildStageCancelRiderPayPatch(
+        {
+          rider_id: order.rider_id,
+          rider_base_pay: (order as { rider_base_pay?: number | null }).rider_base_pay,
+          rider_earning: (order as { rider_earning?: number | null }).rider_earning,
+          distance_km: order.distance_km,
+        },
+        stage,
+        () => getRiderPayoutConfig(order.restaurant_id),
+      ),
+    );
     // BUG-4/BUG-5: one atomic decision for the money state, folded into the
     // primary write. `requires_refund` only when a refund is actually owed
     // (refundAmount > 0) — a ₹0-entitlement order stays in its current

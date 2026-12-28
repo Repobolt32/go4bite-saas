@@ -239,6 +239,80 @@ check('Capacitor Android config points to valid HTTPS non-localhost server.url',
   });
 });
 
+// Migration invariant tests must exercise behaviour against a replayed schema
+// (src/tests/unit/migrations/support/embeddedPg.ts, `npm run test:db`), not
+// regex the migration source text. Pre-existing files are grandfathered; new
+// files must not add `readFileSync` on migrations.
+const LEGACY_MIGRATION_SOURCE_TESTS = new Set([
+  'autoCancelBellAnchor.test.ts',
+  'autoCancelPreservesRefundState.test.ts',
+  'autoCancelStaleOrders.test.ts',
+  'batchDelayGate.test.ts',
+  'batchRpcGuards.test.ts',
+  'batchTenantMembership.test.ts',
+  'bootstrapReplay.test.ts',
+  'cancellationPolicy.test.ts',
+  'createOrderTotalGuard.test.ts',
+  'customerUnreachable.test.ts',
+  'dbIntegrity.test.ts',
+  'dishRatings.test.ts',
+  'dropPlacedOrderStatus.test.ts',
+  'fkRestrictConsistency.test.ts',
+  'hardenDishRatings.test.ts',
+  'huntDbIntegrity.test.ts',
+  'lifecycleCancellation.test.ts',
+  'lifecycleOrderReturns.test.ts',
+  'lifecyclePickupOtp.test.ts',
+  'lockClientPrivileges.test.ts',
+  'm7RpcTenantization.test.ts',
+  'migrationOrder.test.ts',
+  'orderGraphTenancy.test.ts',
+  'ordersPaidAt.test.ts',
+  'ordersRestaurantId.test.ts',
+  'ordersTrackingSecurityInvoker.test.ts',
+  'paymentOfferUnique.test.ts',
+  'purgeRevokeOrder.test.ts',
+  'ratingThreshold.test.ts',
+  'rejectOfflineBatchAssign.test.ts',
+  'restaurantProfileBillingSettings.test.ts',
+  'retention.test.ts',
+  'revokeAnonBroadGrants.test.ts',
+  'riderActiveCap.test.ts',
+  'riderOfferRejections.test.ts',
+  'runnerCoverage.test.ts',
+  'searchPathPins.test.ts',
+  'secdefPinLint.test.ts',
+  'secdefTenantAudit.test.ts',
+  'settleRiderWeek.test.ts',
+  'simplifiedBatchRule.test.ts',
+  'tenantSettlement.test.ts',
+  'trackingPipeline.test.ts',
+]);
+
+check('no new source-text migration tests (use embedded-Postgres replay)', () => {
+  const dir = join(root, 'src', 'tests', 'unit', 'migrations');
+  const offenders = walk(dir)
+    .filter((file) => /\.test\.tsx?$/.test(file))
+    .filter((file) => {
+      const base = file.replace(/\\/g, '/').split('/').pop();
+      if (LEGACY_MIGRATION_SOURCE_TESTS.has(base)) return false;
+      return readFileSync(file, 'utf8')
+        .split('\n')
+        .some((line) => /\breadFileSync\b/.test(stripComments(line)));
+    })
+    .map((file) => relative(root, file).replace(/\\/g, '/'));
+  assert.deepEqual(
+    offenders,
+    [],
+    `New migration tests must use embedded-Postgres replay instead of readFileSync: ${offenders.join(', ')}`,
+  );
+});
+
+check('integration suite fails fast on missing/placeholder env', () => {
+  const config = read('vitest.integration.config.ts');
+  assert.match(config, /assertIntegrationEnv\s*\(/, 'vitest.integration.config.ts must call assertIntegrationEnv() at config load');
+});
+
 if (failures.length > 0) {
   console.error(`\n${failures.length} static gate(s) failed`);
   process.exit(1);

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 import { resolveRefundAmountPaise } from '../../lib/refundAmount';
 import { toPaise } from '../../lib/billMath';
 
@@ -138,7 +138,7 @@ test.describe.serial('e2e refund paths', () => {
 
   test('C-REFUND-01 admin marks COD cancelled order refunded and can undo', async ({ page }) => {
     await page.context().addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
     ]);
     await page.goto('/admin/cancelled-orders');
     await page.waitForSelector('button:has-text("Pending Refunds")', { timeout: 30000 });
@@ -164,7 +164,7 @@ test.describe.serial('e2e refund paths', () => {
 
   test('C-REFUND-03 online pending order with payment id skips provider refund (exposed gap)', async ({ page }) => {
     await page.context().addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
     ]);
     await page.goto('/admin/cancelled-orders');
     await page.waitForSelector('button:has-text("Pending Refunds")', { timeout: 30000 });

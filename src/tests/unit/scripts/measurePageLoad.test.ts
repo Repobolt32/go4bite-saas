@@ -36,7 +36,6 @@ describe('measure-page-load helpers', () => {
       '/admin/settings',
       '/admin/settlements',
       '/admin/offers',
-      '/admin/plan',
     ]);
     expect(PUBLIC_PATH_SUFFIXES).toEqual([
       '',

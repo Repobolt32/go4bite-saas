@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey =
@@ -73,7 +73,7 @@ test('delivery settings: invalid cadence is rejected, valid save persists, DB re
   test.setTimeout(180_000);
 
   await context.addCookies([
-    { name: '__Host-admin_session', value: await mintAdminToken(), url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+    adminSessionCookie(await mintAdminToken()),
   ]);
 
   await page.goto('/admin/settings?tab=delivery');

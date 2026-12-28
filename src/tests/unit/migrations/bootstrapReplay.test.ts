@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import os from 'node:os';
-import fs from 'node:fs';
+import { startEmbeddedPostgres, replayAllMigrations } from './support/embeddedPg';
 
 const MIGRATIONS_DIR = join(process.cwd(), 'supabase', 'migrations');
 
@@ -32,23 +31,12 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
   });
 
   it('from-zero replay of all migrations completes with 0 failures', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { replay } = require('../../../../scripts/replay-migrations.js') as {
-      replay: (args: { dir: string; client: { query: (sql: string) => Promise<unknown> } }) => Promise<{ applied: number; total: number }>;
-    };
-    const { default: EmbeddedPostgres } = await import('embedded-postgres');
+    const pg = await startEmbeddedPostgres({ prefix: 'parity-replay-test-' });
+    const { client } = pg;
     const { Client } = await import('pg');
-    const dataDir = fs.mkdtempSync(join(os.tmpdir(), 'parity-replay-test-'));
-    const port = 55711 + Math.floor(Math.random() * 500);
-    const pg = new EmbeddedPostgres({ databaseDir: dataDir, port, user: 'postgres', password: 'postgres', persistent: false, initdbFlags: ['--encoding=UTF8'] });
-    await pg.initialise();
-    await pg.start();
-    // Windows defaults to WIN1252 client encoding; migrations are UTF-8 (box-drawing chars).
-    process.env.PGCLIENTENCODING = 'utf8';
-    const client = new Client({ host: '127.0.0.1', port, user: 'postgres', password: 'postgres', database: 'postgres' });
-    await client.connect();
+    const port = pg.port;
     try {
-      const { applied, total } = await replay({ dir: MIGRATIONS_DIR, client });
+      const { applied, total } = await replayAllMigrations(client);
       expect(total).toBeGreaterThan(50);
       expect(applied).toBe(total);
 
@@ -1412,21 +1400,572 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
             AND p.pronargs = 2`,
       );
       expect(settlementDescription.rows[0]?.description).toMatch(/LEGACY-ONLY/i);
-    } finally {
-      await client.end().catch(() => {});
-      await pg.stop().catch(() => {});
-      // Windows: PG still holds lock briefly after stop — retry/ignore.
-      for (let i = 0; i < 5; i++) {
+
+      // -------------------------------------------------------------------
+      // #148 (B1): Tenant rider base pay split, frozen at placement
+      // -------------------------------------------------------------------
+      // 1. restaurant_settings_v2.rider_base_rate_per_km exists, defaults 12,
+      //    enforces CHECK (1..1000), and backfilled from delivery_rate_per_km.
+      const settingsCols = await client.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'restaurant_settings_v2'
+            AND column_name = 'rider_base_rate_per_km'`,
+      );
+      expect(settingsCols.rows).toHaveLength(1);
+
+      const settlementCols = await client.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'rider_settlements'
+            AND column_name IN ('delivered_base_pay', 'delivered_return_pay', 'delivered_peak_pay')`,
+      );
+      expect(settlementCols.rows.map((r) => r.column_name).sort()).toEqual([
+        'delivered_base_pay',
+        'delivered_peak_pay',
+        'delivered_return_pay',
+      ]);
+
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2 SET rider_base_rate_per_km = 0 WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2 SET rider_base_rate_per_km = 1001 WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+
+      // 2. create_order_with_items persists rider_earning and rider_base_pay independently of delivery_fee.
+      const b1OrderId = (
+        await client.query<{ id: string }>(
+          'SELECT public.create_order_with_items($1::jsonb, $2::jsonb, $3::uuid) AS id',
+          [
+            JSON.stringify({
+              customer_name: 'B1 Customer',
+              customer_phone: '9000004001',
+              delivery_address: 'B1 Lane',
+              items: [{ name: 'Idli', price: 100, quantity: 1 }],
+              total_amount: 148,
+              delivery_fee: 48,
+              rider_earning: 36,
+              rider_base_pay: 36,
+              payment_method: 'online',
+              payment_status: 'paid',
+              order_status: 'created',
+              lat: 24.79,
+              lng: 85.01,
+              distance_km: 3,
+            }),
+            JSON.stringify([{ price_at_order: 100, quantity: 1 }]),
+            tA,
+          ],
+        )
+      ).rows[0].id;
+
+      const b1Created = await client.query<{
+        delivery_fee: string;
+        rider_earning: string;
+        rider_base_pay: string;
+      }>(
+        'SELECT delivery_fee, rider_earning, rider_base_pay FROM public.orders WHERE id = $1',
+        [b1OrderId],
+      );
+      expect(Number(b1Created.rows[0].delivery_fee)).toBe(48);
+      expect(Number(b1Created.rows[0].rider_earning)).toBe(36);
+      expect(Number(b1Created.rows[0].rider_base_pay)).toBe(36);
+
+      // 3. deliver_order prefers frozen rider_earning (36) over delivery_fee (48).
+      const b1Rider = (
+        await client.query<{ id: string }>(
+          "INSERT INTO public.riders (username, phone, password_hash, name, is_active, is_online, total_earnings) VALUES ('b1rider881', '9999900881', 'hash', 'B1 Rider', true, true, 0) RETURNING id",
+        )
+      ).rows[0].id;
+      await client.query(
+        `INSERT INTO public.rider_memberships (rider_id, restaurant_id, status) VALUES ($1, $2, 'active')`,
+        [b1Rider, tA],
+      );
+      await client.query(
+        `UPDATE public.orders
+            SET rider_id = $2, order_status = 'out_for_delivery', pickup_otp_verified_at = now(), delivery_code_required = false
+          WHERE id = $1`,
+        [b1OrderId, b1Rider],
+      );
+      await client.query(
+        'SELECT public.deliver_order($1::uuid, $2::uuid, $3::uuid, NULL::text, NULL::text)',
+        [tA, b1OrderId, b1Rider],
+      );
+
+      const riderAfterDeliver = await client.query<{ total_earnings: string }>(
+        'SELECT total_earnings FROM public.riders WHERE id = $1',
+        [b1Rider],
+      );
+      expect(Number(riderAfterDeliver.rows[0].total_earnings)).toBe(36);
+
+      // 4. deliver_order_leave_at_door prefers frozen rider_earning (30) over delivery_fee (55).
+      const b1LeaveOrderId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id, rider_earning, rider_base_pay,
+              lat, lng, restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('B1 Leave', '9000004002', 'Addr', '[]'::jsonb, 555, 55, 'online', 'paid',
+                   'out_for_delivery', $1, 30, 30, 24.79, 85.01, $2, now(), false)
+           RETURNING id`,
+          [b1Rider, tA],
+        )
+      ).rows[0].id;
+      await client.query('SELECT public.deliver_order_leave_at_door($1, $2, $3, 24.79, 85.01)', [
+        tA,
+        b1LeaveOrderId,
+        b1Rider,
+      ]);
+      const riderAfterLeave = await client.query<{ total_earnings: string }>(
+        'SELECT total_earnings FROM public.riders WHERE id = $1',
+        [b1Rider],
+      );
+      expect(Number(riderAfterLeave.rows[0].total_earnings)).toBe(66);
+
+      // 5. resolve_customer_unreachable prefers rider_base_pay (28) over delivery_fee (60).
+      const b1UnreachOrderId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id, rider_earning, rider_base_pay,
+              lat, lng, restaurant_id, pickup_otp_verified_at, delivery_code_required)
+           VALUES ('B1 Unreach', '9000004003', 'Addr', '[]'::jsonb, 560, 60, 'online', 'paid',
+                   'out_for_delivery', $1, 28, 28, 24.79, 85.01, $2, now(), false)
+           RETURNING id`,
+          [b1Rider, tA],
+        )
+      ).rows[0].id;
+      const b1UnreachRes = await client.query<{ outcome: string; rider_earning: string }>(
+        `SELECT outcome, rider_earning FROM public.resolve_customer_unreachable(
+           $1, $2, $3, 'owner', 'owner_resolved', 'unreachable', 'no answer', 560, 0, now(), false, false
+         )`,
+        [tA, b1UnreachOrderId, b1Rider],
+      );
+      expect(b1UnreachRes.rows[0]?.outcome).toBe('cancelled');
+      expect(Number(b1UnreachRes.rows[0]?.rider_earning)).toBe(28);
+      const b1UnreachRow = await client.query<{ rider_earning: string }>(
+        'SELECT rider_earning FROM public.orders WHERE id = $1',
+        [b1UnreachOrderId],
+      );
+      expect(Number(b1UnreachRow.rows[0]?.rider_earning)).toBe(28);
+
+      // -------------------------------------------------------------------
+      // #149 (B2): Weekly settlement component snapshots via 12-arg RPC
+      // -------------------------------------------------------------------
+      // 1. Only the 12-arg settle_rider_week is callable; the 9-arg signature is dropped
+      //    and any legacy 8-arg signature remains revoked from all roles.
+      const settleProcs = await client.query<{ pronargs: number }>(
+        `SELECT p.pronargs
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public' AND p.proname = 'settle_rider_week'
+          ORDER BY p.pronargs`,
+      );
+      expect(settleProcs.rows.map((r) => Number(r.pronargs))).toEqual([8, 12]);
+
+      for (const role of ['anon', 'authenticated', 'service_role']) {
+        const legacyPriv = await client.query<{ allowed: boolean }>(
+          `SELECT has_function_privilege($1, 'public.settle_rider_week(uuid, date, date, integer, numeric, numeric, numeric, text)', 'EXECUTE') AS allowed`,
+          [role],
+        );
+        expect(legacyPriv.rows[0]?.allowed).toBe(false);
+      }
+
+      const settleSql =
+        'SELECT public.settle_rider_week($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) AS delta';
+
+      // 2. anon and authenticated are revoked; service_role can execute.
+      for (const role of ['anon', 'authenticated']) {
+        await client.query(`SET ROLE ${role}`);
         try {
-          fs.rmSync(dataDir, { recursive: true, force: true });
-          break;
-        } catch {
-          await new Promise((r) => setTimeout(r, 400 * (i + 1)));
-          if (i === 4) {
-            try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 } as unknown as { recursive: boolean; force: boolean }); } catch {}
-          }
+          await expect(
+            client.query(settleSql, [
+              tA,
+              b1Rider,
+              '2026-12-21',
+              '2026-12-27',
+              1,
+              36,
+              0,
+              36,
+              'unauth',
+              36,
+              0,
+              0,
+            ]),
+          ).rejects.toThrow(/permission denied/i);
+        } finally {
+          await client.query('RESET ROLE');
         }
       }
+
+      // 3. service_role persists delivered_base_pay, delivered_return_pay, delivered_peak_pay
+      //    and clamps negative component params to 0 while allowing negative total_amount.
+      await client.query('SET ROLE service_role');
+      try {
+        const firstDelta = await client.query<{ delta: string }>(settleSql, [
+          tA,
+          b1Rider,
+          '2026-12-21',
+          '2026-12-27',
+          2,
+          66,
+          0,
+          66,
+          'week 1',
+          66,
+          0,
+          0,
+        ]);
+        expect(Number(firstDelta.rows[0]?.delta)).toBe(66);
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      const settledRowA = await client.query<{
+        delivered_base_pay: string | null;
+        delivered_return_pay: string | null;
+        delivered_peak_pay: string | null;
+        total_amount: string;
+      }>(
+        `SELECT delivered_base_pay, delivered_return_pay, delivered_peak_pay, total_amount
+           FROM public.rider_settlements
+          WHERE restaurant_id = $1 AND rider_id = $2 AND week_start = '2026-12-21'`,
+        [tA, b1Rider],
+      );
+      expect(Number(settledRowA.rows[0]?.delivered_base_pay)).toBe(66);
+      expect(Number(settledRowA.rows[0]?.delivered_return_pay)).toBe(0);
+      expect(Number(settledRowA.rows[0]?.delivered_peak_pay)).toBe(0);
+      expect(Number(settledRowA.rows[0]?.total_amount)).toBe(66);
+
+      // 4. Re-settling the same (tenant, rider, week_start) updates snapshots & applies delta only,
+      //    while clamping negative component arguments to 0 and allowing negative net total_amount.
+      await client.query('SET ROLE service_role');
+      try {
+        const secondDelta = await client.query<{ delta: string }>(settleSql, [
+          tA,
+          b1Rider,
+          '2026-12-21',
+          '2026-12-27',
+          3,
+          -10,
+          0,
+          -10,
+          'week 1 penalty',
+          80,
+          -5,
+          null,
+        ]);
+        expect(Number(secondDelta.rows[0]?.delta)).toBe(-76);
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      const updatedRowA = await client.query<{
+        delivered_base_pay: string | null;
+        delivered_return_pay: string | null;
+        delivered_peak_pay: string | null;
+        total_amount: string;
+      }>(
+        `SELECT delivered_base_pay, delivered_return_pay, delivered_peak_pay, total_amount
+           FROM public.rider_settlements
+          WHERE restaurant_id = $1 AND rider_id = $2 AND week_start = '2026-12-21'`,
+        [tA, b1Rider],
+      );
+      expect(Number(updatedRowA.rows[0]?.delivered_base_pay)).toBe(80);
+      expect(Number(updatedRowA.rows[0]?.delivered_return_pay)).toBe(0);
+      expect(Number(updatedRowA.rows[0]?.delivered_peak_pay)).toBe(0);
+      expect(Number(updatedRowA.rows[0]?.total_amount)).toBe(-10);
+
+      // 5. Same rider+week at tenant B stays isolated and credits riders.total_settled cleanly.
+      await client.query('SET ROLE service_role');
+      try {
+        const deltaB = await client.query<{ delta: string }>(settleSql, [
+          tB,
+          b1Rider,
+          '2026-12-21',
+          '2026-12-27',
+          1,
+          50,
+          0,
+          50,
+          'tenant b',
+          30,
+          10,
+          10,
+        ]);
+        expect(Number(deltaB.rows[0]?.delta)).toBe(50);
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      const riderSettledTotal = await client.query<{ total_settled: string }>(
+        'SELECT total_settled FROM public.riders WHERE id = $1',
+        [b1Rider],
+      );
+      expect(Number(riderSettledTotal.rows[0]?.total_settled)).toBe(40); // -10 + 50
+
+      // 6. Legacy settlement rows with NULL components stay NULL (no historical backfill).
+      await client.query(
+        `INSERT INTO public.rider_settlements
+           (restaurant_id, rider_id, week_start, week_end, total_deliveries, total_earnings, total_bonus, total_amount)
+         VALUES ($1, $2, '2026-11-30', '2026-12-06', 2, 100, 0, 100)`,
+        [tA, b1Rider],
+      );
+      const legacySettlement = await client.query<{
+        delivered_base_pay: string | null;
+        delivered_return_pay: string | null;
+        delivered_peak_pay: string | null;
+      }>(
+        `SELECT delivered_base_pay, delivered_return_pay, delivered_peak_pay
+           FROM public.rider_settlements
+          WHERE restaurant_id = $1 AND rider_id = $2 AND week_start = '2026-11-30'`,
+        [tA, b1Rider],
+      );
+      expect(legacySettlement.rows[0]?.delivered_base_pay).toBeNull();
+      expect(legacySettlement.rows[0]?.delivered_return_pay).toBeNull();
+      expect(legacySettlement.rows[0]?.delivered_peak_pay).toBeNull();
+
+      // -------------------------------------------------------------------
+      // #150 (B3): Return pay + peak pay schema, freeze, unreachable, batch
+      // -------------------------------------------------------------------
+      // 1. restaurant_settings_v2 defaults and CHECK constraints
+      const b3Defaults = await client.query<{
+        return_pay_enabled: boolean;
+        return_pay_per_km: number;
+        peak_pay_enabled: boolean;
+        peak_pay_start: string | null;
+        peak_pay_end: string | null;
+        peak_pay_amount: number;
+      }>(
+        `SELECT return_pay_enabled, return_pay_per_km, peak_pay_enabled,
+                peak_pay_start, peak_pay_end, peak_pay_amount
+           FROM public.restaurant_settings_v2
+          WHERE restaurant_id = $1`,
+        [tA],
+      );
+      expect(b3Defaults.rows[0]).toEqual({
+        return_pay_enabled: false,
+        return_pay_per_km: 3,
+        peak_pay_enabled: false,
+        peak_pay_start: null,
+        peak_pay_end: null,
+        peak_pay_amount: 0,
+      });
+
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2 SET return_pay_per_km = 0 WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2 SET return_pay_per_km = 1001 WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+      // Disabled peak pay cannot keep non-zero amount
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2 SET peak_pay_enabled = false, peak_pay_amount = 20 WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+      // Enabled peak pay requires amount >= 1 and valid start < end
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2
+              SET peak_pay_enabled = true, peak_pay_amount = 0, peak_pay_start = '19:00', peak_pay_end = '22:00'
+            WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+      await expect(
+        client.query(
+          `UPDATE public.restaurant_settings_v2
+              SET peak_pay_enabled = true, peak_pay_amount = 20, peak_pay_start = '22:00', peak_pay_end = '19:00'
+            WHERE restaurant_id = $1`,
+          [tA],
+        ),
+      ).rejects.toThrow(/check/i);
+      // Valid enabled peak pay succeeds, and toggling off with preserved window + 0 amount succeeds
+      await client.query(
+        `UPDATE public.restaurant_settings_v2
+            SET peak_pay_enabled = true, peak_pay_amount = 20, peak_pay_start = '19:00', peak_pay_end = '22:00'
+          WHERE restaurant_id = $1`,
+        [tA],
+      );
+      await client.query(
+        `UPDATE public.restaurant_settings_v2
+            SET peak_pay_enabled = false, peak_pay_amount = 0
+          WHERE restaurant_id = $1`,
+        [tA],
+      );
+
+      // 2. create_order_with_items persists rider_return_pay and rider_peak_pay
+      const b3OrderId = (
+        await client.query<{ id: string }>(
+          'SELECT public.create_order_with_items($1::jsonb, $2::jsonb, $3::uuid) AS id',
+          [
+            JSON.stringify({
+              customer_name: 'B3 Customer',
+              customer_phone: '9000005001',
+              delivery_address: 'B3 Lane',
+              items: [{ name: 'Idli', price: 100, quantity: 1 }],
+              total_amount: 148,
+              delivery_fee: 48,
+              rider_earning: 58,
+              rider_base_pay: 36,
+              rider_return_pay: 12,
+              rider_peak_pay: 10,
+              payment_method: 'online',
+              payment_status: 'paid',
+              order_status: 'created',
+              lat: 24.79,
+              lng: 85.01,
+              distance_km: 3,
+            }),
+            JSON.stringify([{ price_at_order: 100, quantity: 1 }]),
+            tA,
+          ],
+        )
+      ).rows[0].id;
+
+      const b3Created = await client.query<{
+        rider_earning: string;
+        rider_base_pay: string;
+        rider_return_pay: string | null;
+        rider_peak_pay: string | null;
+      }>(
+        'SELECT rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay FROM public.orders WHERE id = $1',
+        [b3OrderId],
+      );
+      expect(Number(b3Created.rows[0].rider_earning)).toBe(58);
+      expect(Number(b3Created.rows[0].rider_base_pay)).toBe(36);
+      expect(Number(b3Created.rows[0].rider_return_pay)).toBe(12);
+      expect(Number(b3Created.rows[0].rider_peak_pay)).toBe(10);
+
+      // 3. resolve_customer_unreachable zeroes rider_return_pay and rider_peak_pay while keeping rider_base_pay
+      await client.query(
+        `UPDATE public.orders
+            SET rider_id = $2, order_status = 'out_for_delivery', pickup_otp_verified_at = now(), delivery_code_required = false
+          WHERE id = $1`,
+        [b3OrderId, b1Rider],
+      );
+      const b3UnreachRes = await client.query<{ outcome: string; rider_earning: string }>(
+        `SELECT outcome, rider_earning FROM public.resolve_customer_unreachable(
+           $1, $2, $3, 'owner', 'owner_resolved', 'unreachable', 'no answer', 148, 0, now(), false, false
+         )`,
+        [tA, b3OrderId, b1Rider],
+      );
+      expect(b3UnreachRes.rows[0]?.outcome).toBe('cancelled');
+      expect(Number(b3UnreachRes.rows[0]?.rider_earning)).toBe(36);
+      const b3AfterUnreach = await client.query<{
+        rider_earning: string;
+        rider_base_pay: string;
+        rider_return_pay: string;
+        rider_peak_pay: string;
+      }>(
+        'SELECT rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay FROM public.orders WHERE id = $1',
+        [b3OrderId],
+      );
+      expect(Number(b3AfterUnreach.rows[0].rider_earning)).toBe(36);
+      expect(Number(b3AfterUnreach.rows[0].rider_base_pay)).toBe(36);
+      expect(Number(b3AfterUnreach.rows[0].rider_return_pay)).toBe(0);
+      expect(Number(b3AfterUnreach.rows[0].rider_peak_pay)).toBe(0);
+
+      // 4. join_batch & join_batch_held_pair only exist with 18 args (14-arg dropped),
+      //    are restricted to service_role, update base/return pay, and preserve rider_peak_pay.
+      const batchProcs = await client.query<{ proname: string; pronargs: number }>(
+        `SELECT p.proname, p.pronargs
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND p.proname IN ('join_batch', 'join_batch_held_pair')
+          ORDER BY p.proname, p.pronargs`,
+      );
+      expect(batchProcs.rows.map((r) => [r.proname, Number(r.pronargs)])).toEqual([
+        ['join_batch', 18],
+        ['join_batch_held_pair', 18],
+      ]);
+
+      const b3StopA = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id,
+              rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay,
+              lat, lng, distance_km, restaurant_id)
+           VALUES ('Stop A', '9000005010', 'Addr A', '[]'::jsonb, 124, 24, 'online', 'paid',
+                   'ready', $1, 49, 24, 10, 15, 24.80, 85.02, 1.5, $2)
+           RETURNING id`,
+          [b1Rider, tA],
+        )
+      ).rows[0].id;
+      const b3StopB = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.orders
+             (customer_name, customer_phone, delivery_address, items, total_amount, delivery_fee,
+              payment_method, payment_status, order_status, rider_id,
+              rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay,
+              lat, lng, distance_km, restaurant_id)
+           VALUES ('Stop B', '9000005011', 'Addr B', '[]'::jsonb, 136, 36, 'online', 'paid',
+                   'ready', NULL, 66, 36, 12, 18, 24.806, 85.026, 3.0, $1)
+           RETURNING id`,
+          [tA],
+        )
+      ).rows[0].id;
+
+      const batchId1 = 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001';
+      await client.query('SET ROLE service_role');
+      try {
+        await client.query(
+          `SELECT public.join_batch(
+             $1::uuid, $2::uuid, $3::uuid, $4::uuid, '9999900881', $5::jsonb,
+             39::numeric, 66::numeric, 3.2::numeric, 10::numeric, 8::numeric, 18::numeric, 0::numeric, 'admin',
+             24::numeric, 0::numeric, 36::numeric, 12::numeric
+           )`,
+          [batchId1, b3StopA, b3StopB, b1Rider, JSON.stringify([b3StopA, b3StopB])],
+        );
+      } finally {
+        await client.query('RESET ROLE');
+      }
+
+      const batchedRows = await client.query<{
+        id: string;
+        batch_index: number;
+        rider_earning: string;
+        rider_base_pay: string;
+        rider_return_pay: string;
+        rider_peak_pay: string;
+      }>(
+        `SELECT id, batch_index, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay
+           FROM public.orders
+          WHERE id IN ($1, $2)
+          ORDER BY batch_index`,
+        [b3StopA, b3StopB],
+      );
+      expect(Number(batchedRows.rows[0].rider_earning)).toBe(39);
+      expect(Number(batchedRows.rows[0].rider_base_pay)).toBe(24);
+      expect(Number(batchedRows.rows[0].rider_return_pay)).toBe(0);
+      expect(Number(batchedRows.rows[0].rider_peak_pay)).toBe(15); // preserved!
+      expect(Number(batchedRows.rows[1].rider_earning)).toBe(66);
+      expect(Number(batchedRows.rows[1].rider_base_pay)).toBe(36);
+      expect(Number(batchedRows.rows[1].rider_return_pay)).toBe(12);
+      expect(Number(batchedRows.rows[1].rider_peak_pay)).toBe(18); // preserved!
+
+      // Cleanup active batch orders before test finishes
+      await client.query(`UPDATE public.orders SET order_status = 'delivered', delivered_at = now() WHERE id IN ($1, $2)`, [b3StopA, b3StopB]);
+    } finally {
+      await pg.stop();
     }
   }, 300000);
 });

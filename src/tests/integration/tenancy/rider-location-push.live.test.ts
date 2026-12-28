@@ -96,6 +96,10 @@ const live = isDBConfigured;
         total_amount: 200,
         payment_method: 'cod',
         order_status: options.status ?? 'out_for_delivery',
+        pickup_otp_verified_at:
+          (options.status ?? 'out_for_delivery') === 'out_for_delivery'
+            ? new Date().toISOString()
+            : null,
         lat: 24.79,
         lng: 85.01,
         distance_km: 3,
@@ -216,10 +220,18 @@ const live = isDBConfigured;
     await insertSubscription(riderA, tokenA);
     await insertSubscription(riderB, tokenB);
 
+    // Intercept only the FCM send; Supabase's own DB requests also use global
+    // fetch and must reach the real network.
+    const realFetch = globalThis.fetch;
     const sent: string[] = [];
-    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
-      sent.push(String(init?.body ?? ''));
-      return { ok: true, status: 200 } as Response;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith('https://fcm.googleapis.com/')) {
+        sent.push(String(init?.body ?? ''));
+        return { ok: true, status: 200 } as Response;
+      }
+      return realFetch(input as RequestInfo, init);
     }));
 
     await notifyRidersOfOrder(orderA.id);
@@ -254,9 +266,10 @@ const live = isDBConfigured;
 
     const foreign = await admin
       .from('rider_offer_rejections')
-      .select('id')
+      .select('order_id')
       .eq('rider_id', riderA)
       .eq('order_id', orderB.id);
+    expect(foreign.error).toBeNull();
     expect(foreign.data).toEqual([]);
   }, 60_000);
 });

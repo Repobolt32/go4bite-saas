@@ -53,8 +53,6 @@ vi.mock('@/app/actions/ownerActions', () => ({
 
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: vi.fn().mockResolvedValue({
-    upTo2Km: 30,
-    upTo3_5Km: 40,
     perKmRate: 12,
   }),
 }));
@@ -511,7 +509,7 @@ describe('adminActions', () => {
         .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'pending', batch_id: 'batch-1', restaurant_id: 'tenant-1' }, error: null }) }) }) })
         .mockReturnValueOnce(profileStub())
         .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }) }) }) }) }) })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }], error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', rider_base_pay: 40, rider_earning: 40, delivery_fee: 99, order_status: 'ready' }], error: null }) }) }) })
         .mockReturnValueOnce({
           update: (payload: Record<string, unknown>) => {
             capturedSurvivorUpdate = payload;
@@ -525,6 +523,122 @@ describe('adminActions', () => {
       expect(result.success).toBe(true);
       expect(capturedSurvivorUpdate).toEqual({ batch_id: null, batch_index: null, rider_earning: 40 });
       expect(mocks.mockFrom).toHaveBeenCalledWith('batches');
+    });
+
+    it('should restore return pay on a batched survivor with distance_km when return pay is enabled', async () => {
+      const { getRiderPayoutConfig } = await import('@/lib/riderPayoutConfig');
+      vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+        perKmRate: 12,
+        returnPayEnabled: true,
+        returnPayPerKm: 3,
+      });
+      let capturedSurvivorUpdate: Record<string, unknown> | null = null;
+      mocks.mockFrom
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'pending', batch_id: 'batch-1', restaurant_id: 'tenant-1' }, error: null }) }) }) })
+        .mockReturnValueOnce(profileStub())
+        .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }) }) }) }) }) })
+        .mockReturnValueOnce({
+          select: () => ({
+            eq: () => ({
+              neq: () =>
+                Promise.resolve({
+                  data: [{
+                    id: 'survivor-id',
+                    rider_base_pay: 36,
+                    rider_return_pay: 0,
+                    rider_peak_pay: 10,
+                    rider_earning: 46,
+                    distance_km: 3.4,
+                    delivery_fee: 99,
+                    order_status: 'ready',
+                    restaurant_id: 'tenant-1',
+                  }],
+                  error: null,
+                }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          update: (payload: Record<string, unknown>) => {
+            capturedSurvivorUpdate = payload;
+            return { eq: () => Promise.resolve({ error: null }) };
+          },
+        })
+        .mockReturnValueOnce({ delete: () => ({ eq: () => Promise.resolve({ error: null }) }) });
+
+      const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+      expect(result.success).toBe(true);
+      expect(capturedSurvivorUpdate).toEqual({
+        batch_id: null,
+        batch_index: null,
+        rider_base_pay: 36,
+        rider_return_pay: 10,
+        rider_earning: 56,
+      });
+    });
+
+    it('keeps frozen base pay and zeroes return/peak pay on stage-3 cancel, and does not invent peak for null survivor', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-27T14:30:00.000Z')); // 20:00 IST
+      try {
+        const { getRiderPayoutConfig } = await import('@/lib/riderPayoutConfig');
+        vi.mocked(getRiderPayoutConfig).mockResolvedValueOnce({
+          perKmRate: 12,
+          returnPayEnabled: true,
+          returnPayPerKm: 3,
+          peakPayEnabled: true,
+          peakPayStart: '19:00',
+          peakPayEnd: '22:00',
+          peakPayAmount: 30,
+        });
+        let capturedSurvivorUpdate: Record<string, unknown> | null = null;
+        mocks.mockFrom
+          .mockReturnValueOnce({ select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { order_status: 'confirmed', payment_status: 'pending', batch_id: 'batch-1', restaurant_id: 'tenant-1' }, error: null }) }) }) })
+          .mockReturnValueOnce(profileStub())
+          .mockReturnValueOnce({ update: () => ({ eq: () => ({ eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER, payment_status: 'pending' }, error: null }) }) }) }) }) })
+          .mockReturnValueOnce({
+            select: () => ({
+              eq: () => ({
+                neq: () =>
+                  Promise.resolve({
+                    data: [{
+                      id: 'survivor-id',
+                      rider_base_pay: 36,
+                      rider_return_pay: 0,
+                      rider_peak_pay: null,
+                      rider_earning: 36,
+                      distance_km: 3.4,
+                      delivery_fee: 99,
+                      order_status: 'ready',
+                      restaurant_id: 'tenant-1',
+                    }],
+                    error: null,
+                  }),
+              }),
+            }),
+          })
+          .mockReturnValueOnce({
+            update: (payload: Record<string, unknown>) => {
+              capturedSurvivorUpdate = payload;
+              return { eq: () => Promise.resolve({ error: null }) };
+            },
+          })
+          .mockReturnValueOnce({ delete: () => ({ eq: () => Promise.resolve({ error: null }) }) });
+
+        const result = await updateOrderStatus(VALID_ORDER, 'cancelled');
+
+        expect(result.success).toBe(true);
+        expect(capturedSurvivorUpdate).toEqual({
+          batch_id: null,
+          batch_index: null,
+          rider_base_pay: 36,
+          rider_return_pay: 10,
+          rider_earning: 46,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -676,7 +790,7 @@ describe('adminActions', () => {
       mocks.mockFrom
         .mockReturnValueOnce({ select: mockSelect })
         .mockReturnValueOnce({ update: mockUpdate })
-        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }], error: null }) }) }) })
+        .mockReturnValueOnce({ select: () => ({ eq: () => ({ neq: () => Promise.resolve({ data: [{ id: 'survivor-id', rider_base_pay: 40, rider_earning: 40, delivery_fee: 99, order_status: 'ready' }], error: null }) }) }) })
         .mockReturnValueOnce({
           update: (payload: Record<string, unknown>) => {
             capturedSurvivorUpdate = payload;
@@ -709,7 +823,7 @@ describe('adminActions', () => {
             eq: () => ({
               neq: () =>
                 Promise.resolve({
-                  data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }],
+                  data: [{ id: 'survivor-id', rider_base_pay: 40, rider_earning: 40, delivery_fee: 99, order_status: 'ready' }],
                   error: null,
                 }),
             }),
@@ -744,7 +858,7 @@ describe('adminActions', () => {
             eq: () => ({
               neq: () =>
                 Promise.resolve({
-                  data: [{ id: 'survivor-id', delivery_fee: 40, order_status: 'ready' }],
+                  data: [{ id: 'survivor-id', rider_base_pay: 40, rider_earning: 40, delivery_fee: 99, order_status: 'ready' }],
                   error: null,
                 }),
             }),

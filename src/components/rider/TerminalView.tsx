@@ -10,7 +10,7 @@ import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
 import PickupCodeEntry from './PickupCodeDisplay';
 import UnreachableControls, { type ActiveUnreachableReport } from './UnreachableControls';
-import { DEFAULT_RIDER_PAYOUT, calculateRiderPayout, type RiderPayoutConfig } from '@/lib/riderPayout';
+import { DEFAULT_RIDER_PAYOUT, resolveOrderDisplayEarning, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import { haversineKm, type LatLng } from '@/lib/batch';
@@ -40,6 +40,7 @@ interface ActiveOrder {
   batch_id: string | null;
   batch_index: number | null;
   rider_accepted_at?: string | null;
+  created_at?: string | null;
   delivery_code_required?: boolean | null;
   payment_method?: string | null;
   leave_at_door_enabled?: boolean | null;
@@ -101,7 +102,10 @@ export default function TerminalView({
       )
     : resolvedActiveOrders;
 
-  const tripEarning = tripStops.reduce((sum, o) => sum + (o.rider_earning ?? 0), 0);
+  const tripEarning = tripStops.reduce(
+    (sum, o) => sum + resolveOrderDisplayEarning(o, payoutConfig),
+    0,
+  );
 
   const lastStop = isBatchTrip ? tripStops[tripStops.length - 1] : null;
   const earlierStops = isBatchTrip ? tripStops.slice(0, -1) : [];
@@ -191,9 +195,7 @@ export default function TerminalView({
   };
 
   const renderOrderDetails = (order: ActiveOrder) => {
-    const orderPayout = order.distance_km != null
-      ? calculateRiderPayout(order.distance_km, payoutConfig)
-      : null;
+    const orderPayout = resolveOrderDisplayEarning(order, payoutConfig);
     return (
       <div className="space-y-3 mb-6">
         <div className="flex justify-between text-xs font-semibold">
@@ -222,7 +224,7 @@ export default function TerminalView({
         </div>
         <div className="flex justify-between text-xs font-semibold">
           <span className="text-[#9C9C9C] font-medium tracking-wide">You earn</span>
-          <span className="text-[#3AB757] font-bold">₹{order.rider_earning ?? orderPayout ?? 0}</span>
+          <span className="text-[#3AB757] font-bold">₹{orderPayout}</span>
         </div>
       </div>
     );
@@ -520,6 +522,7 @@ export default function TerminalView({
             isOpen={true}
             onClose={() => setConfirmingOrderId(null)}
             onConfirm={(code) => onDelivered(confirmingOrder.id, code)}
+            payoutConfig={payoutConfig}
           />
         );
       })()}

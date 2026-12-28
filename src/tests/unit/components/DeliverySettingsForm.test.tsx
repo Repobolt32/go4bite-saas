@@ -4,6 +4,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 const mocks = vi.hoisted(() => ({
   getRestaurantSettings: vi.fn(),
   updateDeliveryRate: vi.fn(),
+  updateRiderBaseRate: vi.fn(),
+  updateReturnPaySettings: vi.fn(),
+  updatePeakPaySettings: vi.fn(),
   updateOperatingHours: vi.fn(),
   push: vi.fn(),
 }));
@@ -11,60 +14,198 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/app/actions/ownerActions', () => ({
   getRestaurantSettings: mocks.getRestaurantSettings,
   updateDeliveryRate: mocks.updateDeliveryRate,
+  updateRiderBaseRate: mocks.updateRiderBaseRate,
+  updateReturnPaySettings: mocks.updateReturnPaySettings,
+  updatePeakPaySettings: mocks.updatePeakPaySettings,
   updateOperatingHours: mocks.updateOperatingHours,
 }));
 vi.mock('@/components/ui/ToastProvider', () => ({ useToast: () => ({ push: mocks.push }) }));
 
 import DeliverySettingsForm from '@/components/admin/DeliverySettingsForm';
 
-describe('DeliverySettingsForm (S2-02 tenant rate)', () => {
+describe('DeliverySettingsForm (#148 customer vs rider rate split)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getRestaurantSettings.mockResolvedValue({
       success: true,
-      data: { delivery_rate_per_km: 18, open_time: '09:00:00', close_time: '22:00:00' },
+      data: {
+        delivery_rate_per_km: 18,
+        rider_base_rate_per_km: 14,
+        return_pay_enabled: false,
+        return_pay_per_km: 3,
+        peak_pay_enabled: false,
+        peak_pay_start: null,
+        peak_pay_end: null,
+        peak_pay_amount: 0,
+        open_time: '09:00:00',
+        close_time: '22:00:00',
+      },
     });
     mocks.updateDeliveryRate.mockResolvedValue({ success: true, data: { ratePerKm: 18 } });
+    mocks.updateRiderBaseRate.mockResolvedValue({ success: true, data: { ratePerKm: 14 } });
+    mocks.updateReturnPaySettings.mockResolvedValue({ success: true, data: { enabled: false, perKmRate: 3 } });
+    mocks.updatePeakPaySettings.mockResolvedValue({
+      success: true,
+      data: { enabled: false, startTime: null, endTime: null, amount: 0 },
+    });
     mocks.updateOperatingHours.mockResolvedValue({ success: true });
   });
 
-  it('loads the tenant rate and normalizes HH:MM:SS → HH:MM into the inputs', async () => {
+  it('loads separate customer and rider rates and normalizes HH:MM:SS → HH:MM', async () => {
     render(<DeliverySettingsForm />);
     await waitFor(() => expect(screen.getByLabelText('Opens at')).toHaveValue('09:00'));
     expect(screen.getByLabelText('Closes at')).toHaveValue('22:00');
-    expect(screen.getByLabelText('Delivery rate per started km')).toHaveValue(18);
+    expect(screen.getByLabelText(/Customer delivery charge/i)).toHaveValue(18);
+    expect(screen.getByLabelText(/Rider base pay/i)).toHaveValue(14);
+    expect(screen.getByLabelText('Enable return pay')).not.toBeChecked();
+    expect(screen.getByLabelText('Return pay rate (₹/km)')).toHaveValue(3);
+    expect(screen.getByLabelText('Enable peak pay')).not.toBeChecked();
+    expect(screen.getByLabelText('Peak pay start time')).toHaveValue('');
+    expect(screen.getByLabelText('Peak pay end time')).toHaveValue('');
+    expect(screen.getByLabelText('Peak pay amount (₹/order)')).toHaveValue(0);
   });
 
-  it('shows an inline validation error without calling the server', async () => {
+  it('renders a live customer-vs-rider gap preview as rates change', async () => {
     render(<DeliverySettingsForm />);
-    const rate = await screen.findByLabelText('Delivery rate per started km');
-    await waitFor(() => expect(rate).toHaveValue(18));
-    fireEvent.change(rate, { target: { value: '0' } });
+    const customerInput = await screen.findByLabelText(/Customer delivery charge/i);
+    const riderInput = screen.getByLabelText(/Rider base pay/i);
+    await waitFor(() => expect(customerInput).toHaveValue(18));
+
+    fireEvent.change(customerInput, { target: { value: '12' } });
+    fireEvent.change(riderInput, { target: { value: '16' } });
+
+    // At 2 km: customer pays ₹24, rider earns ₹32 -> owner-funded gap ₹8
+    const preview = screen.getByTestId('delivery-gap-preview');
+    expect(preview).toHaveTextContent(/2 km/i);
+    expect(preview).toHaveTextContent('₹24');
+    expect(preview).toHaveTextContent('₹32');
+    expect(preview).toHaveTextContent(/gap/i);
+    expect(preview).toHaveTextContent('₹8');
+  });
+
+  it('validates both rates inline without calling the server', async () => {
+    render(<DeliverySettingsForm />);
+    const customerRate = await screen.findByLabelText(/Customer delivery charge/i);
+    await waitFor(() => expect(customerRate).toHaveValue(18));
+    fireEvent.change(customerRate, { target: { value: '0' } });
     const form = screen.getByRole('button', { name: /save delivery settings/i }).closest('form');
     if (!form) throw new Error('form missing');
     fireEvent.submit(form);
     await waitFor(() => expect(screen.getByText(/whole rupee/i)).toBeVisible());
     expect(mocks.updateDeliveryRate).not.toHaveBeenCalled();
-    expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
+    expect(mocks.updateRiderBaseRate).not.toHaveBeenCalled();
+
+    fireEvent.change(customerRate, { target: { value: '18' } });
+    fireEvent.change(screen.getByLabelText(/Rider base pay/i), { target: { value: '1001' } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(screen.getByText(/1 and ₹1,?000/i)).toBeVisible());
+    expect(mocks.updateDeliveryRate).not.toHaveBeenCalled();
+    expect(mocks.updateRiderBaseRate).not.toHaveBeenCalled();
   });
 
-  it('saves the tenant rate then hours and toasts once', async () => {
+  it('saves customer rate, rider rate, return pay, then hours and toasts once', async () => {
     render(<DeliverySettingsForm />);
     await waitFor(() => expect(screen.getByLabelText('Opens at')).toHaveValue('09:00'));
-    fireEvent.change(screen.getByLabelText('Delivery rate per started km'), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText(/Customer delivery charge/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText(/Rider base pay/i), { target: { value: '15' } });
+    fireEvent.click(screen.getByLabelText('Enable return pay'));
+    fireEvent.change(screen.getByLabelText('Return pay rate (₹/km)'), { target: { value: '4' } });
+
+    // At 2 km: customer pays ₹40; rider earns Base ₹30 + Return ₹8 = ₹38 -> Customer margin +₹2
+    const preview = screen.getByTestId('delivery-gap-preview');
+    expect(preview).toHaveTextContent('Base ₹30 + Return ₹8');
+    expect(preview).toHaveTextContent('Rider earns ₹38');
+
     fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
     await waitFor(() => expect(mocks.updateDeliveryRate).toHaveBeenCalledWith(20));
+    expect(mocks.updateDeliveryRate).toHaveBeenCalledWith(20);
+    expect(mocks.updateRiderBaseRate).toHaveBeenCalledWith(15);
+    expect(mocks.updateReturnPaySettings).toHaveBeenCalledWith({ enabled: true, perKmRate: 4 });
+    expect(mocks.updatePeakPaySettings).toHaveBeenCalledWith({
+      enabled: false,
+      startTime: null,
+      endTime: null,
+      amount: 0,
+    });
     expect(mocks.updateOperatingHours).toHaveBeenCalledWith('09:00', '22:00');
     expect(mocks.push).toHaveBeenCalledWith(expect.stringMatching(/saved/i), 'success');
+  });
+
+  it('toggles peak pay, updates live preview with base + return + peak, and persists peak pay settings', async () => {
+    render(<DeliverySettingsForm />);
+    const peakToggle = await screen.findByLabelText('Enable peak pay');
+    await waitFor(() => expect(peakToggle).not.toBeChecked());
+
+    fireEvent.click(peakToggle);
+    fireEvent.change(screen.getByLabelText('Peak pay start time'), { target: { value: '19:00' } });
+    fireEvent.change(screen.getByLabelText('Peak pay end time'), { target: { value: '22:00' } });
+    fireEvent.change(screen.getByLabelText('Peak pay amount (₹/order)'), { target: { value: '15' } });
+
+    // At 2 km: customer pays ₹36; rider earns Base ₹28 + Return ₹0 + Peak ₹15 = ₹43 -> gap ₹7
+    const preview = screen.getByTestId('delivery-gap-preview');
+    expect(preview).toHaveTextContent('Base ₹28 + Return ₹0 + Peak ₹15');
+    expect(preview).toHaveTextContent('Rider earns ₹43');
+
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() =>
+      expect(mocks.updatePeakPaySettings).toHaveBeenCalledWith({
+        enabled: true,
+        startTime: '19:00',
+        endTime: '22:00',
+        amount: 15,
+      }),
+    );
+  });
+
+  it('rejects invalid peak pay window or amount inline without calling the server', async () => {
+    render(<DeliverySettingsForm />);
+    const peakToggle = await screen.findByLabelText('Enable peak pay');
+    await waitFor(() => expect(peakToggle).not.toBeChecked());
+
+    fireEvent.click(peakToggle);
+    fireEvent.change(screen.getByLabelText('Peak pay start time'), { target: { value: '22:00' } });
+    fireEvent.change(screen.getByLabelText('Peak pay end time'), { target: { value: '19:00' } });
+    fireEvent.change(screen.getByLabelText('Peak pay amount (₹/order)'), { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/after start time/i));
+    expect(mocks.updatePeakPaySettings).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Peak pay start time'), { target: { value: '19:00' } });
+    fireEvent.change(screen.getByLabelText('Peak pay end time'), { target: { value: '22:00' } });
+    fireEvent.change(screen.getByLabelText('Peak pay amount (₹/order)'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/1 and ₹1,?000/i));
+    expect(mocks.updatePeakPaySettings).not.toHaveBeenCalled();
+  });
+
+  it('validates return pay rate inline without calling the server', async () => {
+    render(<DeliverySettingsForm />);
+    const returnRate = await screen.findByLabelText('Return pay rate (₹/km)');
+    await waitFor(() => expect(returnRate).toHaveValue(3));
+    fireEvent.change(returnRate, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/1 and ₹1,?000/i));
+    expect(mocks.updateReturnPaySettings).not.toHaveBeenCalled();
   });
 
   it('blocks saving and shows a load error when settings cannot be read', async () => {
     mocks.getRestaurantSettings.mockResolvedValue({ success: false, error: 'Database unreachable' });
     render(<DeliverySettingsForm />);
     expect(await screen.findByRole('alert')).toHaveTextContent(/could not load current delivery settings/i);
+    expect(screen.getByLabelText('Enable return pay')).toBeDisabled();
+    expect(screen.getByLabelText('Return pay rate (₹/km)')).toBeDisabled();
+    expect(screen.getByLabelText('Enable peak pay')).toBeDisabled();
+    expect(screen.getByLabelText('Peak pay start time')).toBeDisabled();
+    expect(screen.getByLabelText('Peak pay end time')).toBeDisabled();
+    expect(screen.getByLabelText('Peak pay amount (₹/order)')).toBeDisabled();
     const save = screen.getByRole('button', { name: /save delivery settings/i });
     expect(save).toBeDisabled();
     expect(mocks.updateDeliveryRate).not.toHaveBeenCalled();
+    expect(mocks.updateRiderBaseRate).not.toHaveBeenCalled();
+    expect(mocks.updateReturnPaySettings).not.toHaveBeenCalled();
+    expect(mocks.updatePeakPaySettings).not.toHaveBeenCalled();
     expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
   });
 });

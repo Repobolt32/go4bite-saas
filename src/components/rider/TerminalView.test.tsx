@@ -25,14 +25,6 @@ vi.mock('./OrderBroadcast', () => ({
   ),
 }));
 
-vi.mock('@/lib/riderPayout', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/riderPayout')>();
-  return {
-    ...actual,
-    calculateRiderPayout: (distanceKm: number) => (distanceKm <= 2 ? 30 : distanceKm <= 3.5 ? 40 : Math.ceil(12 * distanceKm)),
-  };
-});
-
 const defaultStats = {
   todayEarnings: 500,
   todayDeliveries: 3,
@@ -699,5 +691,12 @@ describe('TerminalView', () => {
 
     expect(screen.queryByText('Batch Trip · 2 stops')).not.toBeInTheDocument();
     expect(screen.getAllByText('Active Delivery')).toHaveLength(2);
+  });
+
+  it('shows only total earning without component breakdown labels on active order cards', () => {
+    renderTerminal([{ ...mockActiveOrder, rider_earning: 67 }]);
+
+    expect(screen.getByText('₹67')).toBeInTheDocument();
+    expect(screen.queryByText(/Base pay|Return pay|Peak pay/i)).not.toBeInTheDocument();
   });
 });

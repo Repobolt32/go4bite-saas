@@ -161,7 +161,6 @@ const live = isDBConfigured;
     const orderB = await insertOrder(tenantB, 'B', 'ready', 60);
 
     // 1. A's rider sees only A's order, and the offer card carries no PII.
-    provider.riderId = riderA;
     const offersA = await getOffersForRider(riderA);
     expect(offersA.success).toBe(true);
     expect(offersA.data?.map((o) => o.id)).toEqual([orderA.id]);
@@ -171,13 +170,11 @@ const live = isDBConfigured;
     expect(offer).not.toHaveProperty('delivery_address');
 
     // 2. B's rider sees only B's order.
-    provider.riderId = riderB;
     const offersB = await getOffersForRider(riderB);
     expect(offersB.success).toBe(true);
     expect(offersB.data?.map((o) => o.id)).toEqual([orderB.id]);
 
     // 3. A's rider cannot accept B's order id -> "not found".
-    provider.riderId = riderA;
     const crossTenant = await acceptOrder(riderA, orderB.id, riderA);
     expect(crossTenant.success).toBe(false);
     expect(crossTenant.error).toBe('Order not found');
@@ -187,15 +184,18 @@ const live = isDBConfigured;
     expect(accepted.success).toBe(true);
     expect(accepted.earning).toBe(orderA.deliveryFee);
 
-    const rowA = await admin
-      .from('orders')
-      .select('rider_id, rider_earning, rider_phone, restaurant_id')
-      .eq('id', orderA.id)
-      .single();
-    expect(rowA.data).toMatchObject({
+    const [{ data: rowA }, { data: riderRow }] = await Promise.all([
+      admin
+        .from('orders')
+        .select('rider_id, rider_earning, rider_phone, restaurant_id')
+        .eq('id', orderA.id)
+        .single(),
+      admin.from('riders').select('phone').eq('id', riderA).single(),
+    ]);
+    expect(rowA).toMatchObject({
       rider_id: riderA,
       rider_earning: orderA.deliveryFee,
-      rider_phone: '9000000000',
+      rider_phone: riderRow?.phone,
       restaurant_id: tenantA,
     });
 
@@ -227,7 +227,6 @@ const live = isDBConfigured;
   it('two riders racing for one order produce exactly one winner and one "taken" refusal', async () => {
     const contested = await insertOrder(tenantA, 'RACE', 'ready', 72);
 
-    provider.riderId = riderC;
     const [first, second] = await Promise.all([
       acceptOrder(riderC, contested.id, riderC),
       acceptOrder(riderD, contested.id, riderD),

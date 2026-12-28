@@ -1,7 +1,7 @@
 import { test, expect, type Page, type BrowserContext } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { ensureE2EMenu } from './e2eMenuSeed';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 
 /**
  * Failure-path E2E sweep (mock-only, no fixes) â€” failure-path-test-plan.md.
@@ -80,18 +80,20 @@ async function seedCartCheckout(page: Page) {
 async function fillContact(page: Page, name: string, phone: string) {
   await page.fill('#customer-name', name);
   await page.fill('#customer-phone', phone);
+  await page.getByTestId('delivery-location-row').click();
+  await expect(page.getByTestId('add-address-sheet')).toBeVisible();
   await page.fill('#delivery-address', '456 Sweep Road, Test City');
 }
 
 async function detectLocation(page: Page) {
-  await page.click('button:has-text("Detect Location")');
+  await page.getByTestId('use-current-location-btn').click();
 }
 
 async function expectLocationVerified(page: Page) {
   await expect
     .poll(
       async () => {
-        const el = page.locator('p.text-xs.font-bold.mt-2');
+        const el = page.getByTestId('location-status');
         const text = ((await el.textContent().catch(() => '')) || '').toLowerCase();
         if (text.includes("don't deliver")) return 'out-of-range';
         if (text.includes('fee will be confirmed')) return 'warning';
@@ -101,6 +103,8 @@ async function expectLocationVerified(page: Page) {
       { timeout: 30000, intervals: [500] },
     )
     .toBe('verified');
+  await page.getByTestId('address-sheet-close').click();
+  await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 }
 
 async function ordersByPhone(phone: string) {
@@ -131,7 +135,7 @@ async function cartCount(page: Page): Promise<number> {
 async function loginAdmin(context: BrowserContext) {
   const token = await mintAdminToken();
   await context.addCookies([
-    { name: '__Host-admin_session', value: token, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+    adminSessionCookie(token),
   ]);
 }
 
@@ -144,10 +148,12 @@ test.describe('failure-path sweep: customer location & cart', () => {
     await fillContact(page, 'Sweep 1.3', phone);
     await stubGeolocation(page, GEO_FAR.latitude, GEO_FAR.longitude);
     await detectLocation(page);
-    await expect(page.locator('p.text-xs.font-bold.mt-2')).toContainText(/don't deliver in this area/i, {
+    await expect(page.getByTestId('location-status')).toContainText(/don't deliver in this area/i, {
       timeout: 30000,
     });
     await expect(page.locator('input[name="lat"]')).toHaveCount(0);
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
     await expect(page.locator('button:has-text("Cash on Delivery")')).toBeDisabled();
   });
 
@@ -198,7 +204,7 @@ test.describe('failure-path sweep: customer location & cart', () => {
       await stubGeolocation(page, GEO_NEAR.latitude, GEO_NEAR.longitude);
       await supabase.from('app_settings').update({ delivery_enabled: false }).eq('id', 'global');
       await detectLocation(page);
-      await expect(page.locator('p.text-xs.font-bold.mt-2')).toContainText(/delivery is off/i, { timeout: 30000 });
+      await expect(page.getByTestId('location-status')).toContainText(/delivery is off/i, { timeout: 30000 });
       await expect(page.locator('input[name="lat"]')).toHaveCount(0);
     } finally {
       await supabase.from('app_settings').update({ delivery_enabled: prevEnabled ?? true }).eq('id', 'global');

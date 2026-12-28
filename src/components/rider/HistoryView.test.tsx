@@ -68,6 +68,30 @@ describe('HistoryView', () => {
     expect(screen.queryByText('Cancelled')).not.toBeInTheDocument();
   });
 
+  it('falls back to tenant payoutConfig when rider_earning is null and distance_km is present', () => {
+    render(
+      <HistoryView
+        orders={[
+          {
+            id: 'order-legacy',
+            friendly_id: '3001',
+            customer_name: 'Legacy User',
+            delivery_address: '10 Main Rd',
+            distance_km: 3,
+            rider_earning: null,
+            delivered_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            order_status: 'delivered',
+          },
+        ]}
+        loading={false}
+        payoutConfig={{ perKmRate: 15 }}
+      />
+    );
+
+    expect(screen.getByText('₹45')).toBeInTheDocument();
+  });
+
   it('renders a paid cancelled trip with a badge and the updated_at time', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-13T12:00:00.000Z'));
@@ -195,5 +219,12 @@ describe('HistoryView', () => {
 
     expect(screen.queryByTestId('history-error')).not.toBeInTheDocument();
     expect(screen.queryByText('Last 24 Hours')).not.toBeInTheDocument();
+  });
+
+  it('shows total order earning without component breakdown labels', () => {
+    render(<HistoryView orders={mockOrders} loading={false} />);
+
+    expect(screen.getByText('₹45')).toBeInTheDocument();
+    expect(screen.queryByText(/Base pay|Return pay|Peak pay/i)).not.toBeInTheDocument();
   });
 });

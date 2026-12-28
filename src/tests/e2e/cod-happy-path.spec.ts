@@ -1,8 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken, mintRiderToken } from './authTokens';
-import { e2eAdminPath } from './e2eMenuSeed';
+import { mintAdminToken, mintRiderToken, adminSessionCookie } from './authTokens';
+import { e2eAdminPath, e2eTenantSlug } from './e2eMenuSeed';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -47,11 +47,30 @@ test.beforeAll(async () => {
 
   if (error || !rider) throw new Error(`Failed to create test rider: ${error?.message}`);
   testRiderId = rider.id;
+
+  const { data: tenant, error: tenantError } = await supabase
+    .from('restaurants')
+    .select('id')
+    .eq('slug', e2eTenantSlug())
+    .single();
+  if (tenantError || !tenant) {
+    throw new Error(`Failed to resolve deployment tenant: ${tenantError?.message ?? 'not found'}`);
+  }
+  // Tenant-scoped offers and rider reads require an active membership.
+  const { error: membershipError } = await supabase.from('rider_memberships').insert({
+    rider_id: testRiderId,
+    restaurant_id: tenant.id,
+    status: 'active',
+  });
+  if (membershipError) {
+    throw new Error(`Failed to create test rider membership: ${membershipError.message}`);
+  }
 });
 
 test.afterAll(async () => {
   await cleanupTestData();
   if (testRiderId) {
+    await supabase.from('rider_memberships').delete().eq('rider_id', testRiderId);
     await supabase.from('riders').delete().eq('id', testRiderId);
   }
 });
@@ -117,19 +136,23 @@ test.describe('COD Happy Path', () => {
     // Fill checkout form
     await page.fill('#customer-name', 'E2E Happy Path');
     await page.fill('#customer-phone', customerPhone);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '123 Test Lane, Test City');
 
     // Mock geolocation and detect location
     await context.grantPermissions(['geolocation']);
     await mockGeolocation(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
 
     // Wait for location confirmation text
     await expect.poll(async () => {
-      const status = page.locator('p.text-xs.font-bold.mt-2');
+      const status = page.getByTestId('location-status');
       const text = (await status.textContent().catch(() => '')) || '';
       return text.includes('✅') || text.includes('📍') || text.includes('Verified');
     }, { timeout: 15000, intervals: [500] }).toBe(true);
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     // Click Cash on Delivery
     await page.click('button:has-text("Cash on Delivery")');
@@ -150,7 +173,7 @@ test.describe('COD Happy Path', () => {
     // Inject admin cookie to bypass login form
     const adminToken = await mintAdminToken();
     await context.addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
     ]);
 
     await page.goto(e2eAdminPath('/admin/orders'));

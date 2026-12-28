@@ -178,4 +178,101 @@ describe('terminal stats earnings parity with earnings history (#155)', () => {
     );
     expect(statsDelivered?.eqs.restaurant_id).toBe(TENANT_ID);
   });
+
+  it('does not expose payoutConfig or peak/return settings on dashboard payload and resolves null active-order earning server-side', async () => {
+    const activeOrders = [
+      {
+        id: 'act-1',
+        friendly_id: 'ORD-99',
+        order_status: 'out_for_delivery',
+        customer_name: 'Asha',
+        customer_phone: '9999999999',
+        delivery_address: '10 MG Rd',
+        distance_km: 3.4,
+        rider_earning: null,
+        lat: 12.97,
+        lng: 77.59,
+        manual_dispatch: false,
+        batch_id: null,
+        batch_index: null,
+        rider_accepted_at: '2026-12-16T08:15:00.000Z',
+        rider_id: RIDER_ID,
+        delivery_code_required: false,
+        payment_method: 'cod',
+        // 13:30 UTC == 19:00 IST (inside 18:00-22:00 peak window)
+        created_at: '2026-12-16T13:30:00.000Z',
+      },
+    ];
+    const settingsRow = {
+      leave_at_door_enabled: false,
+      rider_base_rate_per_km: 15,
+      return_pay_enabled: true,
+      return_pay_per_km: 4,
+      peak_pay_enabled: true,
+      peak_pay_start: '18:00',
+      peak_pay_end: '22:00',
+      peak_pay_amount: 25,
+    };
+
+    db.from.mockReset();
+    db.from.mockImplementation((table: string) => {
+      const probe: Probe = { table, eqs: {}, gtes: {}, ltes: {}, lts: {} };
+      let notCall = false;
+      const resolveData = () => {
+        if (table === 'riders') {
+          return {
+            data: {
+              total_deliveries: 10,
+              total_earnings: 5000,
+              rider_memberships: [{ id: 'm1', restaurant_id: TENANT_ID, status: 'active' }],
+            },
+            error: null,
+          };
+        }
+        if (table === 'orders') {
+          if (notCall) return { data: activeOrders, error: null };
+          return { data: [], error: null };
+        }
+        if (table === 'restaurant_settings_v2') {
+          return { data: settingsRow, error: null };
+        }
+        return { data: [], error: null };
+      };
+      const chain: Record<string, unknown> = {};
+      const proxy: unknown = new Proxy(chain, {
+        get: (_t, prop) => {
+          if (prop === 'then' || prop === 'catch') {
+            const p = Promise.resolve(resolveData());
+            return p[prop].bind(p);
+          }
+          if (prop === 'eq') {
+            return (col: string, val: unknown) => {
+              probe.eqs[col] = val;
+              return proxy;
+            };
+          }
+          if (prop === 'not') {
+            return (col: string) => {
+              if (col === 'order_status') notCall = true;
+              return proxy;
+            };
+          }
+          return () => proxy;
+        },
+      });
+      return proxy;
+    });
+
+    const dashboard = await readRiderDashboardData(RIDER_ID);
+
+    expect(dashboard.success).toBe(true);
+    expect('payoutConfig' in dashboard).toBe(false);
+    const serialized = JSON.stringify(dashboard);
+    for (const secretKey of ['payoutConfig', 'peakPayStart', 'peakPayEnd', 'peakPayAmount', 'returnPayPerKm']) {
+      expect(serialized).not.toContain(secretKey);
+    }
+    // 4 km started * 15 = 60 base + round(3.4 * 4) = 14 return + 25 peak = 99
+    expect(dashboard.activeOrders).toHaveLength(1);
+    expect(dashboard.activeOrders?.[0]?.rider_earning).toBe(99);
+  });
 });

@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Browser } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 
 // E2E business-logic verification for the owner-side post-hoc batch merge
 // (BATCH-NIGHTLY-PROMPT.md B1-B5). Real browser + real DB + real Maps route
@@ -211,14 +211,7 @@ test.afterAll(async () => {
 async function ownerPage(page: Page, q: string): Promise<void> {
   const adminToken = await mintAdminToken();
   await page.context().addCookies([
-    {
-      name: '__Host-admin_session',
-      value: adminToken,
-      url: 'http://localhost:3000',
-      httpOnly: true,
-      secure: true,
-      sameSite: 'Strict',
-    },
+    adminSessionCookie(adminToken),
   ]);
   const response = await page.goto(`/admin/orders?q=${q}`);
   expect(response?.status()).toBe(200);

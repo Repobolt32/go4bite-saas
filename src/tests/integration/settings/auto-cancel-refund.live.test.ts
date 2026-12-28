@@ -40,9 +40,9 @@ describe.skipIf(!isDBConfigured)('auto-cancel writes cancellation stage + amount
       const inserted = await client.query(
         `INSERT INTO public.orders
            (restaurant_id, customer_name, customer_phone, delivery_address, payment_method, payment_status,
-            total_amount, items, order_status, created_at)
+            total_amount, items, order_status, created_at, paid_at)
          VALUES ($1, 'ZZ-AUTO-STAGE0', '9000000011', 'Test Address', 'online', 'paid',
-                 340, '[]'::jsonb, 'confirmed', now() - INTERVAL '30 minutes')
+                 340, '[]'::jsonb, 'confirmed', now() - INTERVAL '30 minutes', now() - INTERVAL '30 minutes')
          RETURNING id, total_amount`,
         [tenantId]
       );

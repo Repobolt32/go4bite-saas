@@ -237,9 +237,14 @@ describe.skipIf(!isDBConfigured)('RPC lockdown: anon caller', () => {
       expect(error, 'create_order_with_items must deny anon').not.toBeNull();
     });
 
-    it.skip('auto_reject_expired_orders has no anon-click test by design', () => {
-      // No-arg idempotent sweep: calling it as anon would process REAL expired
-      // orders on live. Grant posture must be reviewed in SQL, not probed here.
+    it('should deny anon auto_reject_expired_orders (auto-cancel sweep)', async () => {
+      // No stale TAG row is seeded: the test DB's pg_cron auto-reject job also
+      // runs this sweep, so row state alone cannot attribute a cancellation to
+      // the anon call. The denial error is the behavioral proof; if the grant
+      // regresses, PostgREST executes the sweep and returns error: null.
+      const { error } = await anon.rpc('auto_reject_expired_orders');
+      expect(error, 'auto_reject_expired_orders must deny anon').not.toBeNull();
+      expect(denialText(error)).toMatch(DENIAL);
     });
   });
 

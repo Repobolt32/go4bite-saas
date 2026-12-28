@@ -19,12 +19,11 @@ let seq = 0;
 const orderIds: string[] = [];
 const riderIds: string[] = [];
 const membershipIds: string[] = [];
+const batchIds: string[] = [];
 
 let admin: SupabaseClient;
 let tenantA = '';
 let tenantB = '';
-let riderA = '';
-let riderB = '';
 
 const suite = isDBConfigured ? describe : describe.skip;
 
@@ -57,6 +56,13 @@ async function seedMembership(riderId: string, restaurantId: string): Promise<vo
     .single();
   if (error || !data) throw new Error(`seed membership failed: ${error?.message}`);
   membershipIds.push(data.id as string);
+}
+
+/** Fresh rider with an active membership so the max-2 active-order cap never leaks between tests. */
+async function riderAt(restaurantId: string, label: string): Promise<string> {
+  const riderId = await seedRider(label);
+  await seedMembership(riderId, restaurantId);
+  return riderId;
 }
 
 async function seedOrder(
@@ -184,6 +190,7 @@ async function resolve(
     actor?: string;
     resolution?: string;
     kind?: string;
+    note?: string | null;
     refund?: number;
     fee?: number;
     clock?: string | null;
@@ -198,7 +205,7 @@ async function resolve(
     p_actor: opts.actor ?? 'system',
     p_resolution: opts.resolution ?? 'cancelled',
     p_report_kind: opts.kind ?? 'unreachable',
-    p_note: 'customer_unreachable',
+    p_note: opts.note ?? null,
     p_refund_amount: opts.refund ?? 300,
     p_cancellation_fee: opts.fee ?? 200,
     p_clock_started_at: opts.clock === undefined ? new Date().toISOString() : opts.clock,
@@ -214,10 +221,6 @@ suite('S3 customer-unreachable (live)', () => {
     admin = makeAdmin();
     tenantA = await provisionTenant(admin, `zz${tenantTag()}a`, `${TAG} A`);
     tenantB = await provisionTenant(admin, `zz${tenantTag()}b`, `${TAG} B`);
-    riderA = await seedRider('a');
-    riderB = await seedRider('b');
-    await seedMembership(riderA, tenantA);
-    await seedMembership(riderB, tenantB);
     await setPolicy(tenantA, {
       cod_enabled: true,
       leave_at_door_enabled: true,
@@ -238,6 +241,7 @@ suite('S3 customer-unreachable (live)', () => {
 
   afterAll(async () => {
     if (orderIds.length > 0) await admin.from('orders').delete().in('id', orderIds);
+    if (batchIds.length > 0) await admin.from('batches').delete().in('id', batchIds);
     if (membershipIds.length > 0) await admin.from('rider_memberships').delete().in('id', membershipIds);
     if (riderIds.length > 0) await admin.from('riders').delete().in('id', riderIds);
     if (tenantA) await admin.from('restaurants').delete().eq('id', tenantA);
@@ -255,16 +259,17 @@ suite('S3 customer-unreachable (live)', () => {
   });
 
   it('prepaid unreachable: call, report, wait, stage-3 money, return, report cancelled', async () => {
-    const { id } = await seedOrder(tenantA, riderA);
-    await callTap(id, tenantA, riderA);
-    const report = await openReport(id, tenantA, riderA);
+    const rider = await riderAt(tenantA, 'prepaid');
+    const { id } = await seedOrder(tenantA, rider);
+    await callTap(id, tenantA, rider);
+    const report = await openReport(id, tenantA, rider);
     expect(report.status).toBe('ok');
     expect(report.cancel_due_at).toBeTruthy();
     // The order stays out for delivery while the report is open.
     expect((await readOrder(id)).order_status).toBe('out_for_delivery');
 
-    const before = await riderTotals(riderA);
-    const resolved = await resolve(id, tenantA, riderA, {
+    const before = await riderTotals(rider);
+    const resolved = await resolve(id, tenantA, rider, {
       actor: 'rider',
       refund: 300,
       fee: 200,
@@ -286,22 +291,23 @@ suite('S3 customer-unreachable (live)', () => {
     expect(ret?.clock_started_at).toBeTruthy();
 
     expect((await readReport(id))?.status).toBe('cancelled');
-    const after = await riderTotals(riderA);
+    const after = await riderTotals(rider);
     // Rider earnings aggregate is credited by settlement, not here; the order
     // carries the pay-once line.
     expect(after.deliveries).toBe(before.deliveries);
   });
 
   it('COD unreachable: no refund, rider paid once, return created, phone prepaid-only', async () => {
-    const { id, phone } = await seedOrder(tenantA, riderA, {
+    const rider = await riderAt(tenantA, 'cod');
+    const { id, phone } = await seedOrder(tenantA, rider, {
       payment_method: 'cod',
       payment_status: 'pending',
       razorpay_payment_id: null,
     });
-    await callTap(id, tenantA, riderA);
-    await openReport(id, tenantA, riderA);
+    await callTap(id, tenantA, rider);
+    await openReport(id, tenantA, rider);
 
-    const resolved = await resolve(id, tenantA, riderA, {
+    const resolved = await resolve(id, tenantA, rider, {
       refund: 300,
       fee: 200,
       prepaidOnly: true,
@@ -352,13 +358,14 @@ suite('S3 customer-unreachable (live)', () => {
   });
 
   it('customer reached aborts the cancellation without money movement', async () => {
-    const { id } = await seedOrder(tenantA, riderA);
-    await callTap(id, tenantA, riderA);
-    await openReport(id, tenantA, riderA);
+    const rider = await riderAt(tenantA, 'reached');
+    const { id } = await seedOrder(tenantA, rider);
+    await callTap(id, tenantA, rider);
+    await openReport(id, tenantA, rider);
     const { data } = await admin.rpc('mark_customer_reached', {
       p_restaurant_id: tenantA,
       p_order_id: id,
-      p_rider_id: riderA,
+      p_rider_id: rider,
       p_actor: 'rider',
     });
     expect((Array.isArray(data) ? data[0] : data)?.status).toBe('ok');
@@ -366,18 +373,19 @@ suite('S3 customer-unreachable (live)', () => {
     expect((await readOrder(id)).order_status).toBe('out_for_delivery');
 
     // A later resolver call finds no open report and writes nothing.
-    const resolved = await resolve(id, tenantA, riderA);
+    const resolved = await resolve(id, tenantA, rider);
     expect(resolved.outcome).toBe('no_report');
     expect((await readOrder(id)).order_status).toBe('out_for_delivery');
   });
 
   it('an owner refusal closes with no refund, rider pay, and the prepaid flag', async () => {
-    const { id, phone } = await seedOrder(tenantA, riderA, {
+    const rider = await riderAt(tenantA, 'refused');
+    const { id, phone } = await seedOrder(tenantA, rider, {
       payment_method: 'cod',
       payment_status: 'pending',
       razorpay_payment_id: null,
     });
-    await openReport(id, tenantA, riderA, 'refused');
+    await openReport(id, tenantA, rider, 'refused');
     const resolved = await resolve(id, tenantA, null, {
       actor: 'owner',
       resolution: 'owner_resolved',
@@ -400,15 +408,16 @@ suite('S3 customer-unreachable (live)', () => {
   });
 
   it('leave-at-door: prepaid delivery records proof, pays once, and closes the report', async () => {
-    const { id } = await seedOrder(tenantA, riderA);
-    await callTap(id, tenantA, riderA);
-    await openReport(id, tenantA, riderA);
-    const before = await riderTotals(riderA);
+    const rider = await riderAt(tenantA, 'lad');
+    const { id } = await seedOrder(tenantA, rider);
+    await callTap(id, tenantA, rider);
+    await openReport(id, tenantA, rider);
+    const before = await riderTotals(rider);
 
     const { error } = await admin.rpc('deliver_order_leave_at_door', {
       p_restaurant_id: tenantA,
       p_order_id: id,
-      p_rider_id: riderA,
+      p_rider_id: rider,
       p_lat: 24.79,
       p_lng: 85.01,
     });
@@ -421,13 +430,14 @@ suite('S3 customer-unreachable (live)', () => {
     expect(Number(order.rider_earning)).toBe(50);
     expect((await readReport(id))?.status).toBe('leave_at_door');
 
-    const after = await riderTotals(riderA);
+    const after = await riderTotals(rider);
     expect(after.deliveries).toBe(before.deliveries + 1);
     expect(after.earnings).toBeCloseTo(before.earnings + 50);
   });
 
   it('leave-at-door refuses a COD order', async () => {
-    const { id } = await seedOrder(tenantA, riderA, {
+    const rider = await riderAt(tenantA, 'lad-cod');
+    const { id } = await seedOrder(tenantA, rider, {
       payment_method: 'cod',
       payment_status: 'pending',
       razorpay_payment_id: null,
@@ -435,7 +445,7 @@ suite('S3 customer-unreachable (live)', () => {
     const { error } = await admin.rpc('deliver_order_leave_at_door', {
       p_restaurant_id: tenantA,
       p_order_id: id,
-      p_rider_id: riderA,
+      p_rider_id: rider,
       p_lat: 24.79,
       p_lng: 85.01,
     });
@@ -444,13 +454,19 @@ suite('S3 customer-unreachable (live)', () => {
   });
 
   it('batch: stop 2 is blocked without a report and allowed with an open one; the return clock waits', async () => {
+    const rider = await riderAt(tenantA, 'batch1');
     const batchId = crypto.randomUUID();
-    const stop1 = await seedOrder(tenantA, riderA, {
+    const { error: batchError } = await admin
+      .from('batches')
+      .insert({ id: batchId, rider_id: rider, restaurant_id: tenantA });
+    if (batchError) throw new Error(`seed batch failed: ${batchError.message}`);
+    batchIds.push(batchId);
+    const stop1 = await seedOrder(tenantA, rider, {
       batch_id: batchId,
       batch_index: 1,
       delivery_code_required: false,
     });
-    const stop2 = await seedOrder(tenantA, riderA, {
+    const stop2 = await seedOrder(tenantA, rider, {
       batch_id: batchId,
       batch_index: 2,
       delivery_code_required: false,
@@ -460,23 +476,23 @@ suite('S3 customer-unreachable (live)', () => {
     const blocked = await admin.rpc('deliver_order', {
       p_restaurant_id: tenantA,
       p_order_id: stop2.id,
-      p_rider_id: riderA,
+      p_rider_id: rider,
     });
     expect(blocked.error?.message).toMatch(/deliver stop 1 first/i);
 
     // Stop 1 unreachable -> stop 2 may deliver.
-    await callTap(stop1.id, tenantA, riderA);
-    const report = await openReport(stop1.id, tenantA, riderA);
+    await callTap(stop1.id, tenantA, rider);
+    const report = await openReport(stop1.id, tenantA, rider);
     expect(report.cancel_due_at).toBeNull();
     const delivered = await admin.rpc('deliver_order', {
       p_restaurant_id: tenantA,
       p_order_id: stop2.id,
-      p_rider_id: riderA,
+      p_rider_id: rider,
     });
     expect(delivered.error).toBeNull();
 
     // Cancel stop 1 now; stop 2 is already delivered, so the clock starts now.
-    const resolved = await resolve(stop1.id, tenantA, riderA);
+    const resolved = await resolve(stop1.id, tenantA, rider);
     expect(resolved.outcome).toBe('cancelled');
     const ret = await readReturn(stop1.id);
     expect(ret?.status).toBe('pending');
@@ -487,20 +503,26 @@ suite('S3 customer-unreachable (live)', () => {
   });
 
   it('batch: cancel during stop 2 defers the return clock until stop 2 is delivered', async () => {
+    const rider = await riderAt(tenantA, 'batch2');
     const batchId = crypto.randomUUID();
-    const stop1 = await seedOrder(tenantA, riderA, {
+    const { error: batchError } = await admin
+      .from('batches')
+      .insert({ id: batchId, rider_id: rider, restaurant_id: tenantA });
+    if (batchError) throw new Error(`seed batch failed: ${batchError.message}`);
+    batchIds.push(batchId);
+    const stop1 = await seedOrder(tenantA, rider, {
       batch_id: batchId,
       batch_index: 1,
       delivery_code_required: false,
     });
-    const stop2 = await seedOrder(tenantA, riderA, {
+    const stop2 = await seedOrder(tenantA, rider, {
       batch_id: batchId,
       batch_index: 2,
       delivery_code_required: false,
     });
 
-    await callTap(stop1.id, tenantA, riderA);
-    await openReport(stop1.id, tenantA, riderA);
+    await callTap(stop1.id, tenantA, rider);
+    await openReport(stop1.id, tenantA, rider);
     const resolved = await resolve(stop1.id, tenantA, null, {
       actor: 'owner',
       resolution: 'owner_resolved',
@@ -515,33 +537,76 @@ suite('S3 customer-unreachable (live)', () => {
     const delivered = await admin.rpc('deliver_order', {
       p_restaurant_id: tenantA,
       p_order_id: stop2.id,
-      p_rider_id: riderA,
+      p_rider_id: rider,
     });
     expect(delivered.error).toBeNull();
     const started = await readReturn(stop1.id);
     expect(started?.clock_started_at).toBeTruthy();
   });
 
+  it('batch: leave-at-door delivers prepaid stop 2 after stop 1 is cancelled', async () => {
+    const rider = await riderAt(tenantA, 'batch-lad');
+    const batchId = crypto.randomUUID();
+    const { error: batchError } = await admin
+      .from('batches')
+      .insert({ id: batchId, rider_id: rider, restaurant_id: tenantA });
+    if (batchError) throw new Error(`seed batch failed: ${batchError.message}`);
+    batchIds.push(batchId);
+    const stop1 = await seedOrder(tenantA, rider, {
+      batch_id: batchId,
+      batch_index: 1,
+      delivery_code_required: false,
+    });
+    const stop2 = await seedOrder(tenantA, rider, {
+      batch_id: batchId,
+      batch_index: 2,
+      delivery_code_required: false,
+    });
+
+    await callTap(stop1.id, tenantA, rider);
+    await openReport(stop1.id, tenantA, rider);
+    const resolved = await resolve(stop1.id, tenantA, null, {
+      actor: 'owner',
+      resolution: 'owner_resolved',
+      clock: null,
+    });
+    expect(resolved.outcome).toBe('cancelled');
+
+    const delivered = await admin.rpc('deliver_order_leave_at_door', {
+      p_restaurant_id: tenantA,
+      p_order_id: stop2.id,
+      p_rider_id: rider,
+      p_lat: 24.79,
+      p_lng: 85.01,
+    });
+    expect(delivered.error).toBeNull();
+    expect((await readOrder(stop2.id)).order_status).toBe('delivered');
+    expect((await readReturn(stop1.id))?.clock_started_at).toBeTruthy();
+  });
+
   it('a cross-tenant rider or tenant cannot resolve another tenant order', async () => {
-    const { id } = await seedOrder(tenantA, riderA);
-    await callTap(id, tenantA, riderA);
-    await openReport(id, tenantA, riderA);
+    const rider = await riderAt(tenantA, 'x-a');
+    const foreignRider = await riderAt(tenantB, 'x-b');
+    const { id } = await seedOrder(tenantA, rider);
+    await callTap(id, tenantA, rider);
+    await openReport(id, tenantA, rider);
 
     const wrongTenant = await resolve(id, tenantB, null, { actor: 'owner' });
     expect(wrongTenant.outcome).toBe('not_found');
 
-    const wrongRider = await resolve(id, tenantA, riderB, { actor: 'rider' });
+    const wrongRider = await resolve(id, tenantA, foreignRider, { actor: 'rider' });
     expect(wrongRider.outcome).toBe('not_found');
     expect((await readOrder(id)).order_status).toBe('out_for_delivery');
   });
 
   it('two concurrent resolutions produce exactly one cancellation', async () => {
-    const { id } = await seedOrder(tenantA, riderA);
-    await callTap(id, tenantA, riderA);
-    await openReport(id, tenantA, riderA);
+    const rider = await riderAt(tenantA, 'concurrent');
+    const { id } = await seedOrder(tenantA, rider);
+    await callTap(id, tenantA, rider);
+    await openReport(id, tenantA, rider);
 
     const [first, second] = await Promise.all([
-      resolve(id, tenantA, riderA, { actor: 'rider' }),
+      resolve(id, tenantA, rider, { actor: 'rider' }),
       resolve(id, tenantA, null, { actor: 'owner', resolution: 'owner_resolved' }),
     ]);
     const outcomes = [first.outcome, second.outcome].sort();

@@ -3,6 +3,8 @@ import { notFound } from 'next/navigation';
 import HomeClient from '@/components/HomeClient';
 import HomeSkeleton from '@/components/HomeSkeleton';
 import { getHomeMenuData } from '@/lib/homeMenu';
+import { getCachedRestoCoordinatesFromDb } from '@/lib/restoLocation';
+import { getCachedTenantDeliveryFeeConfig } from '@/lib/deliveryFeeConfig';
 import {
   getTenantSlugFromHeaders,
   requireTenant,
@@ -29,8 +31,19 @@ async function resolvePageTenant(): Promise<Tenant> {
 }
 
 async function HomeData({ tenant }: { tenant: Tenant }) {
-  const initial = await getHomeMenuData(tenant.id);
-  return <HomeClient tenantId={tenant.id} initial={initial} />;
+  const [initial, restoCoords, feeConfig] = await Promise.all([
+    getHomeMenuData(tenant.id),
+    getCachedRestoCoordinatesFromDb(tenant.id).catch(() => null),
+    getCachedTenantDeliveryFeeConfig(tenant.id).catch(() => null),
+  ]);
+  return (
+    <HomeClient
+      tenantId={tenant.id}
+      initial={initial}
+      restoCoords={restoCoords}
+      feeConfig={feeConfig}
+    />
+  );
 }
 
 export default async function Page() {

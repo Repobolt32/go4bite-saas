@@ -21,6 +21,7 @@ Classification:
 
 | Function | Classification | Tenant source / notes |
 |---|---|---|
+| `allocate_order_invoice_number` | tenant-parameterized | `p_restaurant_id` and `p_order_id` both required; the order lookup is `restaurant_id = p_restaurant_id AND id = p_order_id`. Execute granted to `service_role` only (revoked from `PUBLIC`, `anon`, `authenticated`). |
 | `auto_complete_stuck_orders` | tenant-parameterized | S4-09: `p_restaurant_id` required; the zero-arity overload is dropped. |
 | `auto_reject_expired_orders` | global | Deployment-wide auto-cancel sweep bound to one pg_cron job; every UPDATE is per-order and already tenant-stamped. S4-09 did not rename it (the S4 spec §11 names only auto-complete and force-close). |
 | `block_deliver_cancelled` | row-tenant | BEFORE trigger on `orders`; reads `OLD`/`NEW` only. |
@@ -32,7 +33,7 @@ Classification:
 | `consume_owner_recovery_code` | tenant-parameterized | `p_restaurant_id` required. |
 | `consume_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |
 | `consume_totp_step` | tenant-parameterized | `p_restaurant_id` required. |
-| `create_order_with_items` | tenant-parameterized | Current overload requires `p_restaurant_id`; the 2-argument overload is revoked and refuses the call. |
+| `create_order_with_items` | tenant-parameterized | Current overload requires `p_restaurant_id` and persists `rider_earning`, `rider_base_pay`, `rider_return_pay`, `rider_peak_pay`; the 2-argument overload is revoked and refuses the call. |
 | `create_rider_join_code` | tenant-parameterized | `p_restaurant_id` required. |
 | `db_now` | global | Clock utility with no table access. |
 | `deliver_order` | tenant-parameterized | Current overload requires `p_restaurant_id`; the older UUID/NUMERIC overloads are revoked. |
@@ -47,8 +48,8 @@ Classification:
 | `guard_order_items_immutable` | row-tenant | Trigger on `order_items`; reads `OLD`/`NEW` only. |
 | `increment_rider_settlement` | legacy-only | S4-09 `COMMENT` classification. No application callers; `settle_rider_week` maintains `riders.total_settled`. Retired in M10. |
 | `issue_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |
-| `join_batch` | tenant-derived | Resolves the restaurant from both orders and refuses a cross-tenant pair. |
-| `join_batch_held_pair` | tenant-derived | Same batch-pair tenant assertion. |
+| `join_batch` | tenant-derived | Resolves the restaurant from both orders, refuses a cross-tenant pair, and updates stop `rider_earning`, `rider_base_pay`, `rider_return_pay` while preserving frozen `rider_peak_pay`; replaced 14-arg overload is revoked and dropped, 18-arg granted to `service_role` only. |
+| `join_batch_held_pair` | tenant-derived | Same batch-pair tenant assertion and stop `rider_earning` / `rider_base_pay` / `rider_return_pay` update preserving frozen `rider_peak_pay`; replaced 14-arg overload is revoked and dropped, 18-arg granted to `service_role` only. |
 | `mark_customer_reached` | tenant-parameterized | `p_restaurant_id` required. |
 | `open_unreachable_report` | tenant-parameterized | `p_restaurant_id` required. |
 | `provision_tenant` | global | Platform provisioning creates restaurants and accounts; it is the only allowed restaurant-creation path. |
@@ -62,9 +63,9 @@ Classification:
 | `redeem_rider_join_code` | tenant-parameterized | `p_restaurant_id` required. |
 | `reject_offline_batch_assign` | row-tenant | Trigger on `orders`; reads `NEW` and its batch only. |
 | `reject_rapido_rider_assign` | row-tenant | Trigger on `orders`; reads `NEW` only. |
-| `resolve_customer_unreachable` | tenant-parameterized | `p_restaurant_id` required. |
+| `resolve_customer_unreachable` | tenant-parameterized | `p_restaurant_id` required; strips `rider_return_pay` and `rider_peak_pay` to 0 on stage-3 unreachable cancel while keeping `rider_base_pay` (or legacy `rider_earning`). |
 | `set_rider_location_updated_at` | row-tenant | Trigger on `riders`; reads `OLD`/`NEW` only. |
-| `settle_rider_week` | tenant-parameterized | Current overload requires `p_restaurant_id`; the 8-argument overload is revoked. |
+| `settle_rider_week` | tenant-parameterized | Current 12-argument overload requires `p_restaurant_id` and persists `delivered_base_pay`, `delivered_return_pay`, `delivered_peak_pay`; the 9-argument overload is revoked/dropped and the 8-argument overload is revoked. |
 | `trigger_enqueue_whatsapp_confirmation` | row-tenant | Trigger on `orders`; enqueues for `NEW` only. |
 | `upsert_customer_from_order` | row-tenant | Trigger on `orders`; upserts the `(restaurant_id, phone)` customer of `NEW`. |
 | `verify_delivery_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |

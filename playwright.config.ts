@@ -136,28 +136,5 @@ export default defineConfig({
       stdout: 'pipe',
       stderr: 'pipe',
     },
-    {
-      // License E2E: points the license layer at the drill row so specs can
-      // flip grace/locked states without ever touching the real restaurant row.
-      // Own NEXT_DIST_DIR so it never fights the other dev servers over .next.
-      command: 'npm run dev -- -p 3002',
-      url: 'http://localhost:3002',
-      timeout: 240 * 1000,
-      reuseExistingServer: true,
-      env: {
-        E2E_MODE: 'true',
-        E2E_ALLOWED: 'true',
-        E2E_VERIFICATION_SECRET: process.env.E2E_VERIFICATION_SECRET || '',
-        ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '',
-        JWT_SECRET: process.env.JWT_SECRET || '',
-        NEXT_PUBLIC_RESTO_ID: 'test-drill-resto',
-        NEXT_DIST_DIR: '.next-drill',
-        // Deterministic license state per page load: specs seed the row and
-        // must not race a 6h cached `active` from an earlier spec.
-        LICENSE_CACHE_TTL_MS: '1',
-      },
-      stdout: 'pipe',
-      stderr: 'pipe',
-    },
   ],
 });

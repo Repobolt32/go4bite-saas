@@ -45,9 +45,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteData: vi.fn().mockResolvedValue({ distanceKm: 2, durationSeconds: 300 }),
 }));
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn().mockReturnValue({ allowed: true }),

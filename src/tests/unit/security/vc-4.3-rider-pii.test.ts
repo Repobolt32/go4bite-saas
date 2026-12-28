@@ -132,6 +132,7 @@ describe('VC-4.3: Rider PII Over-collection in getOffersForRider', () => {
       'lng',
       'pickup_area',
       'rider_id',
+      'rider_earning',
     ]);
 
     for (const key of Object.keys(offer)) {

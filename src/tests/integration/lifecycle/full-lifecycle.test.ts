@@ -14,6 +14,7 @@ import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import { decryptDeliveryCode } from '@/lib/deliveryCode';
 import { Category } from '@/types/menu';
 import bcrypt from 'bcryptjs';
+import { ensureRiderMembership, ensureTenantLocation, getDeploymentTenant } from '../tenancy/tenant-helpers';
 
 // Mock only the cookie/session gates. Rider JWT helpers pass through for real
 // so loginRider -> acceptOrder -> startRiding -> delivered runs the real auth chain.
@@ -21,6 +22,7 @@ const authMocks = vi.hoisted(() => ({
   verifyCustomerSession: vi.fn(),
   verifyAdminSession: vi.fn(),
 }));
+const requestState = vi.hoisted(() => ({ slug: '' }));
 
 vi.mock('@/lib/auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/auth')>();
@@ -32,7 +34,11 @@ vi.mock('@/lib/auth', async (importOriginal) => {
 });
 
 vi.mock('next/headers', () => ({
-  headers: vi.fn().mockResolvedValue(new Headers()),
+  headers: vi.fn().mockImplementation(async () => {
+    const h = new Headers();
+    if (requestState.slug) h.set('x-go4bite-tenant', requestState.slug);
+    return h;
+  }),
   cookies: vi.fn().mockResolvedValue({
     set: vi.fn(),
     get: vi.fn().mockImplementation((name: string) => {
@@ -65,12 +71,21 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
   let baseDeliveries = 0;
   let baseEarnings = 0;
   let originalE2E: string | undefined;
+  let tenantId = '';
+  let restoreLocation: (() => Promise<void>) | null = null;
 
   beforeAll(async () => {
     originalE2E = process.env.E2E_MODE;
     process.env.E2E_MODE = 'true';
     authMocks.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: TEST_PHONE, orderIds: [] } });
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+
+    // Owner actions are path-tenant scoped; drive the legacy deployment tenant
+    // through its slug so the same order flows through real owner/rider seams.
+    const deployment = await getDeploymentTenant(supabase);
+    tenantId = deployment.id;
+    requestState.slug = deployment.slug;
+    restoreLocation = await ensureTenantLocation(supabase, tenantId);
 
     // Cheapest available menu item drives the COD fixture (price tamper-proof).
     const { data: menuItem, error: menuError } = await supabase
@@ -95,12 +110,16 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     if (riderError || !riders || riders.length !== 2) throw new Error(`Failed to mint temp riders: ${riderError?.message}`);
     riderAId = riders.find((r) => r.phone === RIDER_A_PHONE)!.id;
     riderBId = riders.find((r) => r.phone === RIDER_B_PHONE)!.id;
+    await ensureRiderMembership(supabase, riderAId, tenantId);
+    await ensureRiderMembership(supabase, riderBId, tenantId);
     baseDeliveries = Number(riders.find((r) => r.phone === RIDER_A_PHONE)!.total_deliveries || 0);
     baseEarnings = Number(riders.find((r) => r.phone === RIDER_A_PHONE)!.total_earnings || 0);
   });
 
   afterAll(async () => {
     process.env.E2E_MODE = originalE2E;
+    if (restoreLocation) await restoreLocation();
+    requestState.slug = '';
     if (orderId) {
       await supabase.from('order_pickup_codes').delete().eq('order_id', orderId);
       await supabase.from('order_items').delete().eq('order_id', orderId);
@@ -108,11 +127,22 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     }
     if (riderAId || riderBId) {
       const ids = [riderAId, riderBId].filter(Boolean) as string[];
+      await supabase.from('rider_memberships').delete().in('rider_id', ids);
       await supabase.from('rider_settlements').delete().in('rider_id', ids);
       await supabase.from('rider_locations').delete().in('rider_id', ids);
       await supabase.from('riders').delete().in('id', ids);
     }
   });
+
+  // The owner bell opens 30s after placement; simulate that elapsed window so
+  // acceptOrder runs inside its released phase.
+  async function releaseBell(orderToRelease: string): Promise<void> {
+    const { error } = await supabase
+      .from('orders')
+      .update({ created_at: new Date(Date.now() - 60_000).toISOString() })
+      .eq('id', orderToRelease);
+    if (error) throw new Error(`releaseBell failed: ${error.message}`);
+  }
 
   it('customer places COD order -> confirmed, server-side price wins', async () => {
     const { data: menuItem } = await supabase
@@ -136,6 +166,7 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     expect(result.success).toBe(true);
     orderId = (result as { success: true; data: { id: string } }).data?.id || null;
     expect(orderId).toBeTruthy();
+    await releaseBell(orderId as string);
 
     const { data: order } = await supabase.from('orders').select('order_status, payment_method, payment_status').eq('id', orderId as string).single();
     expect(order?.order_status).toBe('confirmed');
@@ -187,6 +218,7 @@ describe('Full Lifecycle: customer -> owner -> rider -> delivered', () => {
     expect(created.success).toBe(true);
     const fixtureId = (created as { success: true; data: { id: string } }).data?.id || null;
     expect(fixtureId).toBeTruthy();
+    await releaseBell(fixtureId as string);
 
     expect((await ownerAcceptOrder(fixtureId as string)).success).toBe(true);
     expect((await markFoodReady(fixtureId as string)).success).toBe(true);

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken, mintRiderToken } from './authTokens';
+import { mintAdminToken, mintRiderToken, adminSessionCookie } from './authTokens';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -139,7 +139,7 @@ test.describe.serial('Order lifecycle hardening', () => {
 
     const adminPage = await context.newPage();
     const adminToken = await mintAdminToken();
-    await context.addCookies([{ name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' }]);
+    await context.addCookies([adminSessionCookie(adminToken)]);
     await adminPage.goto('/admin/orders');
     const ownerCard = adminPage.locator('.glass-card', { hasText: `${TEST_PREFIX}_C` });
 

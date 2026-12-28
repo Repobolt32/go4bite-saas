@@ -9,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   printReceipt: vi.fn().mockResolvedValue({ ok: true }),
   acceptOrder: vi.fn().mockResolvedValue({ success: true }),
+  bookForRapido: vi.fn().mockResolvedValue({ success: true }),
+  unbookRapido: vi.fn().mockResolvedValue({ success: true }),
+  createRapidoDropUrl: vi.fn(),
+  cancelOrderByOwner: vi.fn(),
   ownerConfirmDelivery: vi.fn(),
   getRiderInfoById: vi.fn(),
   canPrint: vi.fn(() => false),
@@ -29,12 +33,25 @@ vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+vi.mock('qrcode', () => ({
+  default: {
+    toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,QRDATA'),
+  },
+}));
+
+vi.mock('@/app/actions/rapidoDropActions', () => ({
+  createRapidoDropUrl: mocks.createRapidoDropUrl,
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   acceptOrder: mocks.acceptOrder,
   markFoodReady: vi.fn().mockResolvedValue({ success: true }),
   dispatchOrder: vi.fn().mockResolvedValue({ success: true }),
   markDeliveredByOwner: vi.fn().mockResolvedValue({ success: true }),
   ownerConfirmDelivery: mocks.ownerConfirmDelivery,
+  cancelOrderByOwner: mocks.cancelOrderByOwner,
+  bookForRapido: mocks.bookForRapido,
+  unbookRapido: mocks.unbookRapido,
   toggleOnlineStatus: vi.fn().mockResolvedValue({ success: true, data: { online_status: true } }),
   getRestaurantSettings: vi.fn().mockResolvedValue({
     success: true,
@@ -44,9 +61,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   getRiderInfoById: mocks.getRiderInfoById,
 }));
 
-vi.mock('@/app/actions/usageActions', () => ({
-  getMonthlyUsage: vi.fn().mockResolvedValue({ success: false }),
-}));
+
 
 vi.mock('@/lib/printing/client', () => ({
   printReceipt: mocks.printReceipt,
@@ -108,6 +123,16 @@ describe('OwnerDashboardClient', () => {
       subscribe: mocks.mockSubscribe,
     });
     mocks.ownerConfirmDelivery.mockResolvedValue({ success: true });
+    mocks.cancelOrderByOwner.mockResolvedValue({ success: true, data: { id: '0', warnings: [] } });
+    mocks.bookForRapido.mockResolvedValue({ success: true });
+    mocks.unbookRapido.mockResolvedValue({ success: true });
+    mocks.createRapidoDropUrl.mockResolvedValue({
+      success: true,
+      data: {
+        url: 'https://app.example.com/drop/token-abc',
+        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      },
+    });
     mocks.getRiderInfoById.mockResolvedValue(null);
     const emptyOk = (data: unknown) => ({
       ok: true,
@@ -126,7 +151,6 @@ describe('OwnerDashboardClient', () => {
           lostBatchAlerts: [],
           pendingReturnIds: [],
           penaltyCandidates: [],
-          usage: null,
           ...snapshotOverrides,
         });
       }
@@ -146,13 +170,16 @@ describe('OwnerDashboardClient', () => {
     vi.unstubAllGlobals();
   });
 
-  it('should render confirmed orders with accept button', () => {
+  it('renders payment, customer contact, total, and accept action for confirmed orders', () => {
     const order = toOrderRecord(mockConfirmedOrder);
 
     render(<OwnerDashboardClient initialOrders={[order]} initialOnlineStatus={true} />);
 
-    const elements = screen.getAllByText('Test Customer');
-    expect(elements.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Test Customer')).toBeInTheDocument();
+    expect(screen.getByText('PAID')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '9876543210' })).toHaveAttribute('href', 'tel:9876543210');
+    expect(screen.getByText('INR 500')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /accept/i })).toBeInTheDocument();
   });
 
   it('should show empty kitchen state when no active orders', () => {
@@ -268,6 +295,172 @@ describe('OwnerDashboardClient', () => {
       expect(badge.textContent).toContain('rider stuck at door');
       expect(screen.queryByText(/Out for Delivery \(\d+\)/)).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /Override/i })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('owner active-order cancellation', () => {
+    it('clears batch_id on a surviving sibling and refreshes orders when a batched order is cancelled', async () => {
+      const orderA = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000011',
+        friendly_id: '#1011',
+        customer_name: 'Batched A',
+        order_status: 'ready',
+        rider_id: 'rider-1',
+        batch_id: 'batch-1',
+        batch_index: 1,
+      } as unknown as OrderRow);
+      const orderB = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000012',
+        friendly_id: '#1012',
+        customer_name: 'Batched B',
+        order_status: 'ready',
+        rider_id: 'rider-1',
+        batch_id: 'batch-1',
+        batch_index: 2,
+      } as unknown as OrderRow);
+      const refreshedB = { ...orderB, batch_id: null, batch_index: null, rider_earning: 45 };
+
+      mocks.mockFetch.mockImplementation(async (url: string) => {
+        const u = String(url);
+        if (u.startsWith('/api/admin/riders/')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true, data: { name: 'Rider X', phone: '9999999999', is_online: false } }),
+          };
+        }
+        if (u === '/api/admin/orders' || u.startsWith('/api/admin/orders?')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true, data: [refreshedB] }),
+          };
+        }
+        if (u.startsWith('/api/admin/dashboard-snapshot')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], penaltyCandidates: [] },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+      });
+
+      mocks.cancelOrderByOwner.mockResolvedValueOnce({
+        success: true,
+        data: { id: orderA.id, batch_id: 'batch-1', payment_status: 'requires_refund', warnings: [] },
+      });
+
+      render(
+        <ToastProvider>
+          <OwnerDashboardClient initialOrders={[orderA, orderB]} initialOnlineStatus={true} />
+        </ToastProvider>,
+      );
+
+      expect(await screen.findAllByText(/Rider offline — trip won’t dispatch/i)).toHaveLength(2);
+
+      const cancelButtons = screen.getAllByRole('button', { name: 'Cancel order' });
+      fireEvent.click(cancelButtons[0]);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Cancellation reason' }), {
+        target: { value: 'Oven failed' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+
+      await waitFor(() =>
+        expect(mocks.cancelOrderByOwner).toHaveBeenCalledWith(orderA.id, 'Oven failed'),
+      );
+      await waitFor(() => expect(screen.queryByText('Batched A')).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(screen.queryByText(/Rider offline — trip won’t dispatch/i)).not.toBeInTheDocument(),
+      );
+      expect(screen.getByText('Batched B')).toBeInTheDocument();
+    });
+  });
+
+  describe('owner Rapido panel booking and unbooking', () => {
+    it('books and unbooks Rapido from the order card panel without window.confirm', async () => {
+      const confirmSpy = vi.fn(() => true);
+      vi.stubGlobal('confirm', confirmSpy);
+      const readyOrder = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000055',
+        order_status: 'ready',
+        rider_id: null,
+        rapido_booked_at: null,
+      } as unknown as OrderRow);
+
+      render(
+        <ToastProvider>
+          <OwnerDashboardClient initialOrders={[readyOrder]} initialOnlineStatus={true} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Book$/i }));
+
+      await waitFor(() =>
+        expect(mocks.bookForRapido).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000055')
+      );
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(await screen.findByTestId('rapido-booked-badge')).toHaveTextContent('Booked');
+
+      fireEvent.click(screen.getByRole('button', { name: /^Unbook$/i }));
+      await waitFor(() =>
+        expect(mocks.unbookRapido).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000055')
+      );
+      await waitFor(() => expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument());
+    });
+
+    it('surfaces book/unbook errors inline inside RapidoDispatch and rolls back optimistic state', async () => {
+      vi.stubGlobal('confirm', vi.fn(() => true));
+      mocks.bookForRapido.mockResolvedValueOnce({ success: false, error: 'Already assigned' });
+      mocks.unbookRapido.mockResolvedValueOnce({ success: false, error: 'Cannot unbook now' });
+
+      const readyOrder = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000056',
+        order_status: 'ready',
+        rider_id: null,
+        rapido_booked_at: null,
+      } as unknown as OrderRow);
+
+      const { unmount } = render(
+        <ToastProvider>
+          <OwnerDashboardClient initialOrders={[readyOrder]} initialOnlineStatus={true} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Book$/i }));
+
+      expect(await screen.findByTestId('rapido-control-error')).toHaveTextContent('Already assigned');
+      expect(screen.queryByTestId('rapido-booked-badge')).not.toBeInTheDocument();
+      unmount();
+
+      const bookedOrder = toOrderRecord({
+        ...mockConfirmedOrder,
+        id: '00000000-0000-0000-0000-000000000057',
+        order_status: 'ready',
+        rider_id: null,
+        rapido_booked_at: '2026-12-27T10:00:00Z',
+      } as unknown as OrderRow);
+
+      render(
+        <ToastProvider>
+          <OwnerDashboardClient initialOrders={[bookedOrder]} initialOnlineStatus={true} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Unbook$/i }));
+
+      expect(await screen.findByTestId('rapido-control-error')).toHaveTextContent('Cannot unbook now');
+      expect(screen.getByTestId('rapido-booked-badge')).toHaveTextContent('Booked');
     });
   });
 });

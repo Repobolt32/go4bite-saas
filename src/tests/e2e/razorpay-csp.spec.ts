@@ -88,9 +88,13 @@ test.describe('Razorpay checkout CSP fix', () => {
     // as the lookup key for the post-payment order assertion).
     await page.fill('#customer-name', 'E2E Test User');
     await page.fill('#customer-phone', TEST_PHONE);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', 'E2E Test Flat, Test Street, Near Landmark');
-    await page.getByRole('button', { name: /detect location/i }).click();
+    await page.getByTestId('use-current-location-btn').click();
     await page.waitForSelector('input[name="lat"]', { state: 'attached', timeout: 30000 });
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
   }
 
   test('checkout SDK loads and Pay button unlocks once ready', async ({ page }) => {

@@ -26,9 +26,7 @@ vi.mock('@/lib/razorpayCredentials', () => ({
   resolveRazorpayCredentials: vi.fn(),
 }));
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),

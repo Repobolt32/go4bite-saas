@@ -309,3 +309,38 @@ export function computeOrderCancellation(input: OrderCancellationInput): OrderCa
     refundAmount: refund.refundAmount,
   };
 }
+
+export interface CancellationPolicyCopyInput {
+  freeWindowSeconds: number;
+  feeType: CancellationFeeType;
+  feeValue: number;
+}
+
+/**
+ * Formats the checkout cancellation policy copy from server-resolved tenant fee
+ * settings and the deployment free-window configuration.
+ */
+export function cancellationPolicyCopy(input: CancellationPolicyCopyInput): string {
+  const seconds = Number.isFinite(input.freeWindowSeconds)
+    ? Math.max(0, Math.floor(input.freeWindowSeconds))
+    : 0;
+  const policy = normalizeCancellationPolicy({
+    type: input.feeType,
+    value: input.feeValue,
+  });
+
+  const preAccept =
+    seconds > 0
+      ? `Free cancellation within ${seconds} seconds before the restaurant accepts.`
+      : 'Free cancellation applies only before the restaurant accepts.';
+
+  const postAccept =
+    policy.value > 0
+      ? `After acceptance, a ${policy.type === 'flat' ? `₹${policy.value}` : `${policy.value}% of food value`} cancellation fee applies, and the delivery fee is retained once the order is out for delivery.`
+      : 'After acceptance, no cancellation fee is charged, though the delivery fee is retained once the order is out for delivery.';
+
+  const fullRefundActors =
+    'Owner, admin, and unaccepted-timeout cancellations are fully refunded.';
+
+  return `${preAccept} ${postAccept} ${fullRefundActors}`;
+}

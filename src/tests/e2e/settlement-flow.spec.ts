@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
-import { mintAdminToken } from './authTokens';
+import { mintAdminToken, adminSessionCookie } from './authTokens';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -75,7 +75,7 @@ test.describe('Settlement Feature', () => {
   test('should render admin orders page with RiderPayoutsPanel', async ({ page }) => {
     const adminToken = await mintAdminToken();
     await page.context().addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
     ]);
 
     const consoleErrors: string[] = [];
@@ -108,7 +108,7 @@ test.describe('Settlement Feature', () => {
   test('should render settlements page', async ({ page }) => {
     const adminToken = await mintAdminToken();
     await page.context().addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
     ]);
 
     const consoleErrors: string[] = [];

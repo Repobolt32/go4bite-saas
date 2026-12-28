@@ -21,17 +21,25 @@ interface ChainLog {
   methods: Array<[string, unknown[]]>;
 }
 
-function makeTenantDb(result: QueryResult): ChainLog {
+function makeTenantDb(result: QueryResult, settingsResult: QueryResult = { data: null, error: null }): ChainLog {
   const log: ChainLog = { methods: [] };
+  let activeTable = '';
   const record = (name: string, args: unknown[]) => {
     log.methods.push([name, args]);
     return chain;
   };
   const chain = {
-    select: (table: string, columns: string) => record('select', [table, columns]),
+    select: (table: string, columns: string) => {
+      activeTable = table;
+      return record('select', [table, columns]);
+    },
     eq: (column: string, value: unknown) => record('eq', [column, value]),
     in: (column: string, values: unknown[]) => record('in', [column, values]),
     order: (column: string, options: unknown) => record('order', [column, options]),
+    maybeSingle: () => {
+      log.methods.push(['maybeSingle', [activeTable]]);
+      return Promise.resolve(settingsResult);
+    },
     limit: (count: number) => {
       log.methods.push(['limit', [count]]);
       return Promise.resolve(result);
@@ -161,5 +169,57 @@ describe('readRider24HHistory', () => {
     makeTenantDb({ data: null, error: { message: 'connection lost' } });
 
     await expect(readRider24HHistory(RIDER_ID, 'tenant-a')).rejects.toThrow('connection lost');
+  });
+
+  it('does not fetch payout config when all kept rows already have rider_earning', async () => {
+    const recent = '2026-12-19T08:00:00.000Z';
+    const log = makeTenantDb({
+      data: [row({ id: 'has-earning', delivered_at: recent, updated_at: recent, rider_earning: 55 })],
+      error: null,
+    });
+
+    const rows = await readRider24HHistory(RIDER_ID, 'tenant-a');
+
+    expect(rows[0]?.rider_earning).toBe(55);
+    expect(log.methods.filter(([name]) => name === 'select')).toHaveLength(1);
+  });
+
+  it('resolves null rider_earning server-side via getRiderPayoutConfig when distance_km is present', async () => {
+    const recent = '2026-12-19T08:00:00.000Z';
+    // 2026-12-19T13:30:00.000Z == 19:00 IST (inside 18:00-22:00 peak window)
+    const placedAt = '2026-12-19T13:30:00.000Z';
+    const log = makeTenantDb(
+      {
+        data: [
+          row({
+            id: 'legacy-null-earning',
+            delivered_at: recent,
+            updated_at: recent,
+            created_at: placedAt,
+            distance_km: 3,
+            rider_earning: null,
+          }),
+        ],
+        error: null,
+      },
+      {
+        data: {
+          rider_base_rate_per_km: 15,
+          return_pay_enabled: true,
+          return_pay_per_km: 4,
+          peak_pay_enabled: true,
+          peak_pay_start: '18:00',
+          peak_pay_end: '22:00',
+          peak_pay_amount: 20,
+        },
+        error: null,
+      },
+    );
+
+    const rows = await readRider24HHistory(RIDER_ID, 'tenant-a');
+
+    // 3 * 15 = 45 base + 3 * 4 = 12 return + 20 peak = 77
+    expect(rows[0]?.rider_earning).toBe(77);
+    expect(log.methods.some(([name, args]) => name === 'select' && args[0] === 'restaurant_settings_v2')).toBe(true);
   });
 });

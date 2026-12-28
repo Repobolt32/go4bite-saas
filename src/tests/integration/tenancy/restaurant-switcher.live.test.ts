@@ -122,8 +122,8 @@ const live = isDBConfigured;
       payment_method: 'online',
       payment_status: 'paid',
       order_status: 'confirmed',
-      created_at: new Date(Date.now() - 10 * 60_000).toISOString(),
-      paid_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+      paid_at: new Date(Date.now() - 60_000).toISOString(),
     } as never);
     if (error) throw new Error(`seedOrder failed: ${error.message}`);
     orderIds.push(id);

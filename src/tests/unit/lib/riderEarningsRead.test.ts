@@ -78,8 +78,6 @@ describe('readRiderEarningsHistory tenant scoping', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hoisted.getRiderPayoutConfig.mockResolvedValue({
-      upTo2Km: 30,
-      upTo3_5Km: 40,
       perKmRate: 12,
     });
   });
@@ -174,6 +172,7 @@ describe('readRiderEarningsHistory tenant scoping', () => {
     const result = await readRiderEarningsHistory(RIDER_ID, 'tenant-a');
 
     expect(hoisted.tenantDb).toHaveBeenCalledWith('tenant-a');
+    expect(hoisted.getRiderPayoutConfig).toHaveBeenCalledWith('tenant-a');
     expect(result.success).toBe(true);
     if (result.success) {
       const totalCancelled = result.data.weekDays.reduce(
@@ -195,5 +194,94 @@ describe('readRiderEarningsHistory tenant scoping', () => {
     const result = await readRiderEarningsHistory(RIDER_ID, 'tenant-a');
 
     expect(result).toEqual({ success: false, error: 'Could not load earnings' });
+  });
+
+  it('threads order.created_at as placedAt on legacy null-earning recentOrders fallback', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T17:30:00.000Z')); // 23:00 IST (outside peak)
+    try {
+      hoisted.getRiderPayoutConfig.mockResolvedValueOnce({
+        perKmRate: 12,
+        returnPayEnabled: false,
+        returnPayPerKm: 3,
+        peakPayEnabled: true,
+        peakPayStart: '19:00',
+        peakPayEnd: '22:00',
+        peakPayAmount: 25,
+      });
+
+      hoisted.tenantDb.mockImplementation(() => {
+        let ordersCall = 0;
+        return {
+          select: (table: string) => {
+            if (table === 'orders') {
+              ordersCall += 1;
+              if (ordersCall === 1) {
+                return {
+                  is: () => ({
+                    eq: () => ({
+                      eq: () => ({
+                        gte: () => ({
+                          order: () =>
+                            Promise.resolve({
+                              data: [
+                                {
+                                  id: 'o-legacy',
+                                  friendly_id: 'ORD-1',
+                                  rider_earning: null,
+                                  distance_km: 3,
+                                  delivered_at: '2026-12-15T15:00:00.000Z',
+                                  created_at: '2026-12-15T14:30:00.000Z', // 20:00 IST (inside peak)
+                                },
+                              ],
+                              error: null,
+                            }),
+                        }),
+                      }),
+                    }),
+                  }),
+                };
+              }
+              return {
+                is: () => ({
+                  eq: () => ({
+                    eq: () => ({
+                      not: () => ({
+                        gte: () => ({
+                          lte: () => Promise.resolve({ data: [], error: null }),
+                        }),
+                      }),
+                    }),
+                  }),
+                }),
+              };
+            }
+            if (table === 'order_returns') {
+              return {
+                eq: () => ({
+                  in: () => ({
+                    gte: () => ({ order: () => Promise.resolve({ data: [], error: null }) }),
+                  }),
+                }),
+              };
+            }
+            return {
+              eq: () => ({
+                eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }),
+              }),
+            };
+          },
+        };
+      });
+
+      const result = await readRiderEarningsHistory(RIDER_ID, 'tenant-a');
+      expect(result.success).toBe(true);
+      if (result.success) {
+        // 3 * 12 = 36 + 25 peak = 61
+        expect(result.data.recentOrders[0]?.amount).toBe(61);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

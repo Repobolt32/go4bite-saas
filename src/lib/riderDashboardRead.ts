@@ -1,7 +1,13 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { logger } from '@/lib/logger';
 import { pickActiveRiderMembership } from '@/lib/riderMembership';
-import { computeSettlementBreakdown } from '@/lib/riderPayout';
+import {
+  DEFAULT_RIDER_PAYOUT,
+  computeSettlementBreakdown,
+  payoutConfigFromRow,
+  resolveOrderDisplayEarning,
+  type RiderPayoutConfig,
+} from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { tenantDb } from '@/lib/tenantDb';
 import { withTimeout } from '@/lib/withTimeout';
@@ -160,7 +166,7 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
   const needsPayoutFallback = weekDelivered.some(
     (o) => o.rider_earning == null && o.distance_km != null,
   );
-  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig() : undefined;
+  const payoutConfig = needsPayoutFallback ? await getRiderPayoutConfig(tenantId) : undefined;
 
   const weekBreakdown = computeSettlementBreakdown(
     weekDelivered,
@@ -189,7 +195,7 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
 }
 
 export const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method, created_at';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
@@ -209,6 +215,7 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'rider_id',
   'delivery_code_required',
   'payment_method',
+  'created_at',
   'unreachable_report',
   'leave_at_door_enabled',
 ] as const;
@@ -224,6 +231,13 @@ export function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<s
 }
 
 export async function fetchActiveOrders(
+  riderId: string,
+  tenantId: string,
+): Promise<Record<string, unknown>[]> {
+  return fetchActiveOrdersEnriched(riderId, tenantId);
+}
+
+async function fetchActiveOrdersEnriched(
   riderId: string,
   tenantId: string,
 ): Promise<Record<string, unknown>[]> {
@@ -245,15 +259,18 @@ export async function fetchActiveOrders(
     sanitizeRiderActiveOrder,
   );
 
-  // S3: one round trip carries the open report state and the tenant
-  // leave-at-door flag so the dashboard can render the countdown and the
-  // allowed actions without a second call.
+  // S3 + #148: one round trip carries the open report state, the tenant
+  // leave-at-door flag, and the tenant's rider_base_rate_per_km.
   let leaveAtDoorEnabled = false;
+  let payoutConfig: RiderPayoutConfig = { ...DEFAULT_RIDER_PAYOUT };
   let reportsByOrder = new Map<string, Record<string, unknown>>();
   try {
     const [settingsRes, reportsRes] = await Promise.all([
       tenantDb(tenantId)
-        .select('restaurant_settings_v2', 'leave_at_door_enabled')
+        .select(
+          'restaurant_settings_v2',
+          'leave_at_door_enabled, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount',
+        )
         .maybeSingle(),
       rows.length > 0
         ? tenantDb(tenantId)
@@ -265,10 +282,12 @@ export async function fetchActiveOrders(
             .eq('status', 'open')
         : Promise.resolve({ data: [] as Record<string, unknown>[] }),
     ]);
-    leaveAtDoorEnabled = Boolean(
-      (settingsRes.data as { leave_at_door_enabled?: boolean | null } | null)
-        ?.leave_at_door_enabled,
-    );
+    const settingsRow = settingsRes.data as {
+      leave_at_door_enabled?: boolean | null;
+      rider_base_rate_per_km?: number | string | null;
+    } | null;
+    leaveAtDoorEnabled = Boolean(settingsRow?.leave_at_door_enabled);
+    payoutConfig = payoutConfigFromRow(settingsRow as Record<string, unknown> | null);
     reportsByOrder = new Map(
       ((reportsRes.data ?? []) as unknown as Record<string, unknown>[]).map((row) => [
         String(row.order_id),
@@ -281,6 +300,17 @@ export async function fetchActiveOrders(
 
   return rows.map((row) => ({
     ...row,
+    rider_earning:
+      row.rider_earning != null
+        ? row.rider_earning
+        : resolveOrderDisplayEarning(
+            {
+              rider_earning: null,
+              distance_km: typeof row.distance_km === 'number' ? row.distance_km : null,
+              created_at: typeof row.created_at === 'string' ? row.created_at : null,
+            },
+            payoutConfig,
+          ),
     leave_at_door_enabled: leaveAtDoorEnabled,
     unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
   }));
@@ -362,7 +392,7 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
   const [statsResult, activeOrdersResult, pendingReturnsResult, weekReturnsResult] =
     await Promise.allSettled([
       withTimeout(computeRiderStats(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider stats'),
-      withTimeout(fetchActiveOrders(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
+      withTimeout(fetchActiveOrdersEnriched(riderId, tenantId), RIDER_DB_TIMEOUT_MS, 'rider active orders'),
       withTimeout(fetchPendingReturns(riderId), RIDER_DB_TIMEOUT_MS, 'rider pending returns'),
       withTimeout(
         fetchRiderWeekReturns(riderId, currentWeekStartIso()),

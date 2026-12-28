@@ -7,6 +7,7 @@ import { calculateDeliveryFee } from '@/lib/deliveryFee';
 import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import { Category } from '@/types/menu';
 import bcrypt from 'bcryptjs';
+import { ensureRiderMembership, ensureTenantLocation, getDeploymentTenant } from './tenancy/tenant-helpers';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const serviceKey =
@@ -25,6 +26,7 @@ const authMocks = vi.hoisted(() => ({
   verifyRiderSession: vi.fn(),
   verifyRiderToken: vi.fn(),
 }));
+const requestState = vi.hoisted(() => ({ slug: '' }));
 
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: authMocks.verifyCustomerSession,
@@ -35,7 +37,11 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('next/headers', () => ({
-  headers: vi.fn().mockResolvedValue(new Headers()),
+  headers: vi.fn().mockImplementation(async () => {
+    const h = new Headers();
+    if (requestState.slug) h.set('x-go4bite-tenant', requestState.slug);
+    return h;
+  }),
   cookies: vi.fn().mockResolvedValue({
     set: vi.fn(),
     get: vi.fn().mockImplementation((name: string) => {
@@ -51,14 +57,6 @@ vi.mock('next/cache', () => ({
   unstable_cache: (fn: unknown) => fn,
 }));
 
-const DEFAULT_FEES = {
-  delivery_fee_upto_2_km: '30',
-  delivery_fee_upto_3_km: '35',
-  delivery_fee_upto_5_km: '45',
-  delivery_fee_after_5_base: '15',
-  delivery_fee_after_5_per_km: '7',
-};
-
 const TAG = `TP18_${Date.now().toString(36).toUpperCase()}`;
 const RIDER_TOKEN = 'mock-rider-token';
 
@@ -72,18 +70,23 @@ type SeedOrderOptions = {
 describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () => {
   let seedItem: { id: string; name: string; price: number };
   let seedCoords = { lat: 24.7975, lng: 85.01 };
+  let tenantId = '';
+  let originalSettings: {
+    delivery_rate_per_km: number | null;
+    open_time: string | null;
+    close_time: string | null;
+  } = { delivery_rate_per_km: null, open_time: null, close_time: null };
   const orderIds: string[] = [];
   const riderIds: string[] = [];
+  let restoreLocation: (() => Promise<void>) | null = null;
 
-  const restoreFees = async () => {
-    await supabase.from('app_settings').update(DEFAULT_FEES).eq('id', 'global');
-  };
-
-  const restoreHours = async () => {
-    await supabase
-      .from('restaurant_settings')
-      .update({ open_time: null, close_time: null })
-      .eq('id', 1);
+  /** Restore the deployment tenant's settings row to its pre-test values. */
+  const restoreTenantSettings = async () => {
+    const { error } = await supabase
+      .from('restaurant_settings_v2')
+      .update(originalSettings)
+      .eq('restaurant_id', tenantId);
+    if (error) throw new Error(`restoreTenantSettings: ${error.message}`);
   };
 
   async function seedTestRider(): Promise<string> {
@@ -104,12 +107,14 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       .single();
     if (error || !data) throw new Error(`seedTestRider: ${error?.message}`);
     riderIds.push(data.id as string);
+    await ensureRiderMembership(supabase, data.id as string, tenantId);
     return data.id as string;
   }
 
   async function seedCodOrder(opts: SeedOrderOptions): Promise<string> {
     const status = opts.outForDelivery ? 'out_for_delivery' : 'ready';
     const row: Record<string, unknown> = {
+      restaurant_id: tenantId,
       customer_name: `${TAG}_Customer`,
       customer_phone: '9800000018',
       delivery_address: 'Trial polish evidence address, Test City',
@@ -152,34 +157,64 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
     authMocks.signCustomerSession.mockResolvedValue('mock-token');
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
 
-    const [{ data: menuItem, error: menuError }, { data: appRow }] = await Promise.all([
-      supabase.from('menu_items').select('id, name, price').eq('is_available', true).limit(1).single(),
-      supabase.from('app_settings').select('resto_lat, resto_lng').eq('id', '1').maybeSingle(),
+    const deployment = await getDeploymentTenant(supabase);
+    tenantId = deployment.id;
+    requestState.slug = deployment.slug;
+    restoreLocation = await ensureTenantLocation(supabase, tenantId);
+
+    const [{ data: menuItem, error: menuError }, { data: settingsRow }] = await Promise.all([
+      supabase
+        .from('menu_items')
+        .select('id, name, price')
+        .eq('restaurant_id', tenantId)
+        .eq('is_available', true)
+        .order('price', { ascending: true })
+        .limit(1)
+        .single(),
+      supabase
+        .from('restaurant_settings_v2')
+        .select('delivery_rate_per_km, open_time, close_time')
+        .eq('restaurant_id', tenantId)
+        .maybeSingle(),
     ]);
     if (menuError || !menuItem) throw new Error(`No available menu item: ${menuError?.message}`);
     seedItem = { id: menuItem.id, name: menuItem.name, price: Number(menuItem.price) };
-    const lat = Number(appRow?.resto_lat);
-    const lng = Number(appRow?.resto_lng);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) seedCoords = { lat, lng };
+    originalSettings = {
+      delivery_rate_per_km: (settingsRow?.delivery_rate_per_km as number | null) ?? null,
+      open_time: (settingsRow?.open_time as string | null) ?? null,
+      close_time: (settingsRow?.close_time as string | null) ?? null,
+    };
 
-    await restoreHours();
-    await restoreFees();
+    const { data: resto } = await supabase
+      .from('restaurants')
+      .select('latitude, longitude')
+      .eq('id', tenantId)
+      .maybeSingle();
+    const lat = Number(resto?.latitude);
+    const lng = Number(resto?.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+      seedCoords = { lat, lng };
+    }
+
+    await restoreTenantSettings();
   });
 
   afterEach(async () => {
-    await restoreHours();
-    await restoreFees();
+    await restoreTenantSettings();
   });
 
   afterAll(async () => {
-    await restoreHours();
-    await restoreFees();
+    await restoreTenantSettings();
+    if (restoreLocation) await restoreLocation();
+    requestState.slug = '';
     if (orderIds.length > 0) {
+      await supabase.from('order_pickup_codes').delete().in('order_id', orderIds);
       await supabase.from('order_pickup_otps').delete().in('order_id', orderIds);
       await supabase.from('order_items').delete().in('order_id', orderIds);
       await supabase.from('orders').delete().in('id', orderIds);
     }
     if (riderIds.length > 0) {
+      await supabase.from('rider_memberships').delete().in('rider_id', riderIds);
       await supabase.from('rider_settlements').delete().in('rider_id', riderIds);
       await supabase.from('rider_locations').delete().in('rider_id', riderIds);
       await supabase.from('riders').delete().in('id', riderIds);
@@ -187,17 +222,13 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
   });
 
   describe('VC-1 owner-set fees reach the real charge', () => {
-    it('quoteOrder prices the actual route at the DB-configured slab, not the default', async () => {
+    const OWNER_RATE = 17;
+
+    it('quoteOrder prices the actual route at the DB-configured per-km rate, not the default', async () => {
       const seeded = await supabase
-        .from('app_settings')
-        .update({
-          delivery_fee_upto_2_km: '40',
-          delivery_fee_upto_3_km: '50',
-          delivery_fee_upto_5_km: '60',
-          delivery_fee_after_5_base: '20',
-          delivery_fee_after_5_per_km: '9',
-        })
-        .eq('id', 'global');
+        .from('restaurant_settings_v2')
+        .update({ delivery_rate_per_km: OWNER_RATE })
+        .eq('restaurant_id', tenantId);
       expect(seeded.error).toBeNull();
 
       const quote = await quoteOrder({
@@ -213,27 +244,20 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
 
       expect(quote.success, quote.success ? '' : quote.error).toBe(true);
       if (quote.success) {
-        const seededConfig = {
-          upTo2Km: 40,
-          upTo3Km: 50,
-          upTo5Km: 60,
-          after5Base: 20,
-          after5PerKm: 9,
-        };
         expect(quote.data.delivery_fee).toBe(
-          calculateDeliveryFee(quote.data.distance_km, seededConfig),
+          calculateDeliveryFee(quote.data.distance_km, { perKmRate: OWNER_RATE }),
         );
       }
     });
 
-    it('restores the defaults afterwards', async () => {
-      await restoreFees();
+    it('restores the tenant rate afterwards', async () => {
+      await restoreTenantSettings();
       const { data } = await supabase
-        .from('app_settings')
-        .select('delivery_fee_upto_3_km')
-        .eq('id', 'global')
-        .single();
-      expect(Number(data?.delivery_fee_upto_3_km)).toBe(35);
+        .from('restaurant_settings_v2')
+        .select('delivery_rate_per_km')
+        .eq('restaurant_id', tenantId)
+        .maybeSingle();
+      expect(Number(data?.delivery_rate_per_km)).toBe(Number(originalSettings.delivery_rate_per_km));
     });
   });
 
@@ -252,9 +276,9 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       const write = await updateOperatingHours(open, close);
       expect(write.success).toBe(true);
       const { data: saved } = await supabase
-        .from('restaurant_settings')
+        .from('restaurant_settings_v2')
         .select('open_time, close_time')
-        .eq('id', 1)
+        .eq('restaurant_id', tenantId)
         .single();
       expect(saved?.open_time?.slice(0, 5)).toBe(open);
       expect(saved?.close_time?.slice(0, 5)).toBe(close);
@@ -274,11 +298,12 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
         'Restaurant is currently closed. Please check operating hours.',
       );
 
+      const restored = await updateOperatingHours(null, null);
+      expect(restored.success).toBe(true);
       const { data: restore } = await supabase
-        .from('restaurant_settings')
-        .update({ open_time: null, close_time: null })
-        .eq('id', 1)
-        .select()
+        .from('restaurant_settings_v2')
+        .select('open_time, close_time')
+        .eq('restaurant_id', tenantId)
         .single();
       expect(restore).toMatchObject({ open_time: null, close_time: null });
     }, 45000);
@@ -335,6 +360,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       const proofless = await supabase
         .from('orders')
         .insert({
+          restaurant_id: tenantId,
           customer_name: `${TAG}_Proofless`,
           customer_phone: '9800000018',
           delivery_address: 'Proofless address, Test City',
@@ -365,7 +391,7 @@ describe.skipIf(!isDBConfigured)('Trial polish behavior evidence (real DB)', () 
       const orderId = await seedCodOrder({ rider_id: riderId });
       authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: riderId } });
 
-      const mint = await mintPickupCode(orderId, null);
+      const mint = await mintPickupCode(orderId, tenantId);
       expect(mint.success).toBe(true);
 
       const read = await getOrderPickupCode(orderId);

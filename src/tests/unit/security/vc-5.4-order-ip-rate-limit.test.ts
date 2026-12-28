@@ -29,9 +29,7 @@ vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsRouteDataForAddress: vi.fn(),
 }));
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 vi.mock('@/lib/razorpayCredentials', () => ({
   PaymentTenantError: class PaymentTenantError extends Error {},

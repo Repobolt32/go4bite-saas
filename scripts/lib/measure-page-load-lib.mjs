@@ -23,7 +23,6 @@ export const ADMIN_PATH_SUFFIXES = [
   '/admin/settings',
   '/admin/settlements',
   '/admin/offers',
-  '/admin/plan',
 ];
 
 export const PUBLIC_PATH_SUFFIXES = [
@@ -42,6 +41,7 @@ export const RESERVED_SLUGS = new Set([
   'checkout',
   'track',
   't',
+  'drop',
   'rider',
   'api',
   'platform',

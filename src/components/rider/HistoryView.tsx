@@ -3,6 +3,7 @@
 import { motion } from 'framer-motion';
 import { Clock, User, MapPin, Route, Calendar, AlertCircle, RefreshCw } from 'lucide-react';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { DEFAULT_RIDER_PAYOUT, resolveOrderDisplayEarning, type RiderPayoutConfig } from '@/lib/riderPayout';
 import type { RiderHistoryRow } from '@/lib/riderHistoryRead';
 
 interface HistoryViewProps {
@@ -10,6 +11,7 @@ interface HistoryViewProps {
   loading: boolean;
   error?: string | null;
   onRetry?: () => void;
+  payoutConfig?: RiderPayoutConfig;
 }
 
 function formatTripTime(timestamp: string | null): string {
@@ -40,7 +42,7 @@ function formatTripTime(timestamp: string | null): string {
   }
 }
 
-export default function HistoryView({ orders, loading, error, onRetry }: HistoryViewProps) {
+export default function HistoryView({ orders, loading, error, onRetry, payoutConfig = DEFAULT_RIDER_PAYOUT }: HistoryViewProps) {
   if (loading) {
     return (
       <div className="space-y-4 animate-pulse">
@@ -97,7 +99,8 @@ export default function HistoryView({ orders, loading, error, onRetry }: History
           const customer = order.customer_name || 'Guest';
           const address = order.delivery_address || 'No address';
           const distance = order.distance_km != null ? `${order.distance_km} km` : '—';
-          const earning = order.rider_earning != null ? `₹${order.rider_earning}` : '₹0';
+          const earningValue = resolveOrderDisplayEarning(order, payoutConfig);
+          const earning = `₹${earningValue}`;
           // A cancelled trip has no delivered_at — its paid timestamp is updated_at.
           const timeLabel = formatTripTime(order.delivered_at ?? order.updated_at);
           const isCancelled = order.order_status === 'cancelled';

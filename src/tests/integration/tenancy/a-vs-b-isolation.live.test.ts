@@ -25,8 +25,7 @@ import { getCancelPreview, getOrderById } from '@/app/actions/trackActions';
 import {
   getOrdersForOwner,
   ownerRejectOrder,
-  ownerUnableToFulfil,
-  initiateRefund,
+  cancelOrderByOwner,
   recoverStuckRefunds,
   confirmFoodReturn,
   updateOperatingHours,
@@ -120,7 +119,14 @@ vi.mock('@/lib/auth', () => ({
         }
       : { success: false },
   signCustomerSession: async () => 'mock-token',
-  verifyAdminSession: async () => ({ success: true, session: { role: 'admin' } }),
+  verifyAdminSession: async () => {
+    const { getRequestTenant } = await import('@/lib/requestTenant');
+    const tenant = await getRequestTenant();
+    return {
+      success: true,
+      session: { role: 'admin', tenantId: tenant.kind === 'path' ? tenant.tenant.id : undefined },
+    };
+  },
   verifyRiderSession: async () => ({ success: true, session: { role: 'rider' } }),
   verifyRiderToken: async () => ({ success: true }),
 }));
@@ -229,7 +235,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
   }
 
   function orderPatch(tenantId: string, patch: Record<string, unknown> = {}) {
-    return {
+    const base = {
       id: randomUUID(),
       restaurant_id: tenantId,
       customer_name: `A-vs-B ${tag}`,
@@ -244,10 +250,15 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       payment_method: 'online',
       payment_status: 'paid',
       order_status: 'confirmed',
-      created_at: new Date(Date.now() - 10 * 60_000).toISOString(),
-      paid_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+      paid_at: new Date(Date.now() - 60_000).toISOString(),
       ...patch,
     };
+    // The DB requires pickup proof on every out_for_delivery row.
+    if (base.order_status === 'out_for_delivery' && patch.pickup_otp_verified_at === undefined) {
+      base.pickup_otp_verified_at = new Date().toISOString();
+    }
+    return base;
   }
 
   async function seedOrder(tenantId: string, patch: Record<string, unknown> = {}) {
@@ -279,6 +290,13 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
     admin = makeAdmin();
     tenantA = await provisionTenant(admin, slugA, `${tag} A`);
     tenantB = await provisionTenant(admin, slugB, `${tag} B`);
+    // Path-tenant checkout prices from the restaurant's own coordinates;
+    // provision_tenant leaves them null until the owner configures location.
+    const { error: coordsError } = await admin
+      .from('restaurants')
+      .update({ latitude: 24.79, longitude: 85.01 })
+      .in('id', [tenantA, tenantB]);
+    if (coordsError) throw new Error(`tenant coordinates seed failed: ${coordsError.message}`);
 
     // Distinct money policies per tenant: A flat 30, B percentage 40.
     const { error: settingsError } = await admin.from('restaurant_settings_v2').upsert(
@@ -390,20 +408,20 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
           },
         ],
         total_amount: Number(item.price),
-        lat: 24.79,
-        lng: 85.01,
+        lat: 24.82,
+        lng: 85.03,
         idempotency_key: `same-key-${tag}`,
       });
 
       asTenantPath(slugA);
       const orderA = await createOrder(input(itemA.data!));
-      expect(orderA.success).toBe(true);
+      expect(orderA.success, orderA.success ? '' : orderA.error).toBe(true);
       if (!orderA.success) throw new Error(orderA.error);
       expect(orderA.data?.id).toBeTruthy();
 
       asTenantPath(slugB);
       const orderB = await createOrder(input(itemB.data!));
-      expect(orderB.success).toBe(true);
+      expect(orderB.success, orderB.success ? '' : orderB.error).toBe(true);
       if (!orderB.success) throw new Error(orderB.error);
       expect(orderB.data?.id).toBeTruthy();
       expect(orderB.data?.id).not.toBe(orderA.data?.id);
@@ -471,7 +489,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       const rejected = await ownerRejectOrder(orderA, 'Too busy right now');
       expect(rejected.success).toBe(false);
 
-      const utf = await ownerUnableToFulfil(orderA, 'Out of stock');
+      const utf = await cancelOrderByOwner(orderA, 'Out of stock');
       expect(utf.success).toBe(false);
 
       const untouched = await readOrder(orderA);
@@ -503,13 +521,13 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         order_status: 'cancelled',
         cancelled_by: 'customer',
         cancellation_stage: 0,
-        payment_status: 'requires_refund',
+        payment_status: 'refunded',
       });
       expect(Number(stored.cancellation_refund_amount)).toBe(340);
       expect(Number(stored.cancellation_fee_amount)).toBe(0);
 
-      const refund = await initiateRefund(orderId);
-      expect(refund.success).toBe(true);
+      // The cancellation executes the refund immediately for a captured,
+      // cancelable order (no separate initiateRefund step).
       expect(lastRefund()).toMatchObject({ tenantId: tenantA, amount: 34000 });
     }, 30000);
 
@@ -532,19 +550,24 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(cancel.success).toBe(true);
       const stored = await readOrder(orderId);
       expect(stored.cancellation_stage).toBe(1);
+      expect(stored.payment_status).toBe('refunded');
       expect(Number(stored.cancellation_fee_amount)).toBe(30);
       expect(Number(stored.cancellation_refund_amount)).toBe(310);
-
-      const refund = await initiateRefund(orderId);
-      expect(refund.success).toBe(true);
       expect(lastRefund()).toMatchObject({ tenantId: tenantA, amount: 31000 });
     }, 30000);
 
     it('owner reject: full refund with no fee', async () => {
       const paymentId = `pay_a_reject_${tag}`;
-      const orderId = await seedOrder(tenantA, { razorpay_payment_id: paymentId });
+      // The owner bell opens 30 seconds after payment and closes after 5
+      // minutes; seed an order inside that window.
+      const insideBell = new Date(Date.now() - 60_000).toISOString();
+      const orderId = await seedOrder(tenantA, {
+        razorpay_payment_id: paymentId,
+        created_at: insideBell,
+        paid_at: insideBell,
+      });
       const result = await ownerRejectOrder(orderId, 'Too busy right now');
-      expect(result.success).toBe(true);
+      expect(result.success, result.success ? '' : result.error).toBe(true);
 
       const stored = await readOrder(orderId);
       expect(stored).toMatchObject({ order_status: 'cancelled', cancelled_by: 'owner' });
@@ -553,14 +576,14 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(lastRefund()).toMatchObject({ tenantId: tenantA, paymentId, amount: 34000 });
     }, 30000);
 
-    it('owner Unable-to-Fulfil: full refund with no fee and audit fields', async () => {
+    it('owner cancellation: full refund with no fee and audit fields', async () => {
       const paymentId = `pay_a_utf_${tag}`;
       const orderId = await seedOrder(tenantA, {
         order_status: 'preparing',
         accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
         razorpay_payment_id: paymentId,
       });
-      const result = await ownerUnableToFulfil(orderId, 'Out of stock');
+      const result = await cancelOrderByOwner(orderId, 'Out of stock');
       expect(result.success).toBe(true);
 
       const stored = await readOrder(orderId);
@@ -629,10 +652,8 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       const cancel = await cancelOrder(orderId, 'Plans changed');
       expect(cancel.success).toBe(true);
       const stored = await readOrder(orderId);
+      expect(stored.payment_status).toBe('refunded');
       expect(Number(stored.cancellation_refund_amount)).toBe(220);
-
-      const refund = await initiateRefund(orderId);
-      expect(refund.success).toBe(true);
       expect(lastRefund()).toMatchObject({ tenantId: tenantB, amount: 22000 });
       asTenantPath(slugA);
     }, 30000);
@@ -826,7 +847,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
     }, 30000);
   });
 
-  describe('S2-08 owner Unable-to-Fulfil at stage 2', () => {
+  describe('S2-08 owner cancellation at stage 2', () => {
     it('refuses after dispatch and after delivery', async () => {
       asTenantPath(slugA);
       const riderId = await seedRider('utf-refuse', tenantA);
@@ -847,7 +868,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       const callsBefore = provider.state.refundCalls.length;
 
       for (const orderId of [dispatched, delivered]) {
-        const result = await ownerUnableToFulfil(orderId, 'Out of stock');
+        const result = await cancelOrderByOwner(orderId, 'Out of stock');
         expect(result.success).toBe(false);
         const stored = await readOrder(orderId);
         expect(stored.order_status).not.toBe('cancelled');
@@ -856,7 +877,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       expect(provider.state.refundCalls).toHaveLength(callsBefore);
     }, 30000);
 
-    it('A-vs-B: a cross-tenant id is not found; the owner UTFs A and the rider fee enters settlement', async () => {
+    it('A-vs-B: a cross-tenant id is not found; the owner cancels A and the frozen rider payout enters settlement', async () => {
       asTenantPath(slugA);
       const paymentId = `pay_a_utf2_${tag}`;
       const riderA = await seedRider('utf2-a', tenantA);
@@ -866,8 +887,8 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
         rider_id: riderA,
         delivery_fee: 40,
-        // Deliberately stale: UTF must rewrite the settlement line to the fee.
-        rider_earning: 5,
+        // Frozen payout differs from the fee charged to the customer.
+        rider_earning: 65,
         razorpay_payment_id: paymentId,
       });
       const orderB = await seedOrder(tenantB, {
@@ -881,7 +902,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       // Tenant B cannot declare A's order unable to fulfil.
       const callsBefore = provider.state.refundCalls.length;
       asTenantPath(slugB);
-      const cross = await ownerUnableToFulfil(orderA, 'Out of stock');
+      const cross = await cancelOrderByOwner(orderA, 'Out of stock');
       expect(cross).toEqual({ success: false, error: 'Order not found' });
       expect((await readOrder(orderA)).order_status).toBe('preparing');
       expect(provider.state.refundCalls).toHaveLength(callsBefore);
@@ -890,7 +911,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
 
       // A's owner exits with the rider still assigned.
       asTenantPath(slugA);
-      const result = await ownerUnableToFulfil(orderA, 'Out of stock');
+      const result = await cancelOrderByOwner(orderA, 'Out of stock');
       expect(result.success).toBe(true);
 
       const stored = await readOrder(orderA);
@@ -903,8 +924,7 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       });
       expect(Number(stored.cancellation_fee_amount)).toBe(0);
       expect(Number(stored.cancellation_refund_amount)).toBe(340);
-      // The rider's settlement line is the customer's delivery fee.
-      expect(Number(stored.rider_earning)).toBe(40);
+      expect(Number(stored.rider_earning)).toBe(65);
       expect(lastRefund()).toMatchObject({ tenantId: tenantA, paymentId, amount: 34000 });
 
       // No return obligation: the food never left the restaurant.
@@ -938,8 +958,8 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         .eq('week_start', weekStart)
         .single();
       expect(settlementError).toBeNull();
-      expect(Number(settlement?.total_earnings)).toBe(40);
-      expect(Number(settlement?.total_amount)).toBe(40);
+      expect(Number(settlement?.total_earnings)).toBe(65);
+      expect(Number(settlement?.total_amount)).toBe(65);
       expect(Number(settlement?.total_deliveries)).toBe(0);
     }, 30000);
   });
@@ -1207,6 +1227,45 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         },
       });
     }
+
+    it('refunds the captured residual when the webhook arrives after owner cancellation', async () => {
+      asTenantPath(slugA);
+      const paymentId = `pay_owner_late_${tag}`;
+      const rzpOrderId = `order_owner_late_${tag}`;
+      const orderId = await seedOrder(tenantA, {
+        order_status: 'ready',
+        payment_status: 'pending',
+        paid_at: null,
+        razorpay_order_id: rzpOrderId,
+        razorpay_payment_id: null,
+      });
+
+      expect((await cancelOrderByOwner(orderId, 'Oven broke')).success).toBe(true);
+      provider.state.paymentAmounts.set(paymentId, 34000);
+      provider.state.refunded.set(paymentId, 5000);
+
+      const response = await postWebhook({
+        slug: slugA,
+        body: capturedBody({ paymentId, rzpOrderId }),
+        secret: provider.state.secrets.get(tenantA)!,
+        eventId: `evt_owner_late_${tag}`,
+      });
+      expect(response.status).toBe(200);
+      expect(await readOrder(orderId)).toMatchObject({
+        order_status: 'cancelled',
+        payment_status: 'requires_refund',
+        cancellation_refund_amount: 340,
+      });
+
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60_000);
+      try {
+        expect((await recoverStuckRefunds()).success).toBe(true);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(lastRefund()).toMatchObject({ tenantId: tenantA, paymentId, amount: 29000 });
+      expect((await readOrder(orderId)).payment_status).toBe('refunded');
+    }, 30000);
 
     it("S4-08: a path tenant's own secret marks only its order paid", async () => {
       const paymentA = `pay_wh_a_${tag}`;

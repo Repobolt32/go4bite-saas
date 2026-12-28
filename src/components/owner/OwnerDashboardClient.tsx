@@ -4,9 +4,8 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { listsEqualById, keyedMapsEqual } from '@/lib/listEquality';
 import { logger } from '@/lib/logger';
 import { useSearchParams } from 'next/navigation';
-import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, ownerUnableToFulfil, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
+import { acceptOrder, markFoodReady, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, cancelOrderByOwner, toggleOnlineStatus, combineAndDispatch, combineHeldPair, bookForRapido, unbookRapido } from '@/app/actions/ownerActions';
 import type { BatchRecommendationResult, LostBatchAlert, ReturnPenaltyCandidate } from '@/app/actions/ownerActions';
-import type { MonthlyUsageData } from '@/lib/monthlyUsage';
 import type { OwnerDashboardSnapshotData } from '@/lib/ownerDashboardRead';
 import { AnimatePresence } from 'framer-motion';
 import type { OrderRecord } from '@/types/orders';
@@ -19,7 +18,6 @@ import ReturnPenaltyControl from './ReturnPenaltyControl';
 import UnreachableReportsPanel from './UnreachableReportsPanel';
 import OnlineToggle from './OnlineToggle';
 import RiderPayoutsPanel from './RiderPayoutsPanel';
-import PlanUsageBanner from './PlanUsageBanner';
 
 const ORDERS_POLL_INTERVAL_MS = 15_000;
 const ORDERS_FETCH_TIMEOUT_MS = 10_000;
@@ -131,54 +129,6 @@ function useAdvisoryPoller<T>(url: string, applyData: (data: T) => void) {
   return { refresh, abort };
 }
 
-interface DashboardSnapshotFetchOptions {
-  query?: string;
-  includeOrders?: boolean;
-  includeRecommendations?: boolean;
-  includeLostBatchAlerts?: boolean;
-  includePendingReturns?: boolean;
-  includePenaltyCandidates?: boolean;
-  includeUsage?: boolean;
-  controller?: AbortController;
-  timeoutMs?: number;
-}
-
-async function fetchAdminDashboardSnapshot(
-  options: DashboardSnapshotFetchOptions = {},
-): Promise<OwnerDashboardSnapshotData | null> {
-  const params = new URLSearchParams();
-  if (options.query) params.set('q', options.query);
-  if (options.includeOrders === false) params.set('includeOrders', '0');
-  if (options.includeRecommendations === false) params.set('includeRecommendations', '0');
-  if (options.includeLostBatchAlerts === false) params.set('includeAlerts', '0');
-  if (options.includePendingReturns === false) params.set('includeReturns', '0');
-  if (options.includePenaltyCandidates === false) params.set('includePenalties', '0');
-  if (options.includeUsage === true) params.set('includeUsage', '1');
-  const qs = params.toString();
-  const url = qs ? `/api/admin/dashboard-snapshot?${qs}` : '/api/admin/dashboard-snapshot';
-
-  const controller = options.controller ?? new AbortController();
-  const timeoutId = setTimeout(
-    () => controller.abort(),
-    options.timeoutMs ?? ORDERS_FETCH_TIMEOUT_MS,
-  );
-  try {
-    const response = await fetch(url, {
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const body = (await response.json()) as {
-      success?: boolean;
-      data?: OwnerDashboardSnapshotData;
-    };
-    if (!body?.success || !body.data) return null;
-    return body.data;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
 export default function OwnerDashboardClient({
   initialOrders,
   initialOnlineStatus,
@@ -206,7 +156,6 @@ export default function OwnerDashboardClient({
   const [pendingReturnIds, setPendingReturnIds] = useState<Set<string>>(new Set());
   // S2-07: resolved returns still inside the seven-day penalty window.
   const [penaltyCandidates, setPenaltyCandidates] = useState<ReturnPenaltyCandidate[]>([]);
-  const [usage, setUsage] = useState<MonthlyUsageData | null>(null);
   useEffect(() => { setPrintReady(canPrint()); }, []);
 
   // Active ?q= search, read through a ref so the 15s poll effect below keeps
@@ -226,7 +175,6 @@ export default function OwnerDashboardClient({
   const refreshFailureStreakRef = useRef(0);
   const refreshBackoffUntilRef = useRef(0);
   const mutationEpochRef = useRef(0);
-  const usageAbortRef = useRef<AbortController | null>(null);
 
   const invalidateInflightOrdersPoll = useCallback(() => {
     mutationEpochRef.current += 1;
@@ -299,29 +247,6 @@ export default function OwnerDashboardClient({
     PENALTY_CANDIDATES_URL,
     applyPenaltyCandidates,
   );
-
-  const refreshUsage = useCallback(async () => {
-    usageAbortRef.current?.abort();
-    const controller = new AbortController();
-    usageAbortRef.current = controller;
-    try {
-      const snapshot = await fetchAdminDashboardSnapshot({
-        includeOrders: false,
-        includeRecommendations: false,
-        includeLostBatchAlerts: false,
-        includePendingReturns: false,
-        includePenaltyCandidates: false,
-        includeUsage: true,
-        controller,
-      });
-      if (!snapshot || unmountedRef.current || controller.signal.aborted) return;
-      if (!snapshot.failed?.usage) setUsage(snapshot.usage ?? null);
-    } catch {
-      // Usage is advisory — the banner renders nothing until a later mount.
-    } finally {
-      if (usageAbortRef.current === controller) usageAbortRef.current = null;
-    }
-  }, []);
 
   const handleReturnResolved = useCallback(() => {
     void refreshPendingReturns({ ignoreBackoff: true });
@@ -422,7 +347,6 @@ export default function OwnerDashboardClient({
     void refreshLostBatchAlerts();
     void refreshPendingReturns();
     void refreshPenaltyCandidates();
-    void refreshUsage();
     const pollInterval = setInterval(() => {
       if (document.hidden) return; // F1: backgrounded tab must not spend Google Routes quota
       void refreshOrders();
@@ -436,7 +360,6 @@ export default function OwnerDashboardClient({
       unmountedRef.current = true;
       clearInterval(pollInterval);
       refreshAbortRef.current?.abort();
-      usageAbortRef.current?.abort();
       abortRecommendations();
       abortLostBatchAlerts();
       abortPendingReturns();
@@ -448,7 +371,6 @@ export default function OwnerDashboardClient({
     refreshLostBatchAlerts,
     refreshPendingReturns,
     refreshPenaltyCandidates,
-    refreshUsage,
     abortRecommendations,
     abortLostBatchAlerts,
     abortPendingReturns,
@@ -513,26 +435,47 @@ export default function OwnerDashboardClient({
     }
   }, [push, invalidateInflightOrdersPoll]);
 
-  // S1-06: audited post-accept exit. The order card enforces the confirm-twice
-  // step; this handler runs the server action and removes the order on success.
-  const handleUnableToFulfil = useCallback(async (orderId: string, reason: string) => {
+  const handleCancelOrder = useCallback(async (orderId: string, reason: string) => {
     pendingOrderIdsRef.current.add(orderId);
     invalidateInflightOrdersPoll();
     setUpdating(orderId);
+    let dissolvedBatchId: string | null = null;
     try {
-      const result = await ownerUnableToFulfil(orderId, reason);
+      const result = await cancelOrderByOwner(orderId, reason);
       if (!result.success) {
-        push('Failed to declare unable to fulfil: ' + result.error, 'error');
-      } else {
-        setOrders((prev) => prev.filter((o) => o.id !== orderId));
-        push('Order cancelled — customer refunded in full', 'success');
+        push(result.error ?? 'Order cancellation failed', 'error');
+        return false;
       }
+
+      dissolvedBatchId =
+        (result.data as { batch_id?: string | null } | undefined)?.batch_id ?? null;
+      setOrders((prev) => {
+        const batchId =
+          dissolvedBatchId ?? prev.find((o) => o.id === orderId)?.batch_id ?? null;
+        return prev
+          .filter((o) => o.id !== orderId)
+          .map((o) =>
+            batchId && o.batch_id === batchId
+              ? ({ ...o, batch_id: null, batch_index: null } as OrderRecord)
+              : o,
+          );
+      });
+      const warnings = result.data?.warnings ?? [];
+      if (warnings.length > 0) push(warnings.join(' '), 'error');
+      else push('Order cancelled', 'success');
+      return true;
+    } catch {
+      push('Could not confirm cancellation. Refresh the order before trying again.', 'error');
+      return false;
     } finally {
       invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
       setUpdating(null);
+      if (dissolvedBatchId) {
+        void refreshOrders({ ignoreBackoff: true });
+      }
     }
-  }, [push, invalidateInflightOrdersPoll]);
+  }, [push, invalidateInflightOrdersPoll, refreshOrders]);
 
   const handleDispatch = useCallback(async (orderId: string) => {
     pendingOrderIdsRef.current.add(orderId);
@@ -727,7 +670,7 @@ export default function OwnerDashboardClient({
   }, [push, reloadAfterBatchChange, invalidateInflightOrdersPoll]);
 
   const handleUnbookRapido = useCallback(
-    async (orderId: string) => {
+    async (orderId: string): Promise<{ success: boolean; error?: string }> => {
       pendingOrderIdsRef.current.add(orderId);
       invalidateInflightOrdersPoll();
       setUpdating(orderId);
@@ -742,13 +685,15 @@ export default function OwnerDashboardClient({
         if (!result.success) {
           setOrders((prev) => prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: prevTime } as OrderRecord) : o)));
           push(result.error ? `Failed to unbook Rapido: ${result.error}` : 'Unbook failed', 'error');
-        } else {
-          push('Rapido booking removed', 'success');
+          return { success: false, error: result.error || 'Failed to unbook Rapido' };
         }
+        push('Rapido booking removed', 'success');
+        return { success: true };
       } catch (err) {
         logger.error('unbookRapido failed', err);
         setOrders((prev) => prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: prevTime } as OrderRecord) : o)));
         push('Failed to unbook Rapido', 'error');
+        return { success: false, error: 'Failed to unbook Rapido' };
       } finally {
         invalidateInflightOrdersPoll();
         pendingOrderIdsRef.current.delete(orderId);
@@ -758,8 +703,7 @@ export default function OwnerDashboardClient({
     [push, invalidateInflightOrdersPoll]
   );
 
-  const handleBookRapido = useCallback(async (orderId: string) => {
-    if (!window.confirm('Book this order for Rapido delivery?')) return;
+  const handleBookRapido = useCallback(async (orderId: string): Promise<{ success: boolean; error?: string }> => {
     pendingOrderIdsRef.current.add(orderId);
     invalidateInflightOrdersPoll();
     setUpdating(orderId);
@@ -774,17 +718,19 @@ export default function OwnerDashboardClient({
           prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: null } as OrderRecord) : o))
         );
         push('Failed to book Rapido: ' + result.error, 'error');
-      } else {
-        push('Order booked for Rapido', 'success', {
-          label: 'Undo',
-          onClick: () => { void handleUnbookRapido(orderId); },
-        });
+        return { success: false, error: result.error || 'Failed to book Rapido' };
       }
+      push('Order booked for Rapido', 'success', {
+        label: 'Undo',
+        onClick: () => { void handleUnbookRapido(orderId); },
+      });
+      return { success: true };
     } catch {
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? ({ ...o, rapido_booked_at: null } as OrderRecord) : o))
       );
       push('Failed to book Rapido', 'error');
+      return { success: false, error: 'Failed to book Rapido' };
     } finally {
       invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
@@ -838,9 +784,6 @@ export default function OwnerDashboardClient({
         </div>
         <OnlineToggle online={online} loading={toggleLoading} onChange={handleToggleOnline} />
       </div>
-
-      {/* Plan usage meter — advisory; renders nothing if usage is unavailable */}
-      <PlanUsageBanner usage={usage} snapshotManaged={true} />
 
       {/* S3: informational customer-unreachable alerts (never approval-blocking) */}
       <UnreachableReportsPanel />
@@ -904,7 +847,7 @@ export default function OwnerDashboardClient({
                 onMerge={handleMerge}
                 onBookRapido={handleBookRapido}
                 onUnbookRapido={handleUnbookRapido}
-                onUnableToFulfil={handleUnableToFulfil}
+                onCancelOrder={handleCancelOrder}
                 dispatchError={dispatchErrors.get(order.id) ?? null}
                 onPrintBill={printReady ? handlePrintBill : undefined}
                 onPrintKot={printReady ? handlePrintKot : undefined}

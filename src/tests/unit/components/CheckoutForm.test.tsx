@@ -201,12 +201,13 @@ describe('price-rise consent (F3)', () => {
     // fill fallback if not hydrated
     const nameInput = screen.getByLabelText(/Full Name/i);
     const phoneInput = screen.getByLabelText(/Phone Number/i);
-    const addressInput = screen.getByPlaceholderText(/Complete Address/i);
     fireEvent.change(nameInput, { target: { value: 'John Doe' } });
     fireEvent.change(phoneInput, { target: { value: '9876543210' } });
-    fireEvent.change(addressInput, { target: { value: '123 Test St' } });
+    fireEvent.click(screen.getByTestId('delivery-location-row'));
+    fireEvent.change(screen.getByPlaceholderText(/Complete Address/i), { target: { value: '123 Test St' } });
+    fireEvent.click(screen.getByTestId('address-sheet-close'));
 
-    const payButton = screen.getByRole('button', { name: /Pay & Order/i });
+    const payButton = screen.getByRole('button', { name: /Place Order/i });
     fireEvent.click(payButton);
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
@@ -236,12 +237,13 @@ describe('price-rise consent (F3)', () => {
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
     const nameInput = screen.getByLabelText(/Full Name/i);
     const phoneInput = screen.getByLabelText(/Phone Number/i);
-    const addressInput = screen.getByPlaceholderText(/Complete Address/i);
     fireEvent.change(nameInput, { target: { value: 'John Doe' } });
     fireEvent.change(phoneInput, { target: { value: '9876543210' } });
-    fireEvent.change(addressInput, { target: { value: '123 Test St' } });
+    fireEvent.click(screen.getByTestId('delivery-location-row'));
+    fireEvent.change(screen.getByPlaceholderText(/Complete Address/i), { target: { value: '123 Test St' } });
+    fireEvent.click(screen.getByTestId('address-sheet-close'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Pay & Order/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Place Order/i }));
 
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toBeInTheDocument();
@@ -275,12 +277,13 @@ describe('price-rise consent (F3)', () => {
     await waitFor(() => expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument());
     const nameInput = screen.getByLabelText(/Full Name/i);
     const phoneInput = screen.getByLabelText(/Phone Number/i);
-    const addressInput = screen.getByPlaceholderText(/Complete Address/i);
     fireEvent.change(nameInput, { target: { value: 'John Doe' } });
     fireEvent.change(phoneInput, { target: { value: '9876543210' } });
-    fireEvent.change(addressInput, { target: { value: '123 Test St' } });
+    fireEvent.click(screen.getByTestId('delivery-location-row'));
+    fireEvent.change(screen.getByPlaceholderText(/Complete Address/i), { target: { value: '123 Test St' } });
+    fireEvent.click(screen.getByTestId('address-sheet-close'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Pay & Order/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Place Order/i }));
     await screen.findByRole('dialog');
 
     const cancelBtn = screen.getByTestId('price-cancel');

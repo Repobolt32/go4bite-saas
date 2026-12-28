@@ -1,16 +1,21 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { tenantDb, type TenantUpdate } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
+import {
+  DEFAULT_RIDER_PAYOUT,
+  buildDissolvedSurvivorPayoutPatch,
+} from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 /**
- * S2-10: pre-dispatch batch dissolution.
+ * S2-10 / #148: pre-dispatch batch dissolution.
  *
  * A batch only survives while both stops are still pre-dispatch. When a
- * customer cancels one stop at stage 2 (rider assigned, not yet out for
- * delivery), the survivor goes back to being a solo order:
+ * customer or owner cancels one stop before dispatch, the survivor goes back to
+ * being a solo order:
  *   - batch_id / batch_index are cleared;
- *   - rider pay is restored to the survivor's own delivery fee (ADR-0005: one
- *     number, no trip discount or dead-mile term);
+ *   - rider pay is restored to the survivor's own frozen rider_base_pay (or
+ *     stored rider_earning / tenant rider config fallback, never delivery_fee);
  *   - the stop-2 ETA that combine rewrote is restored from the snapshot the
  *     combine stored on the batch audit row;
  *   - the batch audit row is removed.
@@ -31,7 +36,11 @@ interface SoloEtaSnapshot {
 interface SurvivorRow {
   id: string;
   order_status: string | null;
-  delivery_fee: number | string | null;
+  rider_base_pay?: number | string | null;
+  rider_return_pay?: number | string | null;
+  rider_peak_pay?: number | string | null;
+  rider_earning?: number | string | null;
+  distance_km?: number | string | null;
 }
 
 export interface DissolveBatchInput {
@@ -66,13 +75,6 @@ export function readSoloEtaSnapshot(
   return { duration_seconds, eta_minutes };
 }
 
-function numericFee(value: number | string | null): number | null {
-  if (value === null) return null;
-  const fee = Number(value);
-  if (!Number.isFinite(fee) || fee < 0) return null;
-  return fee;
-}
-
 /**
  * Dissolve `batchId` and restore the surviving stop, scoped to the cancelled
  * order's tenant. Returns the survivor id when one was restored.
@@ -96,7 +98,10 @@ export async function dissolveBatchOnPreDispatchCancel(
     }
 
     const { data, error: selectError } = await tenantDb(restaurantId)
-      .select('orders', 'id, order_status, delivery_fee')
+      .select(
+        'orders',
+        'id, order_status, rider_base_pay, rider_return_pay, rider_peak_pay, rider_earning, distance_km',
+      )
       .eq('batch_id', batchId)
       .neq('id', cancelledOrderId);
 
@@ -106,6 +111,7 @@ export async function dissolveBatchOnPreDispatchCancel(
 
     const survivors = (data ?? []) as unknown as SurvivorRow[];
     let restoredSurvivorId: string | null = null;
+    let cachedPayoutConfig: Awaited<ReturnType<typeof getRiderPayoutConfig>> | null = null;
 
     // orders.batch_id is ON DELETE RESTRICT: the cancelled row must let go of
     // the batch before the audit row can be removed.
@@ -131,9 +137,13 @@ export async function dissolveBatchOnPreDispatchCancel(
         batch_index: null,
       };
 
-      // ADR-0005: the survivor's solo pay is its own stored delivery fee.
-      const soloFee = numericFee(survivor.delivery_fee);
-      if (soloFee !== null) patch.rider_earning = soloFee;
+      // #148 / #150: restore solo trip payout (base + return + own frozen peak).
+      const dist = survivor.distance_km != null ? Number(survivor.distance_km) : Number.NaN;
+      const payoutConfig =
+        Number.isFinite(dist) && dist >= 0
+          ? (cachedPayoutConfig ??= await getRiderPayoutConfig(restaurantId))
+          : DEFAULT_RIDER_PAYOUT;
+      Object.assign(patch, buildDissolvedSurvivorPayoutPatch(survivor, payoutConfig));
 
       const soloEta = readSoloEtaSnapshot(
         (batchRow as BatchSoloEtaRow | null)?.solo_eta_snapshot,
@@ -149,7 +159,9 @@ export async function dissolveBatchOnPreDispatchCancel(
       const { error: updateError } = await tenantDb(restaurantId)
         .update('orders', patch)
         .eq('id', survivor.id)
-        .eq('batch_id', batchId);
+        .eq('batch_id', batchId)
+        .neq('order_status', 'cancelled')
+        .neq('order_status', 'delivered');
 
       if (updateError) {
         return {

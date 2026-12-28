@@ -13,6 +13,11 @@ interface RiderPayout {
   isOnline?: boolean | null;
   weekDeliveries: number;
   weekDeliveryFees: number;
+  deliveredEarnings?: number;
+  deliveredBasePay?: number;
+  deliveredReturnPay?: number;
+  deliveredPeakPay?: number;
+  cancelledLegEarnings?: number;
   weekPickupPay: number;
   weekBonus: number;
   weekTotalDue: number;
@@ -22,6 +27,20 @@ interface RiderPayout {
   settledAt?: string | null;
   balance: number;
   hasPayableActivity: boolean;
+}
+
+function earningsComponents(payout: RiderPayout): {
+  basePay: number;
+  returnPay: number;
+  peakPay: number;
+  cancelled: number;
+} {
+  return {
+    basePay: payout.deliveredBasePay ?? payout.deliveredEarnings ?? payout.weekDeliveryFees ?? 0,
+    returnPay: payout.deliveredReturnPay ?? 0,
+    peakPay: payout.deliveredPeakPay ?? 0,
+    cancelled: payout.cancelledLegEarnings ?? 0,
+  };
 }
 
 function formatCurrency(amount: number): string {
@@ -133,16 +152,22 @@ export default function RiderPayoutsPanel() {
   }
 
   const totals = payouts.reduce(
-    (acc, p) => ({
-      deliveries: acc.deliveries + p.weekDeliveries,
-      deliveryFees: acc.deliveryFees + p.weekDeliveryFees,
-      pickupPay: acc.pickupPay + p.weekPickupPay,
-      bonus: acc.bonus + p.weekBonus,
-      penalties: acc.penalties + (p.penaltyTotal ?? 0),
-      balance: acc.balance + (p.balance ?? 0),
-      total: acc.total + p.weekTotalDue,
-    }),
-    { deliveries: 0, deliveryFees: 0, pickupPay: 0, bonus: 0, penalties: 0, balance: 0, total: 0 }
+    (acc, p) => {
+      const components = earningsComponents(p);
+      return {
+        deliveries: acc.deliveries + p.weekDeliveries,
+        basePay: acc.basePay + components.basePay,
+        returnPay: acc.returnPay + components.returnPay,
+        peakPay: acc.peakPay + components.peakPay,
+        cancelled: acc.cancelled + components.cancelled,
+        pickupPay: acc.pickupPay + p.weekPickupPay,
+        bonus: acc.bonus + p.weekBonus,
+        penalties: acc.penalties + (p.penaltyTotal ?? 0),
+        balance: acc.balance + (p.balance ?? 0),
+        total: acc.total + p.weekTotalDue,
+      };
+    },
+    { deliveries: 0, basePay: 0, returnPay: 0, peakPay: 0, cancelled: 0, pickupPay: 0, bonus: 0, penalties: 0, balance: 0, total: 0 }
   );
 
   return (
@@ -168,7 +193,10 @@ export default function RiderPayoutsPanel() {
             <tr className="border-b border-slate-100">
               <th className="text-left px-6 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Rider</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Orders</th>
-              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Base pay</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Return pay</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Peak pay</th>
+              <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cancelled</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Pickup</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Bonus</th>
               <th className="text-right px-4 py-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Penalty</th>
@@ -179,6 +207,7 @@ export default function RiderPayoutsPanel() {
           <tbody>
             {payouts.map((p, idx) => {
               const isSettled = p.isSettled || false;
+              const components = earningsComponents(p);
               return (
                 <tr key={p.riderId} className={`border-b border-slate-50 last:border-0 ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'}`}>
                   <td className="px-6 py-3">
@@ -193,13 +222,24 @@ export default function RiderPayoutsPanel() {
                     <p className="text-[10px] text-slate-400 font-bold">{p.riderPhone}</p>
                   </td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{p.weekDeliveries}</td>
-                  <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{formatCurrency(p.weekDeliveryFees)}</td>
+                  <td data-testid={`base-pay-${p.riderId}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatCurrency(components.basePay)}
+                  </td>
+                  <td data-testid={`return-pay-${p.riderId}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatCurrency(components.returnPay)}
+                  </td>
+                  <td data-testid={`peak-pay-${p.riderId}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatCurrency(components.peakPay)}
+                  </td>
+                  <td data-testid={`cancelled-${p.riderId}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                    {formatCurrency(components.cancelled)}
+                  </td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">{formatCurrency(p.weekPickupPay)}</td>
                   <td className="text-right px-4 py-3 text-sm font-bold text-emerald-600">{formatCurrency(p.weekBonus)}</td>
-                  <td className="text-right px-4 py-3 text-sm font-bold text-slate-600">
+                  <td data-testid={`penalty-${p.riderId}`} className="text-right px-4 py-3 text-sm font-bold text-slate-600">
                     {formatCurrency(p.penaltyTotal ?? 0)}
                   </td>
-                  <td className="text-right px-6 py-3 text-sm font-semibold text-slate-900">
+                  <td data-testid={`balance-${p.riderId}`} className="text-right px-6 py-3 text-sm font-semibold text-slate-900">
                     {formatCurrency(p.balance ?? (p.weekTotalDue - (p.settledAmount ?? 0)))}
                     {p.settledAmount ? (
                       <span className="block text-xs font-medium text-slate-400">
@@ -248,7 +288,10 @@ export default function RiderPayoutsPanel() {
             <tr className="bg-slate-50 border-t-2 border-slate-200">
               <td className="px-6 py-3 text-xs font-semibold text-slate-600 uppercase">Total</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{totals.deliveries}</td>
-              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.deliveryFees)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.basePay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.returnPay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.peakPay)}</td>
+              <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.cancelled)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.pickupPay)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-emerald-600">{formatCurrency(totals.bonus)}</td>
               <td className="text-right px-4 py-3 text-xs font-semibold text-slate-600">{formatCurrency(totals.penalties)}</td>

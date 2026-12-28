@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
   motion: {
@@ -9,10 +9,21 @@ vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
+vi.mock('qrcode', () => ({
+  default: {
+    toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,QRDATA'),
+  },
+}));
+
+vi.mock('@/app/actions/rapidoDropActions', () => ({
+  createRapidoDropUrl: vi.fn(),
+}));
+
 vi.mock('@/app/actions/ownerActions', () => ({
   getRiderInfoById: vi.fn().mockResolvedValue(null),
 }));
 
+import { createRapidoDropUrl } from '@/app/actions/rapidoDropActions';
 import OrderCard from '@/components/owner/OrderCard';
 import { toOrderRecord, type OrderRow } from '@/types/orders';
 
@@ -63,7 +74,46 @@ const baseHandlers = {
   onDispatch: vi.fn(),
 };
 
+describe('OrderCard header', () => {
+  it.each([
+    ['cod', 'pending', 'COD'],
+    ['cod', 'paid', 'COD'],
+    ['online', 'paid', 'PAID'],
+    ['online', 'pending', 'UNPAID'],
+    ['online', null, 'UNPAID'],
+  ])('shows %s / %s payment as %s', (payment_method, payment_status, badge) => {
+    const order = toOrderRecord(createMockOrderRow({ payment_method, payment_status }));
+
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+
+    expect(screen.getByText(badge)).toBeInTheDocument();
+  });
+
+  it('renders a tel: link and total amount when present, and omits empty phone/null total safely', () => {
+    const order = toOrderRecord(createMockOrderRow({ customer_phone: '9876543210', total_amount: 420 }));
+    const { rerender } = render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.getByRole('link', { name: '9876543210' })).toHaveAttribute('href', 'tel:9876543210');
+    expect(screen.getByText('INR 420')).toBeInTheDocument();
+
+    const missingPhone = toOrderRecord(createMockOrderRow({ customer_phone: '', total_amount: 0 }));
+    rerender(<OrderCard order={missingPhone} updating={false} {...baseHandlers} />);
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('INR 0')).toBeInTheDocument();
+  });
+});
+
 describe('OrderCard unified action buttons [Gap1 rev.]', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(createRapidoDropUrl).mockResolvedValue({
+      success: true,
+      data: {
+        url: 'https://app.example.com/drop/token-abc',
+        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      },
+    });
+  });
+
   it('ready + unassigned shows Out for Delivery and fires onDispatch', () => {
     const onDispatch = vi.fn();
     const order = toOrderRecord(createMockOrderRow({ order_status: 'ready', rider_id: null }));
@@ -226,12 +276,12 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
           onMarkDelivered={vi.fn()}
         />
       );
-      expect(screen.getByRole('button', { name: /Open Rapido WhatsApp tools/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Open Rapido panel/i })).toBeInTheDocument();
       unmount();
     }
   });
 
-  it('Rapido icon toggles the WhatsApp panel open and closed', () => {
+  it('Rapido toggle opens and closes the unified panel with WhatsApp tools and QR', async () => {
     const order = toOrderRecord(createMockOrderRow({ order_status: 'ready', rider_id: null }));
     render(
       <OrderCard
@@ -241,16 +291,16 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
         onMarkDelivered={vi.fn()}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: /Open Rapido WhatsApp tools/i }));
-    expect(screen.getByText(/Rapido WhatsApp tools/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+    expect(await screen.findByTestId('rapido-drop-qr')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Msg Customer/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Get Address/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Close Rapido tools/i }));
-    expect(screen.queryByText(/Rapido WhatsApp tools/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Close Rapido panel/i }));
+    expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument();
   });
 
-  it('shows Book Rapido button for preparing/ready unassigned order and calls onBookRapido', () => {
-    const onBookRapido = vi.fn();
+  it('shows Book inside unified Rapido panel for preparing/ready unassigned order and calls onBookRapido', async () => {
+    const onBookRapido = vi.fn().mockResolvedValue({ success: true });
     const order = toOrderRecord(
       createMockOrderRow({ order_status: 'ready', rider_id: null, rapido_booked_at: null })
     );
@@ -262,14 +312,15 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
         onBookRapido={onBookRapido}
       />
     );
-    const btn = screen.getByRole('button', { name: /Book Rapido/i });
-    expect(btn).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Book Rapido/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
+    const btn = await screen.findByRole('button', { name: /^Book$/i });
     fireEvent.click(btn);
-    expect(onBookRapido).toHaveBeenCalledWith(order.id);
+    await waitFor(() => expect(onBookRapido).toHaveBeenCalledWith(order.id));
   });
 
-  it('shows Booked for Rapido badge and Unbook button when booked, and calls onUnbookRapido', () => {
-    const onUnbookRapido = vi.fn();
+  it('shows Booked toggle/badge, Dispatched, and Unbook inside panel when booked, and calls onUnbookRapido', async () => {
+    const onUnbookRapido = vi.fn().mockResolvedValue({ success: true });
     const order = toOrderRecord(
       createMockOrderRow({
         order_status: 'ready',
@@ -285,11 +336,13 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
         onUnbookRapido={onUnbookRapido}
       />
     );
-    expect(screen.getByText(/Booked for Rapido/i)).toBeInTheDocument();
-    const unbookBtn = screen.getByRole('button', { name: /Unbook/i });
-    expect(unbookBtn).toBeInTheDocument();
+    expect(screen.queryByText(/Booked for Rapido/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Booked$/i }));
+    expect(await screen.findByTestId('rapido-booked-badge')).toHaveTextContent('Booked');
+    expect(screen.getByRole('button', { name: /^Dispatched$/i })).toBeEnabled();
+    const unbookBtn = screen.getByRole('button', { name: /^Unbook$/i });
     fireEvent.click(unbookBtn);
-    expect(onUnbookRapido).toHaveBeenCalledWith(order.id);
+    await waitFor(() => expect(onUnbookRapido).toHaveBeenCalledWith(order.id));
   });
 
   it('shows OFD timer for out_for_delivery riderless orders', () => {

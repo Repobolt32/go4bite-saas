@@ -6,6 +6,7 @@ import { supabaseAdmin as supabase } from '@/lib/supabaseAdmin';
 import { decryptDeliveryCode } from '@/lib/deliveryCode';
 import { Category } from '@/types/menu';
 import bcrypt from 'bcryptjs';
+import { ensureRiderMembership, ensureTenantLocation, getDeploymentTenant } from '../tenancy/tenant-helpers';
 
 const authMocks = vi.hoisted(() => ({
   verifyCustomerSession: vi.fn(),
@@ -14,6 +15,7 @@ const authMocks = vi.hoisted(() => ({
   verifyRiderSession: vi.fn(),
   verifyRiderToken: vi.fn(),
 }));
+const requestState = vi.hoisted(() => ({ slug: '' }));
 
 vi.mock('@/lib/auth', () => ({
   verifyCustomerSession: authMocks.verifyCustomerSession,
@@ -24,7 +26,11 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('next/headers', () => ({
-  headers: vi.fn().mockResolvedValue(new Headers()),
+  headers: vi.fn().mockImplementation(async () => {
+    const h = new Headers();
+    if (requestState.slug) h.set('x-go4bite-tenant', requestState.slug);
+    return h;
+  }),
   cookies: vi.fn().mockResolvedValue({
     set: vi.fn(),
     get: vi.fn().mockImplementation((name: string) => {
@@ -45,6 +51,8 @@ describe('COD Integration: Owner Lifecycle', () => {
   let testRiderId: string | null = null;
   let originalE2E: string | undefined;
   let testMenuItem: { id: string; name: string; price: number } | null = null;
+  let tenantId = '';
+  let restoreLocation: (() => Promise<void>) | null = null;
   const TEST_PREFIX = 'INT_OWNER_LC';
 
   beforeAll(async () => {
@@ -53,6 +61,11 @@ describe('COD Integration: Owner Lifecycle', () => {
     authMocks.verifyCustomerSession.mockResolvedValue({ success: true, session: { phone: '9999999999' } });
     authMocks.signCustomerSession.mockResolvedValue('mock-token');
     authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+
+    const deployment = await getDeploymentTenant(supabase);
+    tenantId = deployment.id;
+    requestState.slug = deployment.slug;
+    restoreLocation = await ensureTenantLocation(supabase, tenantId);
 
     const { data: menuItem, error: menuError } = await supabase
       .from('menu_items')
@@ -80,6 +93,7 @@ describe('COD Integration: Owner Lifecycle', () => {
 
     if (error || !rider) throw new Error(`Failed to create test rider: ${error?.message}`);
     testRiderId = rider.id;
+    await ensureRiderMembership(supabase, testRiderId, tenantId);
 
     authMocks.verifyRiderSession.mockResolvedValue({ success: true, session: { id: testRiderId } });
     authMocks.verifyRiderToken.mockResolvedValue({ success: true, session: { id: testRiderId, phone: `${TEST_PREFIX}_PHONE`, name: `${TEST_PREFIX}_Rider` } });
@@ -87,11 +101,14 @@ describe('COD Integration: Owner Lifecycle', () => {
 
   afterAll(async () => {
     process.env.E2E_MODE = originalE2E;
+    if (restoreLocation) await restoreLocation();
+    requestState.slug = '';
     if (testOrderId) {
       await supabase.from('order_items').delete().eq('order_id', testOrderId);
       await supabase.from('orders').delete().eq('id', testOrderId);
     }
     if (testRiderId) {
+      await supabase.from('rider_memberships').delete().eq('rider_id', testRiderId);
       await supabase.from('rider_settlements').delete().eq('rider_id', testRiderId);
       await supabase.from('rider_locations').delete().eq('rider_id', testRiderId);
       await supabase.from('riders').delete().eq('id', testRiderId);
@@ -129,6 +146,11 @@ describe('COD Integration: Owner Lifecycle', () => {
     }
     testOrderId = createResult.data?.id || null;
     expect(testOrderId).toBeTruthy();
+    // The owner bell opens 30s after placement; simulate that elapsed window.
+    await supabase
+      .from('orders')
+      .update({ created_at: new Date(Date.now() - 60_000).toISOString() })
+      .eq('id', testOrderId as string);
 
     // Verify initial state: confirmed
     const { data: initialOrder } = await supabase

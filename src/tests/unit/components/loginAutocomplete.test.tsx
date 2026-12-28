@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const mockLogin = vi.fn();
 const mockVerifyAdminSecondFactor = vi.fn();
-const mockGetPublicLicenseState = vi.fn();
 const mockLoginRider = vi.fn();
 const mockGetRiderSession = vi.fn();
 const mockHideRiderSplash = vi.fn();
@@ -28,9 +27,7 @@ vi.mock('@/app/actions/totpActions', () => ({
   verifyAdminSecondFactor: (...args: unknown[]) => mockVerifyAdminSecondFactor(...args),
 }));
 
-vi.mock('@/app/actions/licenseActions', () => ({
-  getPublicLicenseState: (...args: unknown[]) => mockGetPublicLicenseState(...args),
-}));
+
 
 vi.mock('@/app/actions/riderActions', () => ({
   loginRider: (...args: unknown[]) => mockLoginRider(...args),
@@ -60,7 +57,6 @@ describe('Login & Change Password Autocomplete and Accessible Labels (VC-3.4)', 
 
   describe('AdminLoginPage', () => {
     it('renders email and password fields with password-manager autocomplete hints', async () => {
-      mockGetPublicLicenseState.mockResolvedValue({ locked: false, renewalPriceINR: null });
       render(<AdminLoginPage />);
 
       await waitFor(() => {
@@ -90,7 +86,6 @@ describe('Login & Change Password Autocomplete and Accessible Labels (VC-3.4)', 
     });
 
     it('renders 2FA TOTP input with autocomplete and accessible label', async () => {
-      mockGetPublicLicenseState.mockResolvedValue({ locked: false, renewalPriceINR: null });
       mockLogin.mockResolvedValue({
         success: true,
         data: { requiresTotp: true, challengeToken: 'test-challenge-token' },
@@ -127,7 +122,6 @@ describe('Login & Change Password Autocomplete and Accessible Labels (VC-3.4)', 
     });
 
     it('renders recovery code input with autocomplete off and accessible label', async () => {
-      mockGetPublicLicenseState.mockResolvedValue({ locked: false, renewalPriceINR: null });
       mockLogin.mockResolvedValue({
         success: true,
         data: { requiresTotp: true, challengeToken: 'test-challenge-token' },

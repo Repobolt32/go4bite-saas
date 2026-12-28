@@ -57,6 +57,8 @@ async function seedCartAndCheckout(page: Page) {
 async function fillContact(page: Page, phone: string) {
   await page.fill('#customer-name', 'State UX Repro');
   await page.fill('#customer-phone', phone);
+  await page.getByTestId('delivery-location-row').click();
+  await expect(page.getByTestId('add-address-sheet')).toBeVisible();
   await page.fill('#delivery-address', '456 Repro Road, Test City');
 }
 
@@ -132,15 +134,17 @@ test.describe('Phase 2 STATE/UX repros', () => {
     await seedCartAndCheckout(page);
     await fillContact(page, '9000000001');
     await stubGeolocationDenied(page);
-    await page.click('button:has-text("Detect Location")');
-    await expect(page.locator('p.text-xs.font-bold.mt-2')).toContainText(/failed|denied|drag/i, { timeout: 15000 });
+    await page.getByTestId('use-current-location-btn').click();
+    await expect(page.getByTestId('location-status')).toContainText(/failed|denied|blocked|drag/i, { timeout: 15000 });
 
     // FIXED: no coords harvested from a denied fix
     await expect(page.locator('input[name="lat"]')).toHaveCount(0);
-    // FIXED: submit stays disabled without a verified location
-    await expect(page.locator('button:has-text("Cash on Delivery")')).toBeDisabled();
     // Map fallback still offered for a manual pin
     await expect(page.locator('text=Drag the pin to adjust your exact location')).toBeVisible();
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
+    // FIXED: submit stays disabled without a verified location
+    await expect(page.locator('button:has-text("Cash on Delivery")')).toBeDisabled();
   });
 
   test('1.2 unsupported geolocation shows map + drag-pin fallback', async ({ page }) => {
@@ -154,8 +158,8 @@ test.describe('Phase 2 STATE/UX repros', () => {
     });
     await seedCartAndCheckout(page);
     await fillContact(page, '9000000002');
-    await page.click('button:has-text("Detect Location")');
-    await expect(page.locator('p.text-xs.font-bold.mt-2')).not.toBeEmpty({ timeout: 15000 });
+    await page.getByTestId('use-current-location-btn').click();
+    await expect(page.getByTestId('location-status')).not.toBeEmpty({ timeout: 15000 });
 
     // FIXED: manual map fallback instead of a dead-end error string
     await expect(page.locator('text=Drag the pin to adjust your exact location')).toBeVisible({ timeout: 15000 });
@@ -174,15 +178,15 @@ test.describe('Phase 2 STATE/UX repros', () => {
     await page.waitForURL('/checkout', { timeout: 10000 });
     await fillContact(page, phone);
     await stubGeolocationSuccess(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect(page.locator('input[name="lat"]')).toHaveCount(1, { timeout: 15000 });
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     const payButton = page.locator('button[type="submit"]');
     await expect(payButton).toBeEnabled({ timeout: 20000 });
     await payButton.click();
     // First attempt: order created, popup dismissed by the stub
-    await expect(page.locator('input[name="lat"]')).toHaveCount(1, { timeout: 20000 });
-    // Retry with the same cart + contact
     await expect(payButton).toBeEnabled({ timeout: 20000 });
     await payButton.click();
     await page.waitForTimeout(3000);
@@ -206,8 +210,10 @@ test.describe('Phase 2 STATE/UX repros', () => {
     await page.waitForURL('/checkout', { timeout: 10000 });
     await fillContact(page, phone);
     await stubGeolocationSuccess(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect(page.locator('input[name="lat"]')).toHaveCount(1, { timeout: 15000 });
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     const payButton = page.locator('button[type="submit"]');
     await expect(payButton).toBeEnabled({ timeout: 20000 });
@@ -236,7 +242,10 @@ test.describe('Phase 2 STATE/UX repros', () => {
       });
     });
     await stubGeolocationSuccess(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
+    await expect(page.locator('input[name="lat"]')).toHaveCount(1, { timeout: 15000 });
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
     await page.locator('button:has-text("Cash on Delivery")').click();
     // FIXED: explicit refresh guidance, not a generic error
     await expect(page.locator('text=/refresh.*(version|update|newer)|newer.*refresh/i')).toBeVisible({ timeout: 15000 });

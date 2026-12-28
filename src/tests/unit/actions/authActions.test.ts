@@ -149,9 +149,7 @@ vi.mock('next/headers', () => ({
   headers: async () => ({ get: headerGet }),
 }));
 
-vi.mock('@/lib/license', () => ({
-  checkLicense: vi.fn().mockResolvedValue({ state: 'active' }),
-}));
+
 
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn().mockReturnValue({ allowed: true }),
@@ -193,7 +191,6 @@ import {
   listAdminRestaurants,
   switchAdminRestaurant,
 } from '@/app/actions/authActions';
-import { checkLicense } from '@/lib/license';
 
 const PASSWORD = 'CorrectHorseBatteryStaple123!';
 const PASSWORD_HASH = bcrypt.hashSync(PASSWORD, 4);
@@ -359,18 +356,6 @@ describe('login (account + membership)', () => {
     expect(cookieJar.set).not.toHaveBeenCalled();
   });
 
-  it('keeps grace-period login so the owner can renew, and blocks a locked license', async () => {
-    vi.mocked(checkLicense).mockResolvedValueOnce({ state: 'grace' } as never);
-    await expect(login('asha@example.test', PASSWORD)).resolves.toMatchObject({ success: true });
-
-    vi.mocked(checkLicense).mockResolvedValueOnce({
-      state: 'locked',
-      message: 'Plan expired or deactivated. Contact support to renew.',
-    } as never);
-    const locked = await login('asha@example.test', PASSWORD);
-    expect(locked.success).toBe(false);
-    expect(locked.error).toContain('renew');
-  });
 });
 
 describe('verifyAccountPassword', () => {

@@ -8,11 +8,19 @@ import { isVertexConfigured, resolveAdcPath } from '@/lib/gcpVertex';
 const IMAGE = path.join(os.tmpdir(), 'menu-test.png');
 const KNOWN_DISHES = ['Paneer Tikka', 'Dal Makhani', 'Butter Chicken', 'Masala Chai', 'Gulab Jamun'];
 
-// Skips unless Vertex is configured and gcloud ADC + a menu image are on this machine.
+// Manual provider probe: opt in with RUN_LIVE_MENU_AI=1 on a machine with
+// Vertex AI configured, gcloud ADC, and a real menu image at IMAGE. It is not
+// part of the automated integration suite and must never call Vertex by default.
+const liveRequested = process.env.RUN_LIVE_MENU_AI === '1';
 const vertexReady = isVertexConfigured() && Boolean(resolveAdcPath()) && existsSync(IMAGE);
+if (liveRequested && !vertexReady) {
+  throw new Error(
+    'RUN_LIVE_MENU_AI=1 requires GOOGLE_GENAI_USE_VERTEXAI=true, gcloud ADC, and a menu image at ' + IMAGE,
+  );
+}
 
-describe('live: photo -> menu via Vertex AI', () => {
-  it.runIf(vertexReady)('extracts dishes from a real menu image', async () => {
+describe.skipIf(!liveRequested)('live: photo -> menu via Vertex AI', () => {
+  it('extracts dishes from a real menu image', async () => {
     const png = readFileSync(IMAGE);
 
     const items = await extractMenuFromPhotos({

@@ -7,6 +7,12 @@ import { tenantDb } from '@/lib/tenantDb';
 import { resolveOrderTenant } from '@/lib/requestTenant';
 import { rateLimit } from '@/lib/rateLimit';
 import { logger } from '@/lib/logger';
+import {
+  CANCEL_FREE_WINDOW_SECONDS,
+  DEFAULT_CANCELLATION_POLICY,
+  type CancellationFeeType,
+} from '@/lib/cancellation';
+import { loadCancellationPolicy } from '@/lib/orderSettings';
 
 export interface CheckoutBootstrapData {
   payment: {
@@ -20,6 +26,11 @@ export interface CheckoutBootstrapData {
     gstRate: number;
   };
   offers: Array<Record<string, unknown>>;
+  cancellationPolicy: {
+    freeWindowSeconds: number;
+    feeType: CancellationFeeType;
+    feeValue: number;
+  };
 }
 
 async function resolveBootstrapTenantId(): Promise<string | null> {
@@ -56,8 +67,8 @@ export async function getCheckoutBootstrap(): Promise<{
   try {
     const [payment, checkoutRes, offersRes] = await Promise.all([
       getPublicPaymentConfig().catch(() => ({
-        onlinePayEnabled: Boolean(process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID),
-        keyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? null,
+        onlinePayEnabled: false,
+        keyId: null,
       })),
       getPublicCheckoutConfig().catch(() => ({
         success: true,
@@ -77,10 +88,16 @@ export async function getCheckoutBootstrap(): Promise<{
       ? offersRes.data
       : [];
 
-    // COD is tenant policy. An unresolvable tenant fails closed (COD hidden);
-    // order creation enforces the same rule server-side regardless.
+    // COD and cancellation policy are tenant settings. An unresolvable tenant
+    // fails closed for COD (hidden) and fails open to the default cancellation
+    // policy; order creation enforces the same rules server-side regardless.
     const tenantId = await resolveBootstrapTenantId();
-    const codConfig = tenantId ? await readCodConfig(tenantId) : null;
+    const [codConfig, policy] = tenantId
+      ? await Promise.all([
+          readCodConfig(tenantId),
+          loadCancellationPolicy(tenantId),
+        ])
+      : [null, { ...DEFAULT_CANCELLATION_POLICY }];
 
     return {
       success: true,
@@ -89,6 +106,11 @@ export async function getCheckoutBootstrap(): Promise<{
         codEnabled: codConfig?.codEnabled ?? false,
         tax,
         offers,
+        cancellationPolicy: {
+          freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
+          feeType: policy.type,
+          feeValue: policy.value,
+        },
       },
     };
   } catch {
@@ -96,12 +118,17 @@ export async function getCheckoutBootstrap(): Promise<{
       success: true,
       data: {
         payment: {
-          onlinePayEnabled: Boolean(process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID),
-          keyId: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? null,
+          onlinePayEnabled: false,
+          keyId: null,
         },
         codEnabled: false,
         tax: { taxEnabled: false, gstRate: 5 },
         offers: [],
+        cancellationPolicy: {
+          freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
+          feeType: DEFAULT_CANCELLATION_POLICY.type,
+          feeValue: DEFAULT_CANCELLATION_POLICY.value,
+        },
       },
     };
   }
@@ -128,12 +155,12 @@ export async function getPhoneOrderEligibility(phone: string): Promise<{
     return { success: false, error: 'Enter a valid 10-digit phone number' };
   }
 
-  if (!rateLimit(`cod_eligibility_${normalized}`, 20).allowed) {
-    return { success: false, error: 'Too many checks. Please try again in a minute.' };
-  }
-
   const tenantId = await resolveBootstrapTenantId();
   if (!tenantId) return { success: false, error: 'Unknown restaurant' };
+
+  if (!rateLimit(`cod_eligibility_${tenantId}_${normalized}`, 20).allowed) {
+    return { success: false, error: 'Too many checks. Please try again in a minute.' };
+  }
 
   const codConfig = await readCodConfig(tenantId);
   if (!codConfig) return { success: false, error: 'Could not check COD availability' };

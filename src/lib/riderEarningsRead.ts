@@ -1,7 +1,7 @@
 import { tenantDb } from '@/lib/tenantDb';
 import {
-  calculateRiderPayout,
   computeSettlementBreakdown,
+  resolveOrderDisplayEarning,
   type RiderPayoutConfig,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
@@ -65,8 +65,12 @@ interface RiderDeliveredRow {
   id: string;
   friendly_id: string | null;
   rider_earning: number | null;
+  rider_base_pay?: number | null;
+  rider_return_pay?: number | null;
+  rider_peak_pay?: number | null;
   distance_km: number | null;
   delivered_at: string | null;
+  created_at?: string | null;
 }
 
 interface RiderCancelledRow {
@@ -200,7 +204,10 @@ export async function readRiderEarningsHistory(
   if (db && tenantId) {
     [deliveredRes, returnsRes, cancelledRes, settlementRes] = await Promise.all([
       db
-        .select('orders', 'id, friendly_id, rider_earning, distance_km, delivered_at')
+        .select(
+          'orders',
+          'id, friendly_id, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, distance_km, delivered_at, created_at',
+        )
         .is('deleted_at', null)
         .eq('rider_id', riderId)
         .eq('order_status', 'delivered')
@@ -256,7 +263,7 @@ export async function readRiderEarningsHistory(
     notes: string | null;
   } | null;
 
-  const payoutConfig = await getRiderPayoutConfig();
+  const payoutConfig = await getRiderPayoutConfig(tenantId);
 
   const deliveredByDate = new Map<string, RiderDeliveredRow[]>();
   for (const row of delivered) {
@@ -353,9 +360,7 @@ export async function readRiderEarningsHistory(
       orderId: row.id,
       reference: row.friendly_id,
       at: row.delivered_at as string,
-      amount:
-        row.rider_earning ??
-        (row.distance_km != null ? calculateRiderPayout(row.distance_km, payoutConfig) : 0),
+      amount: resolveOrderDisplayEarning(row, payoutConfig),
     }));
 
   const settlement: RiderEarningsSettlement | null = settlementRow

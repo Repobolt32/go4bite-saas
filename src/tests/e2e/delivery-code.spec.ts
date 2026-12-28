@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
-import { mintAdminToken, mintRiderToken } from './authTokens';
+import { mintAdminToken, mintRiderToken, adminSessionCookie } from './authTokens';
 
 /**
  * VC-4.4 (E2E): End-to-end customer-held delivery handover proof.
@@ -122,19 +122,23 @@ test.describe.serial('Delivery handover code end-to-end', () => {
 
     await page.fill('#customer-name', customerName);
     await page.fill('#customer-phone', TEST_CUSTOMER_PHONE);
+    await page.getByTestId('delivery-location-row').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeVisible();
     await page.fill('#delivery-address', '44 Handover Street, Test City');
 
     await mockCheckoutGeolocation(page);
-    await page.click('button:has-text("Detect Location")');
+    await page.getByTestId('use-current-location-btn').click();
     await expect
       .poll(
         async () => {
-          const text = (await page.locator('p.text-xs.font-bold.mt-2').textContent().catch(() => '')) || '';
+          const text = (await page.getByTestId('location-status').textContent().catch(() => '')) || '';
           return text.includes('✅') || text.includes('📍') || text.includes('Verified');
         },
         { timeout: 15000, intervals: [500] },
       )
       .toBe(true);
+    await page.getByTestId('address-sheet-close').click();
+    await expect(page.getByTestId('add-address-sheet')).toBeHidden();
 
     await page.click('button:has-text("Cash on Delivery")');
     const priceConfirm = page.locator('[data-testid="price-confirm"]');
@@ -175,7 +179,7 @@ test.describe.serial('Delivery handover code end-to-end', () => {
       phone: TEST_RIDER_PHONE,
     });
     await context.addCookies([
-      { name: '__Host-admin_session', value: adminToken, url: 'http://localhost:3000', httpOnly: true, secure: true, sameSite: 'Strict' },
+      adminSessionCookie(adminToken),
       { name: 'rider_session', value: riderToken, domain: 'localhost', path: '/', httpOnly: true, sameSite: 'Lax' },
     ]);
 

@@ -77,10 +77,10 @@ test.describe('Checkout delivery fee display', () => {
     await seedCheckoutStorage(page);
 
     await expect(page.getByText(SEED_MENU_ITEMS[0].name).first()).toBeVisible({ timeout: 20000 });
+    await page.getByTestId('delivery-location-row').click();
     await expect(page.getByTestId(`address-radio-${ADDRESS_ID}`)).toBeVisible({ timeout: 15000 });
-    await page.getByTestId(`address-radio-${ADDRESS_ID}`).click();
-
     await expect(page.getByText('₹50 base fee', { exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByTestId('address-sheet-close').click();
 
     const feeRow = page
       .getByTestId('bill-details')

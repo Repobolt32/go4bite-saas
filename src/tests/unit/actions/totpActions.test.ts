@@ -96,9 +96,7 @@ vi.mock('@/lib/tenantDb', () => ({
   }),
 }));
 
-vi.mock('@/lib/license', () => ({
-  checkLicense: vi.fn().mockResolvedValue({ state: 'valid' }),
-}));
+
 
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn().mockReturnValue({ allowed: true }),

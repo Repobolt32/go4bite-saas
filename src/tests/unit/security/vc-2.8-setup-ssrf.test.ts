@@ -45,8 +45,6 @@ describe('VC-2.8: retired setup ignores caller-supplied URLs and tokens', () => 
     process.env.NODE_ENV = 'development';
     delete process.env.VERCEL;
     process.env.SETUP_TOKEN = 'correct-secure-token-999';
-    process.env.NEXT_PUBLIC_LICENSE_URL = 'https://license.supabase.co';
-    process.env.CENTRAL_SUPABASE_SERVICE_ROLE_KEY = 'central-service-key';
   });
 
   afterEach(() => {

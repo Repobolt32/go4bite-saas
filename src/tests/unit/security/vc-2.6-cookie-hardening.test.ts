@@ -66,9 +66,7 @@ vi.mock('@/lib/tenant', () => ({
   TenantResolutionError: class TenantResolutionError extends Error {},
 }));
 
-vi.mock('@/lib/license', () => ({
-  checkLicense: vi.fn().mockResolvedValue({ state: 'active' }),
-}));
+
 
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: () => ({ allowed: true }),

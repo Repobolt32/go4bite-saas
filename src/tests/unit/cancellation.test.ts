@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  cancellationPolicyCopy,
   computeCancellationFee,
   computeCancellationRefund,
   computeOrderCancellation,
@@ -388,5 +389,79 @@ describe('S1-05 cancellation policy', () => {
         refundAmount: 240,
       });
     }
+  });
+});
+
+describe('cancellationPolicyCopy', () => {
+  it('renders tenant percentage fee and server free window without hardcoded 30s', () => {
+    const copy = cancellationPolicyCopy({
+      freeWindowSeconds: 45,
+      feeType: 'percentage',
+      feeValue: 40,
+    });
+    expect(copy).toContain('45 seconds');
+    expect(copy).not.toContain('30');
+    expect(copy).toContain('40%');
+    expect(copy.toLowerCase()).toContain('delivery fee');
+    expect(copy.toLowerCase()).toContain('out for delivery');
+    expect(copy.toLowerCase()).not.toContain('rider is assigned');
+    expect(copy.toLowerCase()).toContain('owner');
+    expect(copy.toLowerCase()).toContain('admin');
+    expect(copy.toLowerCase()).not.toContain('unreachable');
+  });
+
+  it('renders flat rupee fee accurately', () => {
+    const copy = cancellationPolicyCopy({
+      freeWindowSeconds: 30,
+      feeType: 'flat',
+      feeValue: 50,
+    });
+    expect(copy).toContain('30 seconds');
+    expect(copy).toContain('₹50');
+    expect(copy.toLowerCase()).toContain('delivery fee');
+  });
+
+  it('states no cancellation fee when feeValue is 0 while noting delivery fee retention', () => {
+    const copy = cancellationPolicyCopy({
+      freeWindowSeconds: 20,
+      feeType: 'flat',
+      feeValue: 0,
+    });
+    expect(copy).toContain('20 seconds');
+    expect(copy.toLowerCase()).toContain('no cancellation fee');
+    expect(copy.toLowerCase()).toContain('delivery fee');
+    expect(copy.toLowerCase()).toContain('out for delivery');
+    expect(copy.toLowerCase()).not.toContain('rider is assigned');
+    expect(copy).not.toContain('₹0');
+    expect(copy).not.toContain('0%');
+  });
+
+  it('omits seconds claim when freeWindowSeconds is 0 or negative', () => {
+    for (const freeWindowSeconds of [0, -10]) {
+      const copy = cancellationPolicyCopy({
+        freeWindowSeconds,
+        feeType: 'percentage',
+        feeValue: 25,
+      });
+      expect(copy.toLowerCase()).not.toContain('seconds');
+      expect(copy.toLowerCase()).toContain('before the restaurant accepts');
+      expect(copy).toContain('25%');
+    }
+  });
+
+  it('produces distinct copy for two tenants with different fee settings', () => {
+    const tenantACopy = cancellationPolicyCopy({
+      freeWindowSeconds: 30,
+      feeType: 'flat',
+      feeValue: 60,
+    });
+    const tenantBCopy = cancellationPolicyCopy({
+      freeWindowSeconds: 30,
+      feeType: 'percentage',
+      feeValue: 15,
+    });
+    expect(tenantACopy).not.toBe(tenantBCopy);
+    expect(tenantACopy).toContain('₹60');
+    expect(tenantBCopy).toContain('15%');
   });
 });

@@ -9,7 +9,7 @@ Counts marked *estimate* come from [AGENTS.md](../AGENTS.md); treat them as plan
 | Layer | Location | Runner / env | Scope | Cost |
 |-------|----------|--------------|-------|------|
 | Unit | [`src/tests/unit/`](../src/tests/unit/) plus co-located `*.test.ts(x)` under `src/` | `vitest.config.ts`, jsdom | Pure logic, components, actions with mocked I/O | ~2,650 tests / ~5.5 min *estimate* |
-| Integration | [`src/tests/integration/`](../src/tests/integration/) | `vitest.integration.config.ts`, node | Real Supabase writes, RLS, license, lifecycle, payments | Slower; needs a test DB |
+| Integration | [`src/tests/integration/`](../src/tests/integration/) | `vitest.integration.config.ts`, node | Real Supabase writes, RLS, lifecycle, payments | Slower; needs a test DB |
 | E2E | [`tests/`](../tests/), [`src/tests/e2e/`](../src/tests/e2e/) | Playwright + dev servers | Critical customer, owner, rider, payment flows | Smoke: 15 tests / ~5 min *estimate* |
 
 E2E is for critical flows that lower layers cannot cover. Do not use E2E as the only coverage for business logic.
@@ -24,10 +24,10 @@ E2E is for critical flows that lower layers cannot cover. Do not use E2E as the 
 | `npx vitest run <path>` | Targeted unit run (Tier 1 default) |
 | `npm run test:cod:unit` | Fixed seven-file COD unit slice |
 | `npm run test:integration` | All integration suites against the test DB |
-| `npm run test:license` | License integration suites only |
 | `npm run test:cod:integration` | COD integration suites only |
 | `npm run test:lifecycle:integration` | Lifecycle business-rules suite |
 | `npm run test:e2e:smoke` | Six critical Playwright specs |
+| `npm run test:e2e:full` | Full Playwright suite |
 | `npm run test:cod:e2e` | COD happy-path + cancel-window specs |
 | `npx playwright test` | Full Playwright suite |
 | `npm run test:e2e:install` | Install Playwright browsers/deps |
@@ -35,7 +35,8 @@ E2E is for critical flows that lower layers cannot cover. Do not use E2E as the 
 | `npm run build` | Production build |
 | `npm run verify:static` | Template/safety static gates |
 | `npm run verify:build-secrets` | Build output secret scan |
-| `npm run verify:predeploy` | Lint + unit + build + full Playwright |
+| `npm run verify:spec` | Spec completion gate: lint + typecheck + static + unit + DB replay + build + build-secret scan |
+| `npm run verify:predeploy` | `verify:spec` + full Playwright |
 
 ## Unit Setup
 
@@ -52,29 +53,28 @@ Unit discovery uses Vitest's default glob (`*.test.ts` / `*.test.tsx`), so it pi
 | Directory | Covers |
 |-----------|--------|
 | [`cod/`](../src/tests/integration/cod/) | Order creation, offline restaurant, owner lifecycle |
-| [`license/`](../src/tests/integration/license/) | Happy/sad license paths, locked create-order, trial lifecycle, usage credit |
 | [`lifecycle/`](../src/tests/integration/lifecycle/) | Customer → owner → rider → delivered |
 | [`payments/`](../src/tests/integration/payments/) | Payment settings and live test-mode calls |
 | [`rls/`](../src/tests/integration/rls/) | Anon RLS and RPC lockdown |
-| [`settings/`](../src/tests/integration/settings/) | Auto-reject window and billable usage |
+| [`settings/`](../src/tests/integration/settings/) | Auto-reject window and settings persistence |
 
 Additional root suites cover billing, settlement atomicity, webhook ledger, tracking RPCs, and order-total guards.
 
-Integration writes real rows, mutates global settings (for example delivery enablement), and relies on `afterAll` cleanup with tag-prefixed fixtures. A crashed or interrupted run can leave residue. License suites only flip the `test-drill-resto` drill row, never the live restaurant row. Point all of this at a dedicated test Supabase project, never production.
+Integration writes real rows, mutates global settings (for example delivery enablement), and relies on `afterAll` cleanup with tag-prefixed fixtures. A crashed or interrupted run can leave residue. Point all of this at a dedicated test Supabase project, never production.
 
 Suites use `describe.skipIf` when DB env is absent. CI's integration job deliberately fails when zero tests pass, so an unconfigured DB cannot look green.
+`menuAi-live.test.ts` is a manual Vertex AI provider probe, not an automated suite test: it skips unless `RUN_LIVE_MENU_AI=1` is set on a machine with Vertex AI config, gcloud ADC, and a menu image at `os.tmpdir()/menu-test.png`; the request/parse path is covered in unit tests.
 
 ## E2E Setup
 
 [`playwright.config.ts`](../playwright.config.ts) loads `.env` first, then `.env.e2e`; dotenv does not override already-set keys, so shared infra belongs in `.env`. Global setup [`src/tests/e2e/global-setup.ts`](../src/tests/e2e/global-setup.ts) seeds a minimal menu only when `E2E_MODE=true`, using the service-role key via [`e2eMenuSeed.ts`](../src/tests/e2e/e2eMenuSeed.ts).
 
-Three dev servers start automatically:
+Two dev servers start automatically:
 
 | Port | Purpose | Notes |
 |------|---------|-------|
 | 3000 | Normal app | Base URL for `tests/` and most `src/tests/e2e/` |
 | 3001 | Keyless maps server | `GOOGLE_MAPS_API_KEY=''`, `NEXT_DIST_DIR=.next-keyless`; exercises map failure paths |
-| 3002 | License drill server | `NEXT_PUBLIC_RESTO_ID=test-drill-resto`, `NEXT_DIST_DIR=.next-drill`, `LICENSE_CACHE_TTL_MS=1` |
 
 Projects:
 
@@ -82,7 +82,7 @@ Projects:
 - `e2e-src` runs the remaining `src/tests/e2e/` specs and depends on `e2e-serial-global`.
 - `chromium` runs specs under `tests/` and also depends on `e2e-serial-global`.
 
-[`playwright.smoke.config.ts`](../playwright.smoke.config.ts) inherits the base config with one worker and a fixed six-spec list: cart persistence, COD happy path, COD cancel window, blocked order, owner/rider smoke, and Razorpay CSP. Full `npx playwright test` is the larger nightly/pre-deploy run.
+[`playwright.smoke.config.ts`](../playwright.smoke.config.ts) inherits the base config with one worker and a fixed six-spec list: cart persistence, COD happy path, COD cancel window, owner/rider smoke, platform provisioning, and Razorpay CSP. Full `npx playwright test` is the larger nightly/pre-deploy run.
 
 [`playwright.14.config.ts`](../playwright.14.config.ts) is a manual config for the keyless `:3001` server; it starts no web server, so start that server yourself.
 
@@ -92,14 +92,12 @@ Projects:
 |-------|----------------------|
 | Unit | None; env is mocked in `src/tests/setup.ts` |
 | Integration | Real test Supabase project with migrations applied and seed/menu rows available |
-| Integration (license) | Central license project reachable via `NEXT_PUBLIC_LICENSE_URL` + `CENTRAL_SUPABASE_SERVICE_ROLE_KEY` + `NEXT_PUBLIC_LICENSE_ANON_KEY` |
 | E2E | Separate test Supabase project; menu seed runs in global setup |
 
 | Env group | Used by |
 |-----------|---------|
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Integration, E2E, menu seed |
 | `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | Integration admin clients, E2E setup |
-| `NEXT_PUBLIC_LICENSE_URL`, `NEXT_PUBLIC_LICENSE_ANON_KEY`, `CENTRAL_SUPABASE_SERVICE_ROLE_KEY` | License integration and drill suites |
 | `SUPABASE_DB_URL` | Direct-Postgres settings suites |
 | `E2E_MODE`, `E2E_ALLOWED`, `E2E_VERIFICATION_SECRET` | Playwright dev servers only |
 
@@ -111,7 +109,6 @@ Isolation is best-effort: unit mocks I/O, integration serializes against one tes
 
 - Global-state races are contained by `e2e-serial-global`, which runs first with one worker; the other projects depend on it.
 - CI uses `retries: 2` and `workers: 1`; local runs default to no retries and parallel workers.
-- The license drill server overrides `LICENSE_CACHE_TTL_MS=1` so page loads see freshly seeded license state.
 - The keyless `:3001` server makes maps-failure paths deterministic instead of network-dependent.
 - `reuseExistingServer: true` avoids restart cost, but a stale dev server can serve old code. Restart it when behavior looks impossible.
 - `trace: 'on-first-retry'` and `screenshot: 'only-on-failure'` preserve evidence without slowing normal runs.
@@ -124,8 +121,9 @@ Isolation is best-effort: unit mocks I/O, integration serializes against one tes
 | Job | Trigger | Steps |
 |-----|---------|-------|
 | `quality` | Every PR/push | `npm ci`, lint, `verify:static`, unit, DB replay (`test:db`), build, `verify:build-secrets` (placeholder env) |
-| `smoke` | PR when `vars.E2E_ENABLED=true` | Install Playwright, run smoke suite against test Supabase |
-| `integration` | Nightly when `vars.INTEGRATION_ENABLED=true` | Integration JSON report; fails if zero tests pass |
+| `smoke` | Push/same-repo PR when `vars.E2E_ENABLED=true` | Install Playwright, run smoke suite against test Supabase |
+| `full-e2e` | `workflow_dispatch` or nightly schedule (on demand) | Install Playwright, run the full Playwright suite; private-repo artifacts on failure |
+| `integration` | Nightly + `workflow_dispatch` when `vars.INTEGRATION_ENABLED=true` | Integration JSON report; fails if zero tests pass |
 
 A green local run is not a CI gate unless CI enforces it. Never merge with red `quality` or `smoke`.
 

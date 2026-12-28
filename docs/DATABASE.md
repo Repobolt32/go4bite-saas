@@ -6,7 +6,7 @@ Supabase Postgres backing a clone-per-restaurant ordering app. The schema source
 
 - `public` schema holds all application data. RLS is enabled broadly.
 - Server Actions and API routes use the service-role client in [supabaseAdmin.ts](../src/lib/supabaseAdmin.ts), which bypasses RLS. Client-side `anon` reads are deliberately narrow.
-- `restaurants` is the tenant anchor. Its local `id UUID` is used by foreign keys such as `orders.restaurant_id`; its separate `restaurant_id TEXT` is the license slug registered in the central license project.
+- `restaurants` is the tenant anchor. Its local `id UUID` is used by foreign keys such as `orders.restaurant_id`; its separate `restaurant_id TEXT` is the tenant slug.
 - Current deployments are single-restaurant, but tenant columns are retained so multi-tenant policies remain possible.
 
 ## Core tables by domain
@@ -66,14 +66,12 @@ Supabase Postgres backing a clone-per-restaurant ordering app. The schema source
 | `delivery_assignments` | Assignment log | Has `order_id` / `rider_id` columns, but no FK constraints are defined |
 | `batches` | Multi-order rider trips | `rider_id -> riders.id` (restrict); `order_ids UUID[]` is an array, not an FK |
 
-### Tenant and license
+### Tenant
 
 | Table | Purpose | Key relationships |
 |---|---|---|
-| `restaurants` | Local tenant/venue row; license columns `restaurant_id`, `active`, `plan_expiry` | Parent of tenant-scoped tables |
+| `restaurants` | Local tenant/venue row; keyed by `restaurant_id` | Parent of tenant-scoped tables |
 | `webhook_events` | Cross-tenant provider dedupe | No tenant key |
-
-The central license project adds plan/quota fields to its own `restaurants` table via [central-license-plan-fields.sql](central-license-plan-fields.sql); those fields are not applied to clone databases.
 
 ## Order and payment flow
 
@@ -108,7 +106,7 @@ Rules:
 - Tables with RLS enabled and no policies deny all `anon`/`authenticated` access; `owner_credentials`, `restaurant_payment_settings`, `restaurant_profile`, `admin_session_state`, `cron_heartbeats`, and `push_subscriptions` follow this pattern. Some also revoke table grants explicitly.
 - Narrow tracking views (`orders_tracking`, `orders_broadcast`, `riders_tracking`) still exist, but `anon` SELECT was revoked in [20260919000001_orders_tracking_security_invoker.sql](../supabase/migrations/20260919000001_orders_tracking_security_invoker.sql) and [20260919000004_revoke_anon_broad_grants.sql](../supabase/migrations/20260919000004_revoke_anon_broad_grants.sql). Current tracking reads go through Server Actions using the service-role client. Realtime WAL subscriptions do not fire on views.
 - Tenant scope today is the `restaurants.id` UUID carried by `orders` (`20260930000000_orders_restaurant_id.sql`), plus `addon_groups`, `taxes`, `order_pickup_codes`, and `order_returns`. For future multi-tenancy, keep these keys and add policy predicates on the authenticated restaurant rather than dropping the columns.
-- The license slug `restaurants.restaurant_id` is distinct from the UUID tenant key; do not join `orders.restaurant_id` to it.
+- The tenant slug `restaurants.restaurant_id` is distinct from the UUID tenant key; do not join `orders.restaurant_id` to it.
 
 RLS history and intent are documented in [20260906000001_enable_menu_rls.sql](../supabase/migrations/20260906000001_enable_menu_rls.sql), [20260906000002_tighten_rider_locations_rls.sql](../supabase/migrations/20260906000002_tighten_rider_locations_rls.sql), and the consolidated [20260909000000_consolidated_rls_lockdown.sql](../supabase/migrations/20260909000000_consolidated_rls_lockdown.sql).
 
@@ -121,7 +119,6 @@ RLS history and intent are documented in [20260906000001_enable_menu_rls.sql](..
 | [supabase/seed.sql](../supabase/seed.sql) | Local/reset starter menu data |
 | [supabase/config.toml](../supabase/config.toml) | Local ports, migration and seed enablement |
 | [docs/clone-config.sql](clone-config.sql) | Manual per-clone setup; not a migration |
-| [docs/central-license-plan-fields.sql](central-license-plan-fields.sql) | Central license project only |
 | [src/types/database.types.ts](../src/types/database.types.ts) | Generated Supabase table/RPC types |
 | [src/types/payment.ts](../src/types/payment.ts) | Order/payment status unions and Razorpay shapes |
 

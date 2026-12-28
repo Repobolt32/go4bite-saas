@@ -99,9 +99,7 @@ vi.mock('@/lib/refundExecution', async (importOriginal) => {
   };
 });
 
-vi.mock('@/lib/license', () => ({
-  getLicenseState: vi.fn().mockResolvedValue('active'),
-}));
+
 
 import { executeRefund } from '@/lib/refundExecution';
 import { recoverStuckRefunds } from '@/app/actions/ownerActions';
@@ -162,14 +160,11 @@ beforeEach(() => {
 
 describe('executeRefund — failed gross refunds stay retryable (BUG-10 corrected)', () => {
   function stubDb(orderRow: Record<string, unknown>, updates: Record<string, unknown>[]) {
+    const orderQuery = qLink({ data: orderRow, error: null });
     db.from.mockImplementation((table: string) => {
       if (table === 'orders') {
         return {
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              single: vi.fn().mockResolvedValue({ data: orderRow, error: null }),
-            }),
-          }),
+          select: vi.fn().mockReturnValue(orderQuery),
           update: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
             updates.push({ ...payload });
             return qLink({ data: [{ ...orderRow, ...payload }], error: null, count: 1 });
@@ -182,6 +177,7 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
         }),
       };
     });
+    return orderQuery;
   }
 
   const orderRow = {
@@ -336,11 +332,12 @@ describe('executeRefund — failed gross refunds stay retryable (BUG-10 correcte
 
   it('S1 review #5 — refuses an order outside the expected tenant without touching the provider', async () => {
     const updates: Record<string, unknown>[] = [];
-    stubDb({ ...orderRow, restaurant_id: 'tenant-a' }, updates);
+    const query = stubDb({ ...orderRow, restaurant_id: 'tenant-a' }, updates);
 
     const result = await executeRefund('a1111111-1111-4111-8111-111111111111', undefined, 'tenant-b');
 
     expect(result).toEqual({ success: false, error: 'Order not found' });
+    expect(query.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-b');
     expect(razorpayPkg.fetch).not.toHaveBeenCalled();
     expect(razorpayPkg.refund).not.toHaveBeenCalled();
     expect(updates).toHaveLength(0);

@@ -25,9 +25,7 @@ vi.mock('@/hooks/useMenu', () => ({
 
 vi.mock('@/hooks/useCart', () => ({ useCart: () => h.cart }));
 
-vi.mock('@/app/actions/licenseActions', () => ({
-  getPublicLicenseState: () => Promise.resolve({ locked: false }),
-}));
+
 
 vi.mock('@/components/LiveOrderBanner', () => ({ default: () => null }));
 
@@ -46,6 +44,7 @@ import Home from '@/components/HomeClient';
 
 describe('customer tab shell', () => {
   beforeEach(() => {
+    localStorage.clear();
     h.cart.totalItems = 0;
     h.cart.totalPrice = 0;
     h.cart.items = [];
@@ -107,6 +106,30 @@ describe('customer tab shell', () => {
     fireEvent.click(screen.getByRole('button', { name: /^cart$/i }));
     expect(screen.getByText('Resto').className).toContain('text-gray-900');
     expect(screen.getByRole('main').firstElementChild?.className).toContain('customer-header-offset');
+  });
+
+  it('shows the location chip in the customer home and menu headers with theme text colours for the tenant', () => {
+    localStorage.setItem(
+      'resto_addresses_v1:tenant-a',
+      JSON.stringify([
+        {
+          id: 'a1',
+          label: 'Home',
+          address: 'Flat 402, Sector 15, Rohini',
+          lat: 28.7041,
+          lng: 77.1025,
+          distanceKm: 4.6,
+          savedAt: 1,
+        },
+      ]),
+    );
+    render(<Home tenantId="tenant-a" initial={null} />);
+
+    const chip = screen.getByTestId('header-location-chip');
+    expect(chip).toHaveTextContent('Delivery at Home');
+    expect(chip.className).toContain('text-white');
+    fireEvent.click(screen.getByRole('button', { name: /^menu$/i }));
+    expect(screen.getByTestId('header-location-chip').className).toContain('text-gray-900');
   });
 });
 

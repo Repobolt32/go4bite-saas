@@ -11,6 +11,7 @@ import {
 import type { Database } from '@/types/database.types';
 
 type RazorpayClient = Awaited<ReturnType<typeof import('@/lib/razorpay')['getRazorpayClient']>>;
+type OrderUpdate = Database['public']['Tables']['orders']['Update'];
 type OrdersRowPatch = Database['public']['Tables']['orders']['Row'] & { refunded_amount?: number | null };
 
 export async function loadRazorpayClient(tenantId: string | null): Promise<RazorpayClient | null> {
@@ -52,11 +53,12 @@ export async function executeRefund(
 
   const orderSelectCols =
     'id, payment_status, razorpay_payment_id, restaurant_id, cancellation_refund_amount, cancellation_stage, refunded_amount' as string;
-  const { data: orderRaw, error: fetchError } = await supabaseAdmin
+  let selectOrder = supabaseAdmin
     .from('orders')
     .select(orderSelectCols)
-    .eq('id', orderId)
-    .single();
+    .eq('id', orderId);
+  if (expectedTenantId) selectOrder = selectOrder.eq('restaurant_id', expectedTenantId);
+  const { data: orderRaw, error: fetchError } = await selectOrder.single();
   const order = orderRaw as unknown as OrdersRowPatch | null;
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
@@ -70,12 +72,14 @@ export async function executeRefund(
     return { success: false, error: 'No Razorpay payment ID found' };
   }
 
+  const updateOrder = (patch: OrderUpdate, count?: 'exact') => {
+    const query = supabaseAdmin.from('orders').update(patch, count ? { count } : undefined).eq('id', orderId);
+    return expectedTenantId ? query.eq('restaurant_id', expectedTenantId) : query;
+  };
+
   const razorpay = await loadRazorpayClient(order.restaurant_id ?? null);
   if (!razorpay) {
-    const { error: flagError } = await supabaseAdmin
-      .from('orders')
-      .update({ payment_status: 'requires_refund' })
-      .eq('id', orderId)
+    const { error: flagError } = await updateOrder({ payment_status: 'requires_refund' })
       .eq('payment_status', 'paid');
 
     if (flagError) {
@@ -139,17 +143,11 @@ export async function executeRefund(
     if (settledPaise > 0) {
       // The provider already refunded the entitlement (or the whole payment).
       // Reconcile the DB instead of leaving a manual mark stuck.
-      const { error: reconcileError } = await supabaseAdmin
-        .from('orders')
-        .update(
-          {
-            payment_status: 'refunded',
-            refund_status: 'refunded',
-            refunded_amount: settledPaise / 100,
-          } as unknown as Record<string, unknown>,
-          { count: 'exact' },
-        )
-        .eq('id', orderId);
+      const { error: reconcileError } = await updateOrder({
+        payment_status: 'refunded',
+        refund_status: 'refunded',
+        refunded_amount: settledPaise / 100,
+      }, 'exact');
 
       if (!reconcileError) {
         revalidatePath('/admin/orders');
@@ -164,10 +162,7 @@ export async function executeRefund(
 
   // Atomic lock: claim the refund by moving to refund_processing before the
   // provider call. Concurrent callers get exactly one winner.
-  const { data: claimed, error: claimError } = await supabaseAdmin
-    .from('orders')
-    .update({ payment_status: 'refund_processing' })
-    .eq('id', orderId)
+  const { data: claimed, error: claimError } = await updateOrder({ payment_status: 'refund_processing' })
     .in('payment_status', ['paid', 'requires_refund'])
     .select()
     .single();
@@ -201,14 +196,11 @@ export async function executeRefund(
       return { success: true, data: refund };
     }
 
-    const { error: dbUpdateError } = await supabaseAdmin
-      .from('orders')
-      .update({
-        payment_status: 'refunded',
-        refund_status: 'refunded',
-        refunded_amount: Number(settledPaise + refundAmount) / 100,
-      } as unknown as Record<string, unknown>)
-      .eq('id', orderId);
+    const { error: dbUpdateError } = await updateOrder({
+      payment_status: 'refunded',
+      refund_status: 'refunded',
+      refunded_amount: (settledPaise + refundAmount) / 100,
+    });
 
     if (dbUpdateError) {
       logger.error('[executeRefund] DB update failed after refund:', dbUpdateError);
@@ -237,17 +229,11 @@ export async function executeRefund(
       // refund (e.g. 4000 paise) must not make a failed retry look fully paid.
       const newlyRefunded = Math.max(0, settledAfter - settledPaise);
       if (newlyRefunded >= refundAmount) {
-        const { error: refundError } = await supabaseAdmin
-          .from('orders')
-          .update(
-            {
-              payment_status: 'refunded',
-              refund_status: 'refunded',
-              refunded_amount: settledAfter / 100,
-            } as unknown as Record<string, unknown>,
-            { count: 'exact' },
-          )
-          .eq('id', orderId)
+        const { error: refundError } = await updateOrder({
+          payment_status: 'refunded',
+          refund_status: 'refunded',
+          refunded_amount: settledAfter / 100,
+        }, 'exact')
           .in('payment_status', ['refund_processing', 'requires_refund', 'paid']);
         if (!refundError) {
           logger.log(`[executeRefund] Provider recorded the requested ${newlyRefunded} paise for order ${orderId} — recovering.`);
@@ -261,13 +247,10 @@ export async function executeRefund(
       if (newlyRefunded > 0) {
         // The provider accepted less than requested. Keep the row retryable for
         // the remainder; the next resolve subtracts settled + in-flight again.
-        const { error: partialFlagError } = await supabaseAdmin
-          .from('orders')
-          .update(
-            { payment_status: 'requires_refund', refunded_amount: settledAfter / 100 } as unknown as Record<string, unknown>,
-            { count: 'exact' },
-          )
-          .eq('id', orderId)
+        const { error: partialFlagError } = await updateOrder({
+          payment_status: 'requires_refund',
+          refunded_amount: settledAfter / 100,
+        }, 'exact')
           .in('payment_status', ['refund_processing', 'requires_refund', 'paid']);
         if (partialFlagError) {
           logger.error('[executeRefund] Partial refund recorded but failed to keep retry flag:', partialFlagError);
@@ -288,10 +271,7 @@ export async function executeRefund(
       // proof (BUG-10 corrected): Razorpay rejected the gross amount while the
       // merchant balance was low, then accepted the last paise once the balance
       // recovered. Keep the row retryable; the next sweep resolves again.
-      const { error: flagError } = await supabaseAdmin
-        .from('orders')
-        .update({ payment_status: 'requires_refund' }, { count: 'exact' })
-        .eq('id', orderId)
+      const { error: flagError } = await updateOrder({ payment_status: 'requires_refund' }, 'exact')
         .in('payment_status', ['refund_processing']);
       if (flagError) {
         logger.error('[executeRefund] Failed to keep refund claim visible:', flagError);

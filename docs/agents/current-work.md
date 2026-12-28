@@ -1,4 +1,4 @@
-# Current work — updated 2026-12-19
+# Current work — updated 2026-12-27
 
 Read this before exploring or continuing implementation. It is the cached answer to
 "where are we?", so a fresh session does not need to re-derive it from `git log`,
@@ -6,6 +6,95 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Now
 
+- **Spec #135 implementation complete on `spec/135-integration` (2026-12-27, PR #156):**
+  all remaining adoption tickets implemented on a single integration branch (`spec/135-integration`,
+  targeting `master` via PR #156) with `npm run verify:spec` passing (exit 0: `lint` 0 errors /
+  4 pre-existing warnings, `typecheck`, `verify:static` 17 static + 13 tenant gates, `440` unit
+  files / `4205` tests, `test:db` embedded-Postgres migration replay `1` file / `3` tests across
+  `151` migrations, `next build` 20/20 static pages, `verify:build-secrets` clean):
+  - **Workstream C (`#140`–`#143`):** tenant-scoped `AddAddressSheet` + delivery-location row (`#140`),
+    `HeaderLocationChip` wired via `HomeClient` -> `Header` when `tenantId` is present (`#141`),
+    Razorpay UPI-only `"Pay using PhonePe UPI"` + primary `"Place Order"` + phone-gated COD driven
+    from tenant bootstrap without `NEXT_PUBLIC_*` UI gating or edits to approval-gated
+    `paymentSettingsActions.ts` (`#142`), and tenant-derived `cancellationPolicyCopy` (`#143`).
+  - **Workstream A (`#144`–`#147`):** order card header redesign & unified `cancelOrderByOwner`
+    (`#144`/`#145`, ported from `spec/135-owner-orders`), `rapido-drop` JWT role + `/drop/[token]`
+    page + reserved `'drop'` slug + `/drop/*` proxy headers under `#132` approval (`#146`), and
+    unified `RapidoDispatch` panel with `qrcode` QR minting, live countdown, `"New QR"`, Book/Unbook/
+    Dispatched controls, and preserved WhatsApp tools (`#147`), plus tenant-scoping hardening on
+    `bookForRapido`/`unbookRapido` and `tenantDb(tenantId)` conversions in `ownerActions.ts`.
+  - **Workstream B (`#148`–`#151`):** three additive migrations (`20261227000001_tenant_rider_base_pay.sql`,
+    `20261227000002_settlement_breakdown_snapshots.sql`, `20261227000003_return_pay_and_peak_pay.sql`)
+    splitting tenant `rider_base_rate_per_km`, adding return-pay and IST peak-pay toggles/windows,
+    freezing `rider_earning` / `rider_base_pay` / `rider_return_pay` / `rider_peak_pay` at placement,
+    flipping `deliver_order` / `resolve_customer_unreachable` / batching / cancellations / rider reads off
+    `delivery_fee`, extending `settle_rider_week` (12 args) + owner settlement views (`Base pay`,
+    `Return pay`, `Peak pay`) while keeping rider surfaces total-only, and regenerating
+    `src/types/database.types.ts` via `npm run db:types`.
+  - **Operational follow-up before merge:** apply the 3 new `20261227000001`–`20261227000003`
+    migrations to the env test DB (`npm run test:integration` / Playwright E2E against hosted DB,
+    and update `src/tests/e2e/acceptance-payout.spec.ts` if targeting the new split payout UI).
+- **CI/testing alignment (2026-12-27):** `package.json` adds
+  `test:e2e:full` (`playwright test`) and `verify:predeploy` is now
+  `npm run verify:spec && npm run test:e2e:full`. `.github/workflows/ci.yml` adds an
+  on-demand/nightly `full-e2e` job (`workflow_dispatch` or `schedule`,
+  `ubuntu-24.04`, 120-min timeout, preflight for Supabase/DB/Razorpay/E2E secrets,
+  shared `e2e-shared-db` concurrency, private-repo failure artifacts) and includes
+  `github.event_name` in the workflow concurrency group so a push cannot cancel the
+  nightly E2E run. `.claude/skills/implement-spec/` is now tracked so `/implement-spec`
+  exists on fresh clones; `docs/TESTING.md` updated for the command/CI tables.
+  Proof: YAML parses with all four jobs, `npx playwright test --list` finds 140 tests
+  in 47 files, `npm run verify:static` passes.
+- **Test-infrastructure adoption + legacy cleanup batch (2026-12-27, uncommitted,
+  branch `spec/135-owner-orders`):** ported verification practices from the sibling
+  `go4bite-code` repo. `CLAUDE.md` gains tiered Verification, Test Integrity,
+  Anti-patterns and Verified gotchas; `.scratch/multi-tenant-saas/spec.md` gains a
+  `## Testing Decisions` contract. New `npm run verify:spec` (lint + typecheck +
+  verify:static + test + test:db + build + verify:build-secrets).
+  `vitest.integration.config.ts` calls `assertIntegrationEnv()` at config load
+  (`src/tests/integration/support/env.ts`) so missing/placeholder Supabase env fails
+  instead of silently skipping; new helpers `support/requestContext.ts` (mocked
+  `next/headers`) and `support/baseline.ts` (`snapshotTenantSettings`), plus unit test
+  `integrationEnv.test.ts`. Embedded-Postgres harness extracted to
+  `src/tests/unit/migrations/support/embeddedPg.ts` and reused by
+  `bootstrapReplay.test.ts`. Static gates enforce no new `readFileSync` migration tests
+  and fail-fast integration config. Playwright fixtures in
+  `src/tests/e2e/support/fixtures.ts` add tracked `resources` teardown, tenant settings
+  snapshot/restore, `newAdminContext`/`newRiderContext`. CI: smoke + integration share
+  concurrency group `e2e-shared-db`, preflight secret checks, private-repo-only artifact
+  upload, integration env adds `SUPABASE_DB_URL` + `NEXT_PUBLIC_RESTO_ID`; triggers
+  aligned — smoke on push/same-repo PRs, integration nightly + `workflow_dispatch` only.
+  Housekeeping: `.scratch/**` ignored by ESLint/Vitest; added missing
+  `allocate_order_invoice_number` row to `docs/SECURITY-DEFINER-AUDIT.md`.
+  **Legacy license/plan prune:** removed unused license/plan modules, routes, actions,
+  components, scripts, tests, smoke entry and docs references (`src/lib/license.ts`,
+  `plans.ts`, `monthlyUsage.ts`, `licenseActions.ts`, `usageActions.ts`,
+  `LicenseLock.tsx`, `RenewalCard.tsx`, `PlanUsage*`, `/admin/plan*`,
+  `check-clone-license.mjs`, `docs/central-license-plan-fields.sql`, `test:license`).
+  Kept `supabase/migrations/20260918000000_license_table.sql` (and its
+  `apply_migrations.mjs` entry) because it creates `restaurants.restaurant_id` used by
+  the apex deployment bridge. **Test drift fixed:** `adminSessionCookie` helper uses
+  `domain` + `path: '/'` (Chromium `__Host-` rejection on http); `cod-cancel-window`
+  stage-0 expectations aligned (zero fee/refund, `accepted_at: null`); 10 integration
+  suites repaired for path-derived tenant headers, tenant location/memberships, v2
+  settings and refund/payment expectations; return-handback stage-3 cancel now uses
+  customer `cancelOrder` (S1-06 blocks raw admin cancel from `out_for_delivery`);
+  confirmed-order fixtures backdated to 60s instead of 10m to avoid hosted-DB
+  `pg_cron` `auto_reject_expired_orders()` racing tests (5m30s cutoff). **Production
+  fix:** new additive migration `20261227000000_deliver_order_after_cancelled_stop1.sql`
+  lets `deliver_order` / `deliver_order_leave_at_door` deliver batch stop 2 after stop 1
+  was owner-resolved/cancelled (report closed; deferred return clock starts on stop-2
+  delivery); registered in `scripts/apply_migrations.mjs`, applied to the `.env` DB, and
+  covered by a new live integration test. **Skipped tests:** `rpc-lockdown` placeholder
+  replaced with real behavioral anon denial proof for `auto_reject_expired_orders`;
+  `menuAi-live.test.ts` is an explicit manual Vertex probe gated by
+  `RUN_LIVE_MENU_AI=1` (documented in `docs/TESTING.md`) — the only remaining integration
+  skip. **Proof:** `npm run verify:spec` exits 0 (lint 0 errors/4 pre-existing warnings,
+  typecheck, static + tenant-scoping gates, 428 unit files / 3989 tests, embedded
+  migration replay 1 file / 3 tests incl. new migration, build, secret scan clean).
+  Live integration against `.env` DB: 48 passed | 1 skipped (49 files), 245 passed |
+  1 skipped (246 tests). E2E smoke: 14/14 passed (3.8m) after seeding active
+  `rider_memberships` for fresh riders in `cod-happy-path` (and membership cleanup).
 - **Port batch in working tree (uncommitted) — #110 bell lag, page-load #133–#138,
   action-queue #157–#160/#150, rider nav latency #146, and Terminal earnings parity #155:**
   implemented per `docs/plans/2026-12-19-go4bite-code-issue-port-PLAN.md`, tested,

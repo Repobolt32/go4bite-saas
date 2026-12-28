@@ -5,8 +5,8 @@ import { useMenu } from '@/hooks/useMenu';
 import { useCart } from '@/hooks/useCart';
 import { Category, HomeMenuData } from '@/types/menu';
 import Header from '@/components/Header';
+import type { DeliveryFeeConfig } from '@/lib/deliveryFee';
 import LiveOrderBanner from '@/components/LiveOrderBanner';
-import LicenseLock from '@/components/LicenseLock';
 import FloatingCart from '@/components/FloatingCart';
 import HomeFeed from '@/components/HomeFeed';
 import Hero from '@/components/Hero';
@@ -14,19 +14,19 @@ import InstallPrompt from '@/components/InstallPrompt';
 import MenuView from '@/components/MenuView';
 import CartView from '@/components/CartView';
 import CustomerBottomNav, { type CustomerTab } from '@/components/CustomerBottomNav';
-import { getPublicLicenseState } from '@/app/actions/licenseActions';
 import { useDishRatings } from '@/hooks/useDishRatings';
 import { filterVegItems } from '@/lib/menuFilter';
 
 interface HomeClientProps {
   tenantId: string;
   initial: HomeMenuData | null;
+  restoCoords?: { lat: number; lng: number } | null;
+  feeConfig?: DeliveryFeeConfig | null;
 }
 
-export default function HomeClient({ tenantId, initial }: HomeClientProps) {
+export default function HomeClient({ tenantId, initial, restoCoords, feeConfig }: HomeClientProps) {
   const [activeTab, setActiveTab] = useState<CustomerTab>('home');
   const [activeCategory, setActiveCategory] = useState<Category | 'All'>('All');
-  const [locked, setLocked] = useState(false);
   const fetched = useMenu(activeCategory, { enabled: initial === null });
   const { items, addToCart, removeFromCart, totalItems, totalPrice, reconcileCart } = useCart();
   const dishRatings = useDishRatings();
@@ -47,16 +47,6 @@ export default function HomeClient({ tenantId, initial }: HomeClientProps) {
   );
   const visibleItems = useMemo(() => filterVegItems(menuItems, vegOnly), [menuItems, vegOnly]);
 
-  useEffect(() => {
-    let cancelled = false;
-    getPublicLicenseState().then((d) => {
-      if (!cancelled) setLocked(d.locked);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const getQuantity = (id: string) => items.find((i) => i.id === id)?.quantity || 0;
 
   // Self-heal stale carts: once the full menu has loaded, drop any saved lines
@@ -72,8 +62,12 @@ export default function HomeClient({ tenantId, initial }: HomeClientProps) {
   return (
     <div className="customer-type min-h-screen bg-store-bg pb-40">
       <LiveOrderBanner key={tenantId} tenantId={tenantId} />
-      <Header variant={activeTab === 'home' ? 'dark' : 'light'} />
-      {locked && <LicenseLock variant="banner" />}
+      <Header
+        variant={activeTab === 'home' ? 'dark' : 'light'}
+        tenantId={tenantId}
+        restoCoords={restoCoords}
+        feeConfig={feeConfig}
+      />
 
       <main>
         {activeTab === 'home' && (

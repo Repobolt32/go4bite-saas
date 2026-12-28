@@ -4,6 +4,9 @@ import { findLostBatchPairs, type BatchableOrder, type LatLng } from '@/lib/batc
 import { getRestoCoordinates } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { RETURN_PENALTY_WINDOW_DAYS } from '@/lib/cancellation';
+import { calculateTripPayout, resolveOrderBasePay } from '@/lib/riderPayout';
+import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
+import { priceTrip } from '@/lib/batchPricing';
 
 export interface BatchRecommendationResult {
   kind: 'combine';
@@ -45,13 +48,16 @@ export interface BatchOrderRow {
   prep_deadline: string | null;
   rider_accepted_at: string | null;
   food_ready_at: string | null;
-  delivery_fee: number | null;
+  rider_earning: number | null;
+  rider_base_pay?: number | null;
+  rider_return_pay?: number | null;
+  rider_peak_pay?: number | null;
   eta_minutes: number | null;
   restaurant_id?: string | null;
 }
 
 export const BATCH_ORDER_COLS =
-  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, delivery_fee, eta_minutes, restaurant_id';
+  'id, order_status, rider_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, rider_accepted_at, food_ready_at, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, eta_minutes, restaurant_id';
 
 export function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
   return {
@@ -317,15 +323,71 @@ export async function readLostBatchAlerts(
     );
 
     const alerts: LostBatchAlert[] = [];
+    const payoutCache = new Map<string, Awaited<ReturnType<typeof getRiderPayoutConfig>>>();
+    const getConfigFor = async (key: string) => {
+      let cfg = payoutCache.get(key);
+      if (!cfg) {
+        cfg = await getRiderPayoutConfig(key || null);
+        payoutCache.set(key, cfg);
+      }
+      return cfg;
+    };
+
     for (const p of pairs) {
       const verdict = verdicts.get(p.key);
       if (!verdict || !verdict.feasible) continue;
       const riderId = riderByPairKey.get(p.key)!;
       const rowA = heldRowById.get(p.orderA.id);
       const rowB = heldRowById.get(p.orderB.id);
-      // S2-10: each stop pays its own stored delivery fee — no slab formula.
-      const feeA = Number(rowA?.delivery_fee ?? 0);
-      const feeB = Number(rowB?.delivery_fee ?? 0);
+      const tenantKey = rowA?.restaurant_id ?? rowB?.restaurant_id ?? tenantId ?? '';
+      const cfg = await getConfigFor(tenantKey);
+      const distA =
+        rowA?.distance_km != null && Number.isFinite(Number(rowA.distance_km))
+          ? Number(rowA.distance_km)
+          : verdict.distA;
+      const distB =
+        rowB?.distance_km != null && Number.isFinite(Number(rowB.distance_km))
+          ? Number(rowB.distance_km)
+          : verdict.distB;
+
+      const baseA = rowA
+        ? resolveOrderBasePay({
+            rider_base_pay: rowA.rider_base_pay,
+            rider_earning: rowA.rider_earning,
+          })
+        : null;
+      const baseB = rowB
+        ? resolveOrderBasePay({
+            rider_base_pay: rowB.rider_base_pay,
+            rider_earning: rowB.rider_earning,
+          })
+        : null;
+
+      const tripA = calculateTripPayout(distA, cfg, { frozenPeakPay: rowA?.rider_peak_pay ?? 0 });
+      const tripB = calculateTripPayout(distB, cfg, { frozenPeakPay: rowB?.rider_peak_pay ?? 0 });
+      const soloA =
+        rowA?.rider_earning != null && Number.isFinite(Number(rowA.rider_earning))
+          ? Number(rowA.rider_earning)
+          : (baseA ?? tripA.basePay) + tripA.returnPay + tripA.peakPay;
+      const soloB =
+        rowB?.rider_earning != null && Number.isFinite(Number(rowB.rider_earning))
+          ? Number(rowB.rider_earning)
+          : (baseB ?? tripB.basePay) + tripB.returnPay + tripB.peakPay;
+
+      const firstIsA = verdict.firstIsA !== false;
+      const firstRow = firstIsA ? rowA : rowB;
+      const secondRow = firstIsA ? rowB : rowA;
+      const distFirst = firstIsA ? distA : distB;
+      const distSecond = firstIsA ? distB : distA;
+      const baseFirst = firstIsA ? baseA : baseB;
+      const baseSecond = firstIsA ? baseB : baseA;
+      const priced = priceTrip(distFirst, distSecond, cfg, {
+        basePayA: baseFirst,
+        basePayB: baseSecond,
+        peakPayA: firstRow?.rider_peak_pay ?? 0,
+        peakPayB: secondRow?.rider_peak_pay ?? 0,
+      });
+
       alerts.push({
         kind: 'merge',
         riderId,
@@ -333,9 +395,9 @@ export async function readLostBatchAlerts(
         orderAId: p.orderA.id,
         orderBId: p.orderB.id,
         tripKm: Math.round(verdict.tripKm * 100) / 100,
-        soloA: Number.isFinite(feeA) ? feeA : 0,
-        soloB: Number.isFinite(feeB) ? feeB : 0,
-        tripEarning: (Number.isFinite(feeA) ? feeA : 0) + (Number.isFinite(feeB) ? feeB : 0),
+        soloA,
+        soloB,
+        tripEarning: priced.tripEarning,
       });
     }
     return { success: true, data: alerts };
