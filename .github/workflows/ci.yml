@@ -205,13 +205,26 @@ jobs:
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      E2E_VERIFICATION_SECRET: ${{ secrets.E2E_VERIFICATION_SECRET }}
+      CRON_SECRET: ci-e2e-cron-secret-not-used-in-production
+      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+      NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+      RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+      RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+      RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+      NEXT_PUBLIC_RAZORPAY_KEY_ID: ${{ secrets.NEXT_PUBLIC_RAZORPAY_KEY_ID }}
       NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID }}
+      NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME || 'Resto' }}
+      NEXT_PUBLIC_RESTO_CITY: ${{ vars.NEXT_PUBLIC_RESTO_CITY || 'Test City' }}
+      NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
+      NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
       - name: Preflight — required integration secrets/vars
         run: |
           missing=0
-          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SECRET_KEY SUPABASE_DB_URL JWT_SECRET NEXT_PUBLIC_RESTO_ID; do
+          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SECRET_KEY SUPABASE_DB_URL JWT_SECRET NEXT_PUBLIC_RESTO_ID GOOGLE_MAPS_API_KEY RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET NEXT_PUBLIC_RAZORPAY_KEY_ID; do
             if [ -z "${!v}" ]; then echo "::error::Missing required secret/var: $v"; missing=1; fi
           done
           exit $missing
@@ -225,6 +238,21 @@ jobs:
         run: node scripts/apply_pending_migrations.mjs
       - name: Run integration suite
         run: npx vitest run --config vitest.integration.config.ts --reporter=json --outputFile=integration-results.json
+      - name: Report integration failures
+        if: failure()
+        run: |
+          node -e '
+          const fs = require("fs");
+          if (!fs.existsSync("integration-results.json")) process.exit(0);
+          const r = JSON.parse(fs.readFileSync("integration-results.json", "utf8"));
+          for (const f of r.testResults || []) {
+            for (const a of f.assertionResults || []) {
+              if (a.status === "failed") {
+                console.log(`FAIL ${f.name} :: ${a.fullName}`);
+                console.log((a.failureMessages || []).join("\n"));
+              }
+            }
+          }'
       - name: Fail when the suite silently skipped
         run: |
           node -e "const r=require('./integration-results.json');const total=r.numTotalTests||0;const passed=r.numPassedTests||0;if(total===0||passed===0){console.error('Integration suite ran no passing tests (DB not configured?)');process.exit(1)}"
