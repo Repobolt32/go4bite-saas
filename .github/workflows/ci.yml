@@ -90,6 +90,7 @@ jobs:
       NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID || 'test-resto' }}
       NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME || 'Resto' }}
       NEXT_PUBLIC_RESTO_CITY: ${{ vars.NEXT_PUBLIC_RESTO_CITY || 'Test City' }}
+      NEXT_PUBLIC_RESTO_PHONE: ${{ vars.NEXT_PUBLIC_RESTO_PHONE || '+91 98765 43210' }}
       NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
       NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
@@ -156,6 +157,7 @@ jobs:
       NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID || 'test-resto' }}
       NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME || 'Resto' }}
       NEXT_PUBLIC_RESTO_CITY: ${{ vars.NEXT_PUBLIC_RESTO_CITY || 'Test City' }}
+      NEXT_PUBLIC_RESTO_PHONE: ${{ vars.NEXT_PUBLIC_RESTO_PHONE || '+91 98765 43210' }}
       NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
       NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
@@ -218,6 +220,7 @@ jobs:
       NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID }}
       NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME || 'Resto' }}
       NEXT_PUBLIC_RESTO_CITY: ${{ vars.NEXT_PUBLIC_RESTO_CITY || 'Test City' }}
+      NEXT_PUBLIC_RESTO_PHONE: ${{ vars.NEXT_PUBLIC_RESTO_PHONE || '+91 98765 43210' }}
       NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
       NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
