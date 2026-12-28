@@ -117,6 +117,10 @@ async function insertOrder(
       duration_seconds: 300,
       prep_deadline: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
       delivery_fee: deliveryFee,
+      // Placement-frozen payout: 2 km × default ₹12 rider base rate = ₹24,
+      // deliberately distinct from the customer's delivery fee (#148).
+      rider_base_pay: 24,
+      rider_earning: 24,
     })
     .select('id')
     .single();
@@ -219,7 +223,7 @@ const live = isDBConfigured;
 
     const accepted = await acceptOrder(tokenA, orderA.id, riderId);
     expect(accepted.success).toBe(true);
-    expect(accepted.earning).toBe(48);
+    expect(accepted.earning).toBe(24);
 
     const acceptedRow = await admin
       .from('orders')
@@ -228,7 +232,7 @@ const live = isDBConfigured;
       .single();
     expect(acceptedRow.data).toMatchObject({
       rider_id: riderId,
-      rider_earning: 48,
+      rider_earning: 24,
       restaurant_id: tenantA,
     });
 
@@ -259,7 +263,7 @@ const live = isDBConfigured;
       .single();
     expect(deliveredRow.data?.order_status).toBe('delivered');
     expect(deliveredRow.data?.delivered_at).toBeTruthy();
-    expect(Number(deliveredRow.data?.rider_earning)).toBe(48);
+    expect(Number(deliveredRow.data?.rider_earning)).toBe(24);
   }, 90_000);
 
   it('refuses the same token on the other tenant path and without an active membership', async () => {

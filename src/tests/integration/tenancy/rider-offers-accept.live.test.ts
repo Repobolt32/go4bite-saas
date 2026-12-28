@@ -57,6 +57,8 @@ interface SeededOrder {
   id: string;
   status: string;
   deliveryFee: number;
+  /** Placement-frozen payout: 3 km × default ₹12 rider base rate = ₹36. */
+  riderEarning: number;
 }
 
 const live = isDBConfigured;
@@ -118,13 +120,15 @@ const live = isDBConfigured;
         duration_seconds: 600,
         prep_deadline: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
         delivery_fee: deliveryFee,
+        rider_base_pay: 36,
+        rider_earning: 36,
       })
       .select('id')
       .single();
     if (error || !data) throw new Error(`seed order ${label} failed: ${error?.message}`);
     const id = data.id as string;
     orderIds.push(id);
-    return { id, status, deliveryFee };
+    return { id, status, deliveryFee, riderEarning: 36 };
   }
 
   beforeAll(async () => {
@@ -179,10 +183,11 @@ const live = isDBConfigured;
     expect(crossTenant.success).toBe(false);
     expect(crossTenant.error).toBe('Order not found');
 
-    // 4. A's rider accepts A's order; pay equals the stored delivery fee.
+    // 4. A's rider accepts A's order; pay is the placement-frozen earning
+    //    (₹36 base), never the ₹48 customer delivery fee (#148).
     const accepted = await acceptOrder(riderA, orderA.id, riderA);
     expect(accepted.success).toBe(true);
-    expect(accepted.earning).toBe(orderA.deliveryFee);
+    expect(accepted.earning).toBe(orderA.riderEarning);
 
     const [{ data: rowA }, { data: riderRow }] = await Promise.all([
       admin
@@ -194,7 +199,7 @@ const live = isDBConfigured;
     ]);
     expect(rowA).toMatchObject({
       rider_id: riderA,
-      rider_earning: orderA.deliveryFee,
+      rider_earning: orderA.riderEarning,
       rider_phone: riderRow?.phone,
       restaurant_id: tenantA,
     });

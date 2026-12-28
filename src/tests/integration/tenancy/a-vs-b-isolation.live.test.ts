@@ -733,9 +733,13 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
         order_status: 'out_for_delivery',
         accepted_at: new Date(Date.now() - 30 * 60_000).toISOString(),
         rider_id: riderId,
-        // Deliberately wrong: the cancel must rewrite this to the delivery fee
-        // (45), so the assertion proves the settlement line was written here.
-        rider_earning: 5,
+        // #148/#150: the cancel strips return and peak pay and keeps the frozen
+        // base pay (45; 45+3+2 = 50 before cancel), so these assertions prove
+        // the settlement lines were written here.
+        rider_base_pay: 45,
+        rider_return_pay: 3,
+        rider_peak_pay: 2,
+        rider_earning: 50,
         delivery_fee: 45,
         total_amount: 360,
         tax_amount: 15,
@@ -772,8 +776,10 @@ describe.skipIf(!live)('S1-09 tenant A-vs-B isolation + money matrix (live)', ()
       });
       expect(Number(stored.cancellation_fee_amount)).toBe(30);
       expect(Number(stored.cancellation_refund_amount)).toBe(285);
-      // The delivery fee is the rider's settlement line, paid once.
+      // The rider keeps frozen base pay only; return and peak pay are stripped.
       expect(Number(stored.rider_earning)).toBe(45);
+      expect(Number(stored.rider_return_pay)).toBe(0);
+      expect(Number(stored.rider_peak_pay)).toBe(0);
 
       // The refund is held: no provider call before the food comes back.
       expect(provider.state.refundCalls.length).toBe(callsBefore);
