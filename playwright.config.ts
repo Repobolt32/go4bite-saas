@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 import dotenv from 'dotenv';
 import path from 'path';
+import { assertTestEnv } from './scripts/test-env-contract.mjs';
 
 /**
  * Read environment variables from file.
@@ -14,6 +15,7 @@ import path from 'path';
  */
 dotenv.config({ path: path.resolve(__dirname, '.env') });
 dotenv.config({ path: path.resolve(__dirname, '.env.e2e') });
+assertTestEnv('e2e');
 
 /**
  * See https://playwright.dev/docs/test-configuration.

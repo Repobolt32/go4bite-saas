@@ -174,10 +174,14 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
     await admin.from('restaurants').delete().in('id', [tenantA, tenantB]);
   });
 
-  it('credits the delivery fee exactly once and equals the order earning', async () => {
-    // The stored earning deliberately differs from the fee: the RPC must pay
-    // the customer's delivery fee, not whatever earning was persisted earlier.
-    const orderId = await seedDeliveryOrder({ rider_earning: FEE_A + 54 });
+  it('credits the frozen rider earning exactly once', async () => {
+    // #148: the placement-frozen earning deliberately differs from the
+    // customer delivery fee; deliver_order must credit the frozen earning.
+    const frozenEarning = FEE_A + 54;
+    const orderId = await seedDeliveryOrder({
+      rider_base_pay: frozenEarning,
+      rider_earning: frozenEarning,
+    });
     const before = await riderTotals(RIDER_A);
 
     const first = await admin.rpc('deliver_order', {
@@ -190,11 +194,11 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
     const delivered = await readOrder(orderId);
     expect(delivered.order_status).toBe('delivered');
     expect(delivered.delivered_at).toBeTruthy();
-    expect(Number(delivered.rider_earning)).toBe(FEE_A);
+    expect(Number(delivered.rider_earning)).toBe(frozenEarning);
 
     const afterFirst = await riderTotals(RIDER_A);
     expect(afterFirst.deliveries).toBe(before.deliveries + 1);
-    expect(afterFirst.earnings).toBe(before.earnings + FEE_A);
+    expect(afterFirst.earnings).toBe(before.earnings + frozenEarning);
 
     // A retry is inert: no second credit, no second transition.
     const retry = await admin.rpc('deliver_order', {
@@ -364,7 +368,7 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
     expect(row.delivery_override_by).toBe('owner');
   });
 
-  it('enforces batch stop order and pays each stop its own delivery fee', async () => {
+  it('enforces batch stop order and pays each stop its frozen rider earning', async () => {
     const batchId = crypto.randomUUID();
     const { error: batchError } = await admin
       .from('batches')
@@ -372,17 +376,23 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
     if (batchError) throw new Error(`seed batch failed: ${batchError.message}`);
     batchIds.push(batchId);
 
+    // #148: each stop's placement-frozen earning differs from its delivery fee
+    // (30 and 55); deliver_order must pay the frozen earning per stop.
+    const firstEarning = 36;
+    const secondEarning = 42;
     const firstId = await seedDeliveryOrder({
       batch_id: batchId,
       batch_index: 1,
       delivery_fee: 30,
-      rider_earning: 77,
+      rider_base_pay: firstEarning,
+      rider_earning: firstEarning,
     });
     const secondId = await seedDeliveryOrder({
       batch_id: batchId,
       batch_index: 2,
       delivery_fee: 55,
-      rider_earning: 1,
+      rider_base_pay: secondEarning,
+      rider_earning: secondEarning,
     });
 
     const outOfOrder = await admin.rpc('deliver_order', {
@@ -399,7 +409,7 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
       p_rider_id: RIDER_A,
     });
     expect(first.error).toBeNull();
-    expect(Number((await readOrder(firstId)).rider_earning)).toBe(30);
+    expect(Number((await readOrder(firstId)).rider_earning)).toBe(firstEarning);
 
     const second = await admin.rpc('deliver_order', {
       p_restaurant_id: tenantA,
@@ -407,12 +417,12 @@ describe.skipIf(!isDBConfigured)('tenant-aware delivery and pay-once (live)', ()
       p_rider_id: RIDER_A,
     });
     expect(second.error).toBeNull();
-    expect(Number((await readOrder(secondId)).rider_earning)).toBe(55);
+    expect(Number((await readOrder(secondId)).rider_earning)).toBe(secondEarning);
 
-    // Each stop paid its own fee; no trip discount.
+    // Each stop paid its own frozen earning; no trip discount.
     const totals = await riderTotals(RIDER_A);
     expect(totals.deliveries).toBe(2);
-    expect(totals.earnings).toBe(30 + 55);
+    expect(totals.earnings).toBe(firstEarning + secondEarning);
   });
 });
 
