@@ -23,7 +23,7 @@ concurrency:
 jobs:
   quality:
     name: Lint, unit tests, build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       NEXT_PUBLIC_SUPABASE_URL: https://test.supabase.co
@@ -57,8 +57,8 @@ jobs:
   smoke:
     name: Playwright smoke
     # Push/PR only (same-repo PRs: fork PRs cannot read secrets). The full
-    # Playwright suite is nightly/on-demand; the DB integration suite runs
-    # alongside this job on push/PR and nightly/on-demand.
+    # Playwright suite and live integration suite are nightly/on-demand so the
+    # PR gate stays fast. All three share one test database.
     if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     # ubuntu-latest now resolves to 26.04, which Playwright 1.59 has no build for.
     runs-on: ubuntu-24.04
@@ -94,19 +94,13 @@ jobs:
       NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
       NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
-      - name: Preflight — required E2E secrets/vars
-        run: |
-          missing=0
-          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY SUPABASE_DB_URL JWT_SECRET ADMIN_PASSWORD E2E_VERIFICATION_SECRET RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET NEXT_PUBLIC_RAZORPAY_KEY_ID; do
-            if [ -z "${!v}" ]; then echo "::error::Missing required secret: $v"; missing=1; fi
-          done
-          if [ -z "${{ vars.NEXT_PUBLIC_RESTO_ID }}" ]; then echo "::error::Missing required variable: NEXT_PUBLIC_RESTO_ID"; missing=1; fi
-          exit $missing
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
+      - name: Preflight — required E2E secrets/vars
+        run: node scripts/check-test-env.mjs e2e
       - run: npm ci --ignore-scripts
       - name: Apply pending database migrations
         run: node scripts/apply_pending_migrations.mjs
@@ -161,19 +155,13 @@ jobs:
       NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
       NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
-      - name: Preflight — required full-E2E secrets/vars
-        run: |
-          missing=0
-          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY SUPABASE_DB_URL ADMIN_PASSWORD JWT_SECRET E2E_VERIFICATION_SECRET RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET NEXT_PUBLIC_RAZORPAY_KEY_ID; do
-            if [ -z "${!v}" ]; then echo "::error::Missing required secret: $v"; missing=1; fi
-          done
-          if [ -z "${{ vars.NEXT_PUBLIC_RESTO_ID }}" ]; then echo "::error::Missing required variable: NEXT_PUBLIC_RESTO_ID"; missing=1; fi
-          exit $missing
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
+      - name: Preflight — required full-E2E secrets/vars
+        run: node scripts/check-test-env.mjs e2e
       - run: npm ci --ignore-scripts
       - name: Apply pending database migrations
         run: node scripts/apply_pending_migrations.mjs
@@ -191,10 +179,11 @@ jobs:
 
   integration:
     name: Integration tests
-    # Push/same-repo PR + nightly/on demand. Shares the configured test
+    # Nightly + manual dispatch only, matching the reference repo. PRs stay
+    # fast and do not queue behind the shared test database. Shares that
     # database with smoke/full-e2e, so the concurrency group serializes them.
-    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-latest
+    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Shares one throwaway Supabase with the smoke/full-e2e jobs — never overlap.
     concurrency:
@@ -224,23 +213,18 @@ jobs:
       NEXT_PUBLIC_RESTO_LAT: ${{ vars.NEXT_PUBLIC_RESTO_LAT || '24.8' }}
       NEXT_PUBLIC_RESTO_LNG: ${{ vars.NEXT_PUBLIC_RESTO_LNG || '85.0' }}
     steps:
-      - name: Preflight — required integration secrets/vars
-        run: |
-          missing=0
-          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SECRET_KEY SUPABASE_DB_URL JWT_SECRET NEXT_PUBLIC_RESTO_ID GOOGLE_MAPS_API_KEY RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET NEXT_PUBLIC_RAZORPAY_KEY_ID; do
-            if [ -z "${!v}" ]; then echo "::error::Missing required secret/var: $v"; missing=1; fi
-          done
-          exit $missing
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
+      - name: Preflight — required integration secrets/vars
+        run: node scripts/check-test-env.mjs integration
       - run: npm ci --ignore-scripts
       - name: Apply pending database migrations
         run: node scripts/apply_pending_migrations.mjs
       - name: Run integration suite
-        run: npx vitest run --config vitest.integration.config.ts --reporter=json --outputFile=integration-results.json
+        run: npx vitest run --config vitest.integration.config.ts --reporter=default --reporter=json --outputFile=integration-results.json
       - name: Report integration failures
         if: failure()
         run: |
