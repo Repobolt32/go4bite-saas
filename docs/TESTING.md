@@ -121,9 +121,11 @@ Isolation is best-effort: unit mocks I/O, integration serializes against one tes
 | Job | Trigger | Steps |
 |-----|---------|-------|
 | `quality` | Every PR/push | `npm ci`, lint, `verify:static`, unit, DB replay (`test:db`), build, `verify:build-secrets` (placeholder env) |
-| `smoke` | Push/same-repo PR when `vars.E2E_ENABLED=true` | Install Playwright, run smoke suite against test Supabase |
-| `full-e2e` | `workflow_dispatch` or nightly schedule (on demand) | Install Playwright, run the full Playwright suite; private-repo artifacts on failure |
-| `integration` | Nightly + `workflow_dispatch` when `vars.INTEGRATION_ENABLED=true` | Integration JSON report; fails if zero tests pass |
+| `smoke` | Push/same-repo PR when `vars.E2E_ENABLED=true` | Apply pending DB migrations, install Playwright, run smoke suite against test Supabase |
+| `full-e2e` | `workflow_dispatch` or nightly schedule (on demand) | Apply pending DB migrations, install Playwright, run the full Playwright suite; private-repo artifacts on failure |
+| `integration` | Push/same-repo PR + nightly + `workflow_dispatch` when `vars.INTEGRATION_ENABLED=true` | Apply pending DB migrations, integration JSON report; fails if zero tests pass |
+
+`node scripts/apply_pending_migrations.mjs` applies unapplied `supabase/migrations/*.sql` files to `SUPABASE_DB_URL`, tracking them in `supabase_migrations.schema_migrations` (the Supabase CLI table) and failing closed if that table is missing. Every DB-backed CI job runs it before tests; the shared-database concurrency group (`e2e-shared-db`) serializes `smoke`, `integration`, and `full-e2e`.
 
 A green local run is not a CI gate unless CI enforces it. Never merge with red `quality` or `smoke`.
 

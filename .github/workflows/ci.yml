@@ -57,11 +57,12 @@ jobs:
   smoke:
     name: Playwright smoke
     # Push/PR only (same-repo PRs: fork PRs cannot read secrets). The full
-    # Playwright suite and the DB integration suite are nightly/on-demand.
+    # Playwright suite is nightly/on-demand; the DB integration suite runs
+    # alongside this job on push/PR and nightly/on-demand.
     if: ${{ vars.E2E_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Shares one throwaway Supabase with the integration job — never overlap.
+    # Shares one throwaway Supabase with the integration/full-e2e jobs — never overlap.
     concurrency:
       group: e2e-shared-db
       cancel-in-progress: false
@@ -71,9 +72,19 @@ jobs:
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
       JWT_SECRET: ${{ secrets.JWT_SECRET }}
       E2E_VERIFICATION_SECRET: ${{ secrets.E2E_VERIFICATION_SECRET }}
+      # Inert E2E-only value: without it /api/health reports the cron config
+      # degraded (503), which fails specs that assert a clean console.
+      CRON_SECRET: ci-e2e-cron-secret-not-used-in-production
+      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+      NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+      RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
+      RAZORPAY_KEY_SECRET: ${{ secrets.RAZORPAY_KEY_SECRET }}
+      RAZORPAY_WEBHOOK_SECRET: ${{ secrets.RAZORPAY_WEBHOOK_SECRET }}
+      NEXT_PUBLIC_RAZORPAY_KEY_ID: ${{ secrets.NEXT_PUBLIC_RAZORPAY_KEY_ID }}
       NEXT_PUBLIC_ENABLE_COD: 'true'
       NEXT_PUBLIC_RESTO_ID: ${{ vars.NEXT_PUBLIC_RESTO_ID || 'test-resto' }}
       NEXT_PUBLIC_RESTO_NAME: ${{ vars.NEXT_PUBLIC_RESTO_NAME || 'Resto' }}
@@ -84,7 +95,7 @@ jobs:
       - name: Preflight — required E2E secrets/vars
         run: |
           missing=0
-          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY JWT_SECRET ADMIN_PASSWORD E2E_VERIFICATION_SECRET; do
+          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY SUPABASE_SECRET_KEY SUPABASE_DB_URL JWT_SECRET ADMIN_PASSWORD E2E_VERIFICATION_SECRET RAZORPAY_KEY_ID RAZORPAY_KEY_SECRET RAZORPAY_WEBHOOK_SECRET NEXT_PUBLIC_RAZORPAY_KEY_ID; do
             if [ -z "${!v}" ]; then echo "::error::Missing required secret: $v"; missing=1; fi
           done
           if [ -z "${{ vars.NEXT_PUBLIC_RESTO_ID }}" ]; then echo "::error::Missing required variable: NEXT_PUBLIC_RESTO_ID"; missing=1; fi
@@ -95,6 +106,8 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Apply pending database migrations
+        run: node scripts/apply_pending_migrations.mjs
       - run: npm run test:e2e:install
       - run: npm run test:e2e:smoke
       - uses: actions/upload-artifact@v4
@@ -159,6 +172,8 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Apply pending database migrations
+        run: node scripts/apply_pending_migrations.mjs
       - run: npm run test:e2e:install
       - run: npm run test:e2e:full
       # Traces/screenshots can contain tenant data — private repos only.
@@ -173,13 +188,12 @@ jobs:
 
   integration:
     name: Integration tests
-    # Nightly + on demand only: the DB integration suite is slow and hits the
-    # same shared database the smoke job uses. Per-spec runs are targeted
-    # locally against the configured Supabase instead.
-    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    # Push/same-repo PR + nightly/on demand. Shares the configured test
+    # database with smoke/full-e2e, so the concurrency group serializes them.
+    if: ${{ vars.INTEGRATION_ENABLED == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Shares one throwaway Supabase with the smoke job — never overlap.
+    # Shares one throwaway Supabase with the smoke/full-e2e jobs — never overlap.
     concurrency:
       group: e2e-shared-db
       cancel-in-progress: false
@@ -206,6 +220,8 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Apply pending database migrations
+        run: node scripts/apply_pending_migrations.mjs
       - name: Run integration suite
         run: npx vitest run --config vitest.integration.config.ts --reporter=json --outputFile=integration-results.json
       - name: Fail when the suite silently skipped
