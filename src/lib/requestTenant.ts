@@ -81,3 +81,55 @@ export async function resolveOrderTenant(): Promise<OrderTenantContext | null> {
 export async function resolveOrderTenantId(): Promise<string | null> {
   return (await resolveOrderTenant())?.tenantId ?? null;
 }
+
+/**
+ * Result of resolving a tenant for admin/owner read surfaces.
+ *
+ * `ok: true` always carries a concrete tenant id (never "all tenants").
+ * Failures are discriminated by `kind`:
+ * - `invalid-slug`: a slug was present but did not resolve; never falls back
+ *   to the deployment bridge.
+ * - `no-bridge-tenant`: an apex request with no configured deployment bridge
+ *   (production SaaS apex), so callers fail closed.
+ * - `bridge-error`: the bridge is configured but misconfigured/failed; admin
+ *   reads fail closed instead of crashing with an unhandled exception.
+ */
+export type ReadTenantResolution =
+  | { ok: true; tenantId: string; source: 'path' | 'bridge' }
+  | {
+      ok: false;
+      kind: 'invalid-slug' | 'no-bridge-tenant' | 'bridge-error';
+      error: string;
+    };
+
+const UNKNOWN_RESTAURANT = 'Unknown restaurant';
+
+/**
+ * Shared tenant resolution for admin/owner reads and reports.
+ *
+ * Resolution order: path tenant (`getRequestTenant()` `kind === 'path'`) ->
+ * deployment bridge tenant (`getDeploymentTenantId()`, dev/E2E only) ->
+ * fail closed. Unlike `resolveOrderTenant()`, an invalid slug never falls
+ * back to the bridge and a throwing bridge resolves to a failure instead of
+ * propagating, so read callers can return their normal failure shape.
+ */
+export async function resolveReadTenant(): Promise<ReadTenantResolution> {
+  const requestTenant = await getRequestTenant();
+
+  if (requestTenant.kind === 'invalid') {
+    return { ok: false, kind: 'invalid-slug', error: UNKNOWN_RESTAURANT };
+  }
+  if (requestTenant.kind === 'path') {
+    return { ok: true, tenantId: requestTenant.tenant.id, source: 'path' };
+  }
+
+  try {
+    const tenantId = await getDeploymentTenantId();
+    if (tenantId) {
+      return { ok: true, tenantId, source: 'bridge' };
+    }
+    return { ok: false, kind: 'no-bridge-tenant', error: UNKNOWN_RESTAURANT };
+  } catch {
+    return { ok: false, kind: 'bridge-error', error: UNKNOWN_RESTAURANT };
+  }
+}

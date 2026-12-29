@@ -78,7 +78,7 @@ export function toBatchableOrder(row: BatchOrderRow): BatchableOrder {
  * Callers must enforce verifyAdminSession() and resolve the request tenant.
  */
 export async function readBatchRecommendations(
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<{ success: boolean; data?: BatchRecommendationResult[]; error?: string }> {
   try {
     let resto: LatLng;
@@ -88,11 +88,10 @@ export async function readBatchRecommendations(
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    let candidatesQuery = supabaseAdmin.from('orders').select(BATCH_ORDER_COLS);
-    if (tenantId) {
-      candidatesQuery = candidatesQuery.eq('restaurant_id', tenantId);
-    }
-    const { data: candidates, error: candError } = await candidatesQuery
+    const { data: candidates, error: candError } = await supabaseAdmin
+      .from('orders')
+      .select(BATCH_ORDER_COLS)
+      .eq('restaurant_id', tenantId)
       .eq('order_status', 'ready')
       .is('rider_id', null)
       .is('rapido_booked_at', null)
@@ -102,11 +101,10 @@ export async function readBatchRecommendations(
     if (candError) return { success: false, error: candError.message };
     if (!candidates || candidates.length === 0) return { success: true, data: [] };
 
-    let anchorQuery = supabaseAdmin.from('orders').select(BATCH_ORDER_COLS);
-    if (tenantId) {
-      anchorQuery = anchorQuery.eq('restaurant_id', tenantId);
-    }
-    const { data: anchorRows, error: anchorError } = await anchorQuery
+    const { data: anchorRows, error: anchorError } = await supabaseAdmin
+      .from('orders')
+      .select(BATCH_ORDER_COLS)
+      .eq('restaurant_id', tenantId)
       .in('order_status', ['preparing', 'ready'])
       .not('rider_id', 'is', null)
       .is('batch_id', null)
@@ -166,7 +164,7 @@ export async function readBatchRecommendations(
         const anchorRow = anchorRowById.get(anchor.orderA.id);
         if (!anchorRow) continue;
         if ((anchorRow.restaurant_id ?? null) !== (candidate.restaurant_id ?? null)) continue;
-        if (tenantId && candidate.restaurant_id !== tenantId) continue;
+        if (candidate.restaurant_id !== tenantId) continue;
         const key = `${anchor.orderA.id}:${orderB.id}`;
         pairs.push({
           key,
@@ -227,7 +225,7 @@ export async function readBatchRecommendations(
  * Callers must enforce verifyAdminSession() and resolve the request tenant.
  */
 export async function readLostBatchAlerts(
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<{ success: boolean; data?: LostBatchAlert[]; error?: string }> {
   try {
     let resto: LatLng;
@@ -237,11 +235,10 @@ export async function readLostBatchAlerts(
       return { success: false, error: 'Restaurant location is not configured' };
     }
 
-    let heldQuery = supabaseAdmin.from('orders').select(BATCH_ORDER_COLS);
-    if (tenantId) {
-      heldQuery = heldQuery.eq('restaurant_id', tenantId);
-    }
-    const { data: heldRows, error: heldError } = await heldQuery
+    const { data: heldRows, error: heldError } = await supabaseAdmin
+      .from('orders')
+      .select(BATCH_ORDER_COLS)
+      .eq('restaurant_id', tenantId)
       .in('order_status', ['preparing', 'ready'])
       .not('rider_id', 'is', null)
       .is('rapido_booked_at', null)
@@ -288,7 +285,7 @@ export async function readLostBatchAlerts(
       const rowB = heldRowById.get(lostPair.orderB.id);
       if (!rowA || !rowB) continue;
       if ((rowA.restaurant_id ?? null) !== (rowB.restaurant_id ?? null)) continue;
-      if (tenantId && rowA.restaurant_id !== tenantId) continue;
+      if (rowA.restaurant_id !== tenantId) continue;
       const key = `${lostPair.orderA.id}:${lostPair.orderB.id}`;
       pairs.push({
         key,
@@ -339,7 +336,7 @@ export async function readLostBatchAlerts(
       const riderId = riderByPairKey.get(p.key)!;
       const rowA = heldRowById.get(p.orderA.id);
       const rowB = heldRowById.get(p.orderB.id);
-      const tenantKey = rowA?.restaurant_id ?? rowB?.restaurant_id ?? tenantId ?? '';
+      const tenantKey = rowA?.restaurant_id ?? rowB?.restaurant_id ?? tenantId;
       const cfg = await getConfigFor(tenantKey);
       const distA =
         rowA?.distance_km != null && Number.isFinite(Number(rowA.distance_km))
@@ -411,17 +408,14 @@ export async function readLostBatchAlerts(
  * Order ids with a pending food-return, scoped to the request tenant.
  */
 export async function readPendingReturnOrderIds(
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<{ success: boolean; data?: string[]; error?: string }> {
   try {
-    let query = supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('order_returns')
       .select('order_id')
+      .eq('restaurant_id', tenantId)
       .eq('status', 'pending');
-    if (tenantId) {
-      query = query.eq('restaurant_id', tenantId);
-    }
-    const { data, error } = await query;
     if (error) return { success: false, error: error.message };
     return { success: true, data: (data ?? []).map((r) => r.order_id) };
   } catch (err) {
@@ -435,24 +429,20 @@ export async function readPendingReturnOrderIds(
  * capped, evidence-backed penalty for up to seven days after the return.
  */
 export async function readReturnPenaltyCandidates(
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<{ success: boolean; data?: ReturnPenaltyCandidate[]; error?: string }> {
   const sevenDaysAgo = new Date(
     Date.now() - RETURN_PENALTY_WINDOW_DAYS * 24 * 60 * 60 * 1000,
   ).toISOString();
 
   try {
-    let query = supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('order_returns')
       .select('order_id, status, created_at, orders(cancellation_refund_amount)')
+      .eq('restaurant_id', tenantId)
       .in('status', ['returned', 'force_closed'])
       .eq('penalty_amount', 0)
       .gte('created_at', sevenDaysAgo);
-    if (tenantId) {
-      query = query.eq('restaurant_id', tenantId);
-    }
-
-    const { data, error } = await query;
     if (error) return { success: false, error: error.message };
 
     const rows = (data ?? []) as unknown as Array<{

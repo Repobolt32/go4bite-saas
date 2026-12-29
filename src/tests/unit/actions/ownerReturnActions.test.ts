@@ -32,6 +32,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 vi.mock('@/lib/requestTenant', () => ({
   getRequestTenant: vi.fn(async () => tenantMocks.requestTenant),
   resolveOrderTenant: vi.fn(async () => null),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: 'tenant-a', source: 'path' })),
 }));
 
 import { confirmFoodReturn, fileReturnPenalty, forceCloseReturn } from '@/app/actions/ownerActions';

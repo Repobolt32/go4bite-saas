@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/requestTenant', () => ({
   resolveOrderTenant: () => mocks.resolveOrderTenant(),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: 'tenant-1', source: 'path' })),
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({

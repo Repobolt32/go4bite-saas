@@ -30,11 +30,13 @@ const tenantMocks = vi.hoisted(() => ({
 const requestTenantMocks = vi.hoisted(() => ({
   mockGetRequestTenant: vi.fn(),
   mockResolveOrderTenant: vi.fn(),
+  mockResolveReadTenant: vi.fn(),
 }));
 
 vi.mock('@/lib/requestTenant', () => ({
   getRequestTenant: requestTenantMocks.mockGetRequestTenant,
   resolveOrderTenant: requestTenantMocks.mockResolveOrderTenant,
+  resolveReadTenant: requestTenantMocks.mockResolveReadTenant,
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -134,6 +136,11 @@ describe('ownerActions', () => {
     });
     requestTenantMocks.mockGetRequestTenant.mockResolvedValue({ kind: 'apex' });
     requestTenantMocks.mockResolveOrderTenant.mockResolvedValue({
+      tenantId: 'tenant-1',
+      source: 'path',
+    });
+    requestTenantMocks.mockResolveReadTenant.mockResolvedValue({
+      ok: true,
       tenantId: 'tenant-1',
       source: 'path',
     });
@@ -1991,11 +1998,45 @@ describe('ownerActions', () => {
       expect(mocks.mockFrom).not.toHaveBeenCalled();
     });
 
-    it('getAutoCompletedOrders queries only recent marked orders', async () => {
+    it('getAutoCompletedOrders queries only recent marked orders scoped to the tenant', async () => {
       mocks.mockLimit.mockResolvedValueOnce({ data: [], error: null });
       await getAutoCompletedOrders();
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
       expect(mocks.mockNot).toHaveBeenCalledWith('auto_completed_at', 'is', null);
       expect(mocks.mockGte).toHaveBeenCalledWith('auto_completed_at', expect.any(String));
+    });
+
+    it('fails closed on apex without a bridge tenant and never queries orders', async () => {
+      requestTenantMocks.mockResolveReadTenant.mockResolvedValueOnce({
+        ok: false,
+        kind: 'no-bridge-tenant',
+        error: 'Unknown restaurant',
+      });
+      const result = await getAutoCompletedOrders();
+      expect(result).toEqual([]);
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+    });
+
+    it('fails closed on an invalid slug without querying orders', async () => {
+      requestTenantMocks.mockResolveReadTenant.mockResolvedValueOnce({
+        ok: false,
+        kind: 'invalid-slug',
+        error: 'Unknown restaurant',
+      });
+      const result = await getAutoCompletedOrders();
+      expect(result).toEqual([]);
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+    });
+
+    it('scopes apex reads to the configured deployment bridge tenant', async () => {
+      requestTenantMocks.mockResolveReadTenant.mockResolvedValueOnce({
+        ok: true,
+        tenantId: 'bridge-tenant',
+        source: 'bridge',
+      });
+      mocks.mockLimit.mockResolvedValueOnce({ data: [], error: null });
+      await getAutoCompletedOrders();
+      expect(mocks.mockEq).toHaveBeenCalledWith('restaurant_id', 'bridge-tenant');
     });
 
     it('returns empty array on error', async () => {
@@ -3315,49 +3356,74 @@ describe('ownerActions', () => {
 
   describe('initiateRefund ambiguous failures (F21)', () => {
     const ORDER_ID = '11111111-2222-3333-4444-555555555555';
-    const orderRow = { id: ORDER_ID, payment_status: 'paid', razorpay_payment_id: 'pay_1' };
+    const orderRow = {
+      id: ORDER_ID,
+      payment_status: 'paid',
+      razorpay_payment_id: 'pay_1',
+      restaurant_id: 'tenant-1',
+    };
 
     function orderFetchChain(data: unknown, error: unknown = null) {
+      const secondEq = vi.fn().mockReturnValue({
+        single: vi.fn().mockResolvedValue({ data, error }),
+      });
       return {
         select: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            single: vi.fn().mockResolvedValue({ data, error }),
-          }),
+          eq: vi.fn().mockReturnValue({ eq: secondEq }),
         }),
       };
     }
 
     function claimChain(data: unknown, error: unknown = null) {
+      const updateResult = {
+        eq: vi.fn(),
+      };
+      const tenantScoped = {
+        in: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnValue({
+            single: vi.fn().mockResolvedValue({ data, error }),
+          }),
+        }),
+      };
+      updateResult.eq.mockReturnValue(tenantScoped);
       return {
         update: vi.fn().mockReturnValue({
-          eq: vi.fn().mockReturnValue({
-            in: vi.fn().mockReturnValue({
-              select: vi.fn().mockReturnValue({
-                single: vi.fn().mockResolvedValue({ data, error }),
-              }),
-            }),
-          }),
+          eq: vi.fn().mockReturnValue(updateResult),
         }),
       };
     }
 
-    function refundedUpdateChain() {
-      const updateSpy = vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
-        }),
-      });
+    function updateChain() {
+      const updateSpy = vi.fn();
+      const tenantScoped = {
+        in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
+      };
+      const idScoped = { eq: vi.fn().mockReturnValue(tenantScoped) };
+      updateSpy.mockReturnValue({ eq: vi.fn().mockReturnValue(idScoped) });
       return { update: updateSpy, spy: updateSpy };
     }
 
-    function requiresRefundUpdateChain() {
-      const updateSpy = vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({
-          in: vi.fn().mockResolvedValue({ error: null, count: 1 }),
-        }),
-      });
-      return { update: updateSpy, spy: updateSpy };
+    function refundedUpdateChain() {
+      return updateChain();
     }
+
+    function requiresRefundUpdateChain() {
+      return updateChain();
+    }
+
+    it('fails closed on apex without a bridge tenant before reading or touching the provider', async () => {
+      requestTenantMocks.mockResolveReadTenant.mockResolvedValueOnce({
+        ok: false,
+        kind: 'no-bridge-tenant',
+        error: 'Unknown restaurant',
+      });
+
+      const result = await initiateRefund(ORDER_ID);
+
+      expect(result).toEqual({ success: false, error: 'Unknown restaurant' });
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+      expect(razorpayMocks.payments.refund).not.toHaveBeenCalled();
+    });
 
     it('verifies via provider fetch when refund() throws after acceptance; marks refunded', async () => {
       const orderFetch = orderFetchChain(orderRow, null);
@@ -3468,6 +3534,11 @@ describe('ownerActions', () => {
     });
 
     it('threads the order-row tenant into the refund client (VC-10)', async () => {
+      requestTenantMocks.mockResolveReadTenant.mockResolvedValueOnce({
+        ok: true,
+        tenantId: 'tenant-a',
+        source: 'path',
+      });
       const orderFetch = orderFetchChain({ ...orderRow, restaurant_id: 'tenant-a' }, null);
       const claim = claimChain({ id: ORDER_ID }, null);
       const verification = refundedUpdateChain();

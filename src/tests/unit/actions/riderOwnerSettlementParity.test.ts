@@ -35,6 +35,7 @@ vi.mock('@/lib/requestTenant', () => ({
     tenant: { id: TENANT, slug: 'tenant-a', name: 'Tenant A', status: 'active' },
   })),
   resolveOrderTenant: vi.fn(async () => ({ tenantId: TENANT, source: 'path' })),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: TENANT, source: 'path' })),
 }));
 
 import { getRiderEarningHistory } from '@/app/actions/riderActions';

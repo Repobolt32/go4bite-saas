@@ -51,6 +51,7 @@ const TENANT_ID = 'tenant-1';
 
 vi.mock('@/lib/requestTenant', () => ({
   resolveOrderTenant: vi.fn(async () => ({ tenantId: TENANT_ID, source: 'path' })),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: TENANT_ID, source: 'path' })),
 }));
 
 describe('BUG-046 atomic dispatch', () => {

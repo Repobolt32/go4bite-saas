@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 
 const hoisted = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
-  getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
   readOwnerOrders: vi.fn(),
 }));
 
@@ -13,7 +13,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('@/lib/requestTenant', () => ({
-  getRequestTenant: hoisted.getRequestTenant,
+  resolveReadTenant: hoisted.resolveReadTenant,
 }));
 
 vi.mock('@/lib/ownerOrdersRead', () => ({
@@ -26,10 +26,7 @@ vi.mock('@/lib/logger', () => ({
 
 import { GET } from '@/app/api/admin/orders/route';
 
-const PATH_TENANT = {
-  kind: 'path' as const,
-  tenant: { id: 'tenant-a', slug: 'a', name: 'Restaurant A' },
-};
+const PATH_TENANT = { ok: true as const, tenantId: 'tenant-a', source: 'path' as const };
 
 function makeRequest(query = ''): NextRequest {
   const suffix = query ? `?${query}` : '';
@@ -42,7 +39,7 @@ describe('GET /api/admin/orders', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hoisted.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-    hoisted.getRequestTenant.mockResolvedValue(PATH_TENANT);
+    hoisted.resolveReadTenant.mockResolvedValue(PATH_TENANT);
     hoisted.readOwnerOrders.mockResolvedValue({ success: true, data: [] });
   });
 
@@ -53,13 +50,14 @@ describe('GET /api/admin/orders', () => {
 
     expect(res.status).toBe(401);
     await expect(res.json()).resolves.toEqual({ success: false, error: 'Unauthorized' });
-    expect(hoisted.getRequestTenant).not.toHaveBeenCalled();
+    expect(hoisted.resolveReadTenant).not.toHaveBeenCalled();
     expect(hoisted.readOwnerOrders).not.toHaveBeenCalled();
   });
 
   it('returns 400 when the path slug cannot be resolved', async () => {
-    hoisted.getRequestTenant.mockResolvedValueOnce({
-      kind: 'invalid',
+    hoisted.resolveReadTenant.mockResolvedValueOnce({
+      ok: false,
+      kind: 'invalid-slug',
       error: 'Unknown restaurant',
     });
 
@@ -92,14 +90,35 @@ describe('GET /api/admin/orders', () => {
     });
   });
 
-  it('omits empty query params and passes null tenant for apex requests', async () => {
-    hoisted.getRequestTenant.mockResolvedValueOnce({ kind: 'apex' });
+  it('fails closed with 400 on apex requests without a bridge tenant', async () => {
+    hoisted.resolveReadTenant.mockResolvedValueOnce({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
+
+    const res = await GET(makeRequest('q='));
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      error: 'Unknown restaurant',
+    });
+    expect(hoisted.readOwnerOrders).not.toHaveBeenCalled();
+  });
+
+  it('omits empty query params and passes the bridge tenant for apex requests', async () => {
+    hoisted.resolveReadTenant.mockResolvedValueOnce({
+      ok: true,
+      tenantId: 'bridge-a',
+      source: 'bridge',
+    });
 
     const res = await GET(makeRequest('q='));
 
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({ success: true, data: [] });
-    expect(hoisted.readOwnerOrders).toHaveBeenCalledWith(null, {
+    expect(hoisted.readOwnerOrders).toHaveBeenCalledWith('bridge-a', {
       statusFilter: undefined,
       query: undefined,
       updatedSince: undefined,

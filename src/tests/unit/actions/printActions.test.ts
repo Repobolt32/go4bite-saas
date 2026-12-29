@@ -86,6 +86,30 @@ describe('getOrderForPrint', () => {
     expect(db.from).not.toHaveBeenCalled();
   });
 
+  it('refuses a successful session with no tenantId before any database query', async () => {
+    authMocks.verifyAdminSession.mockResolvedValueOnce({ success: true, session: {} });
+    expect(await getOrderForPrint(ORDER_ID)).toEqual({
+      success: false,
+      error: 'Unauthorized',
+    });
+    expect(db.from).not.toHaveBeenCalled();
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it('refuses a successful session with no tenantId for KOT and bill prints', async () => {
+    authMocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    expect(await getOrderForPrint(ORDER_ID, 'kot')).toEqual({
+      success: false,
+      error: 'Unauthorized',
+    });
+    expect(await getOrderForPrint(ORDER_ID, 'bill')).toEqual({
+      success: false,
+      error: 'Unauthorized',
+    });
+    expect(db.from).not.toHaveBeenCalled();
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
   it('rejects invalid UUID', async () => {
     const res = await getOrderForPrint('not-a-uuid');
     expect(res.success).toBe(false);

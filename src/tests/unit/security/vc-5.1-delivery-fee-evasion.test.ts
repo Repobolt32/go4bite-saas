@@ -20,6 +20,7 @@ vi.mock('@/lib/supabaseAdmin', () => ({
 // resolution. The bridge tenant has its own coordinates below.
 vi.mock('@/lib/requestTenant', () => ({
   resolveOrderTenant: vi.fn(async () => ({ tenantId: 'tenant-A', source: 'bridge' })),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: 'tenant-A', source: 'bridge' })),
   resolveOrderTenantId: vi.fn(async () => 'tenant-A'),
   getRequestTenant: vi.fn(async () => ({ kind: 'apex' })),
 }));

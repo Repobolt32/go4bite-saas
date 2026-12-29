@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
-  getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
   readOwnerDashboardSnapshot: vi.fn(),
 }));
 
@@ -13,7 +13,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('@/lib/requestTenant', () => ({
-  getRequestTenant: mocks.getRequestTenant,
+  resolveReadTenant: mocks.resolveReadTenant,
 }));
 
 vi.mock('@/lib/ownerDashboardRead', () => ({
@@ -24,8 +24,9 @@ import { getOwnerDashboardSnapshot } from '@/app/actions/ownerActions';
 import { GET as getDashboardSnapshotRoute } from '@/app/api/admin/dashboard-snapshot/route';
 
 const PATH_TENANT = {
-  kind: 'path' as const,
-  tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+  ok: true as const,
+  tenantId: 'tenant-1',
+  source: 'path' as const,
 };
 
 const SNAPSHOT = {
@@ -40,7 +41,7 @@ describe('owner dashboard snapshot (action + GET route)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.verifyAdminSession.mockResolvedValue({ success: true });
-    mocks.getRequestTenant.mockResolvedValue(PATH_TENANT);
+    mocks.resolveReadTenant.mockResolvedValue(PATH_TENANT);
     mocks.readOwnerDashboardSnapshot.mockResolvedValue({ success: true, data: SNAPSHOT });
   });
 
@@ -56,12 +57,29 @@ describe('owner dashboard snapshot (action + GET route)', () => {
     expect(routeRes.status).toBe(401);
     await expect(routeRes.json()).resolves.toEqual({ success: false, error: 'Unauthorized' });
 
-    expect(mocks.getRequestTenant).not.toHaveBeenCalled();
+    expect(mocks.resolveReadTenant).not.toHaveBeenCalled();
     expect(mocks.readOwnerDashboardSnapshot).not.toHaveBeenCalled();
   });
 
   it('fails closed for an invalid tenant slug in the Server Action', async () => {
-    mocks.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'invalid-slug',
+      error: 'Unknown restaurant',
+    });
+
+    const res = await getOwnerDashboardSnapshot();
+
+    expect(res).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(mocks.readOwnerDashboardSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on apex without a bridge tenant in the Server Action', async () => {
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
 
     const res = await getOwnerDashboardSnapshot();
 
@@ -78,12 +96,16 @@ describe('owner dashboard snapshot (action + GET route)', () => {
     });
   });
 
-  it('passes null tenant on apex requests (deployment bridge)', async () => {
-    mocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+  it('passes the configured deployment bridge tenant on apex requests', async () => {
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: true,
+      tenantId: 'bridge-tenant',
+      source: 'bridge',
+    });
 
     await getOwnerDashboardSnapshot();
 
-    expect(mocks.readOwnerDashboardSnapshot).toHaveBeenCalledWith(null, {});
+    expect(mocks.readOwnerDashboardSnapshot).toHaveBeenCalledWith('bridge-tenant', {});
   });
 
   it('GET route forwards query flags and sets the no-store header', async () => {
@@ -126,7 +148,30 @@ describe('owner dashboard snapshot (action + GET route)', () => {
   });
 
   it('GET route fails closed for an invalid tenant slug before reading', async () => {
-    mocks.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'invalid-slug',
+      error: 'Unknown restaurant',
+    });
+
+    const res = await getDashboardSnapshotRoute(
+      new NextRequest('http://localhost/api/admin/dashboard-snapshot'),
+    );
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      error: 'Unknown restaurant',
+    });
+    expect(mocks.readOwnerDashboardSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('GET route fails closed with 400 on apex without a bridge tenant', async () => {
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
 
     const res = await getDashboardSnapshotRoute(
       new NextRequest('http://localhost/api/admin/dashboard-snapshot'),

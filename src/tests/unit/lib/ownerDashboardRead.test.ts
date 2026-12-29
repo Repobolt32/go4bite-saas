@@ -90,7 +90,7 @@ describe('readOwnerDashboardSnapshot', () => {
   });
 
   it('skips disabled sections and leaves their values empty', async () => {
-    const res = await readOwnerDashboardSnapshot(null, {
+    const res = await readOwnerDashboardSnapshot('tenant-1', {
       includeOrders: false,
       includeRecommendations: false,
       includeLostBatchAlerts: false,

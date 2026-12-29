@@ -2,7 +2,7 @@
 
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { resolveReadTenant } from '@/lib/requestTenant';
 
 export interface DailyReport {
   today: {
@@ -27,11 +27,11 @@ export async function getDailyReport(): Promise<{ success: boolean; data?: Daily
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  const requestTenant = await getRequestTenant();
-  if (requestTenant.kind === 'invalid') {
-    return { success: false, error: 'Unknown restaurant' };
+  const scope = await resolveReadTenant();
+  if (!scope.ok) {
+    return { success: false, error: scope.error };
   }
-  const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
+  const tenantId = scope.tenantId;
 
   try {
     const now = new Date();
@@ -46,22 +46,23 @@ export async function getDailyReport(): Promise<{ success: boolean; data?: Daily
     const sevenDaysAgo = new Date(new Date(startOfToday).getTime() - 6 * 24 * 60 * 60 * 1000).toISOString();
 
     // Fetch today's orders and last 7 days orders concurrently after auth.
-    // Owner reports are per tenant: slug routes only ever read their tenant.
-    let todayQuery = supabaseAdmin
+    // Reports are always scoped to the resolved tenant (path, or the dev/E2E
+    // deployment bridge); a request with no resolvable tenant fails closed above.
+    const todayQuery = supabaseAdmin
       .from('orders')
       .select('id, order_status, payment_status, total_amount, delivery_fee, created_at')
+      .eq('restaurant_id', tenantId)
       .gte('created_at', startOfToday)
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
-    if (tenantId) todayQuery = todayQuery.eq('restaurant_id', tenantId);
 
-    let weekQuery = supabaseAdmin
+    const weekQuery = supabaseAdmin
       .from('orders')
       .select('id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning, batch_id, distance_km')
+      .eq('restaurant_id', tenantId)
       .gte('created_at', sevenDaysAgo)
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
-    if (tenantId) weekQuery = weekQuery.eq('restaurant_id', tenantId);
 
     const todayPromise = Promise.resolve(todayQuery);
     const weekPromise = Promise.resolve(weekQuery);

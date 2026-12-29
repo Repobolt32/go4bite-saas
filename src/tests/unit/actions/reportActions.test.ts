@@ -2,12 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   mockSelect: vi.fn(),
+  mockEq: vi.fn(),
   mockGte: vi.fn(),
   mockIs: vi.fn(),
   mockOrder: vi.fn(),
   mockFrom: vi.fn(),
   mockVerifyAdminSession: vi.fn(),
-  mockGetRequestTenant: vi.fn(),
+  mockResolveReadTenant: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({
@@ -15,7 +16,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('@/lib/requestTenant', () => ({
-  getRequestTenant: mocks.mockGetRequestTenant,
+  resolveReadTenant: mocks.mockResolveReadTenant,
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -72,25 +73,28 @@ async function flushUntil(predicate: () => boolean, maxTicks = 50) {
 }
 
 const PATH_TENANT = {
-  kind: 'path' as const,
-  tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+  ok: true as const,
+  tenantId: 'tenant-1',
+  source: 'path' as const,
 };
 
 describe('reportActions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockReset();
-    mocks.mockGetRequestTenant.mockReset();
+    mocks.mockResolveReadTenant.mockReset();
     mocks.mockFrom.mockReset();
     mocks.mockSelect.mockReset();
+    mocks.mockEq.mockReset();
     mocks.mockGte.mockReset();
     mocks.mockIs.mockReset();
     mocks.mockOrder.mockReset();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-    mocks.mockGetRequestTenant.mockResolvedValue({ kind: 'apex' });
+    mocks.mockResolveReadTenant.mockResolvedValue(PATH_TENANT);
 
     const chain = {
       select: mocks.mockSelect,
+      eq: mocks.mockEq,
       gte: mocks.mockGte,
       is: mocks.mockIs,
       order: mocks.mockOrder,
@@ -98,6 +102,7 @@ describe('reportActions', () => {
 
     mocks.mockFrom.mockReturnValue(chain);
     mocks.mockSelect.mockReturnValue(chain);
+    mocks.mockEq.mockReturnValue(chain);
     mocks.mockGte.mockReturnValue(chain);
     mocks.mockIs.mockReturnValue(chain);
   });
@@ -385,12 +390,42 @@ describe('reportActions', () => {
     const result = await getDailyReport();
 
     expect(result).toEqual({ success: false, error: 'Unauthorized' });
-    expect(mocks.mockGetRequestTenant).not.toHaveBeenCalled();
+    expect(mocks.mockResolveReadTenant).not.toHaveBeenCalled();
     expect(mocks.mockFrom).not.toHaveBeenCalled();
   });
 
   it('fails closed when the request tenant slug is invalid before any query', async () => {
-    mocks.mockGetRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+    mocks.mockResolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'invalid-slug',
+      error: 'Unknown restaurant',
+    });
+
+    const result = await getDailyReport();
+
+    expect(result).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on apex without a bridge tenant before any query', async () => {
+    mocks.mockResolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
+
+    const result = await getDailyReport();
+
+    expect(result).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(mocks.mockFrom).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the bridge tenant resolution throws', async () => {
+    mocks.mockResolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'bridge-error',
+      error: 'Unknown restaurant',
+    });
 
     const result = await getDailyReport();
 
@@ -399,7 +434,7 @@ describe('reportActions', () => {
   });
 
   it('scopes both report queries to the path tenant and still pays for the day', async () => {
-    mocks.mockGetRequestTenant.mockResolvedValue(PATH_TENANT);
+    mocks.mockResolveReadTenant.mockResolvedValue(PATH_TENANT);
     const todayRows = [
       {
         id: 't1',
@@ -442,7 +477,12 @@ describe('reportActions', () => {
     }
   });
 
-  it('leaves apex report queries unscoped (deployment bridge)', async () => {
+  it('scopes apex report queries to the configured deployment bridge tenant', async () => {
+    mocks.mockResolveReadTenant.mockResolvedValue({
+      ok: true,
+      tenantId: 'bridge-tenant',
+      source: 'bridge',
+    });
     const queries: ReturnType<typeof createQueryRecorder>[] = [];
     mocks.mockFrom.mockImplementation(() => {
       const query = createQueryRecorder({ data: [], error: null });
@@ -455,7 +495,7 @@ describe('reportActions', () => {
     expect(result.success).toBe(true);
     expect(queries).toHaveLength(2);
     for (const query of queries) {
-      expect(query.calls.some((call) => call[0] === 'eq')).toBe(false);
+      expect(query.calls).toContainEqual(['eq', 'restaurant_id', 'bridge-tenant']);
     }
   });
 
@@ -608,6 +648,7 @@ describe('reportActions', () => {
       expect(queries).toHaveLength(2);
       expect(queries[0].calls).toEqual([
         ['select', 'id, order_status, payment_status, total_amount, delivery_fee, created_at'],
+        ['eq', 'restaurant_id', 'tenant-1'],
         ['gte', 'created_at', '2026-12-16T18:30:00.000Z'],
         ['is', 'deleted_at', null],
         ['order', 'created_at', { ascending: false }],
@@ -615,6 +656,7 @@ describe('reportActions', () => {
       ]);
       expect(queries[1].calls).toEqual([
         ['select', 'id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning, batch_id, distance_km'],
+        ['eq', 'restaurant_id', 'tenant-1'],
         ['gte', 'created_at', '2026-12-10T18:30:00.000Z'],
         ['is', 'deleted_at', null],
         ['order', 'created_at', { ascending: false }],

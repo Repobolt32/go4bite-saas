@@ -102,6 +102,15 @@ vi.mock('@/lib/razorpayCredentials', () => ({
   resolveRazorpayCredentials: credMocks.resolveRazorpayCredentials,
 }));
 
+vi.mock('@/lib/requestTenant', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveReadTenant: vi.fn(async () => ({
+    ok: true,
+    tenantId: 'tenant-1',
+    source: 'path',
+  })),
+}));
+
 const ORDER_ID = '11111111-1111-4111-8111-111111111111';
 const RIDER_ID = '22222222-2222-4222-8222-222222222222';
 
@@ -132,7 +141,7 @@ describe('BUG-034 — initiateRefund must not over-refund after a partial refund
   it('refunds only the remaining balance (amount - amount_refunded)', async () => {
     auth.verifyAdminSession.mockResolvedValue({ success: true });
     db.queue.push(
-      { data: { id: ORDER_ID, payment_status: 'paid', razorpay_payment_id: 'pay_partial' }, error: null },
+      { data: { id: ORDER_ID, payment_status: 'paid', razorpay_payment_id: 'pay_partial', restaurant_id: 'tenant-1' }, error: null },
       { data: { id: ORDER_ID, payment_status: 'refund_processing' }, error: null },
       { data: null, error: null },
     );
