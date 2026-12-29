@@ -36,6 +36,7 @@ vi.mock('@/lib/requestTenant', () => ({
     kind: 'path',
     tenant: { id: 'tenant-A', slug: 'tenant-a' },
   })),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: 'tenant-A', source: 'path' })),
   resolveOrderTenantId: vi.fn(async () => 'tenant-A'),
 }));
 

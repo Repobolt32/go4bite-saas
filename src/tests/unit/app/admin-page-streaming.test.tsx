@@ -13,7 +13,7 @@ type QueryResult = { data?: unknown; error?: { message: string } | null };
 const mocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
   getTenantSlugFromHeaders: vi.fn(),
-  getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
   redirect: vi.fn(),
   from: vi.fn(),
 }));
@@ -22,7 +22,7 @@ vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
 vi.mock('@/lib/tenant', () => ({
   getTenantSlugFromHeaders: mocks.getTenantSlugFromHeaders,
 }));
-vi.mock('@/lib/requestTenant', () => ({ getRequestTenant: mocks.getRequestTenant }));
+vi.mock('@/lib/requestTenant', () => ({ resolveReadTenant: mocks.resolveReadTenant }));
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock('@/components/owner/OwnerDashboardClient', () => ({ default: () => null }));
@@ -79,9 +79,11 @@ describe('high-RTT page streaming measurement harness', () => {
     mocks.verifyAdminSession.mockImplementation(() =>
       delayResult({ success: true, session: { role: 'admin' } }),
     );
-    mocks.getRequestTenant.mockImplementation(() =>
-      Promise.resolve({ kind: 'apex' }),
-    );
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: true,
+      tenantId: 'tenant-1',
+      source: 'path',
+    });
     mocks.from.mockImplementation((table: string) =>
       delayedQuery(
         table === 'app_settings'

@@ -27,6 +27,16 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => ({ kind: 'apex' })),
+  resolveOrderTenant: vi.fn(async () => null),
+  resolveReadTenant: vi.fn(async () => ({
+    ok: true,
+    tenantId: 'tenant-1',
+    source: 'path',
+  })),
+}));
+
 import { initiateRefund } from '@/app/actions/ownerActions';
 
 const VALID_UUID = '22222222-2222-4222-8222-222222222222';
@@ -56,18 +66,32 @@ describe('4.2b initiateRefund with provider unconfigured', () => {
 
     const flagCaptured: Record<string, unknown>[] = [];
     const single = vi.fn().mockResolvedValue({
-      data: { id: VALID_UUID, payment_status: 'paid', razorpay_payment_id: 'pay_config_missing' },
+      data: { id: VALID_UUID, payment_status: 'paid', razorpay_payment_id: 'pay_config_missing', restaurant_id: 'tenant-1' },
       error: null,
     });
-    const eqInner = vi.fn().mockReturnValue({ error: null });
-    const eqOuter = vi.fn().mockReturnValue({ eq: eqInner });
+    const orderQuery = { eq: vi.fn(), single };
+    orderQuery.eq.mockReturnValue(orderQuery);
+    const eqFinal = vi.fn().mockReturnValue({ error: null });
+    const eqRestaurant = vi.fn().mockReturnValue({ eq: eqFinal });
+    const eqId = vi.fn().mockReturnValue({ eq: eqRestaurant });
     const update = vi.fn().mockImplementation((payload: Record<string, unknown>) => {
       flagCaptured.push(payload);
-      return { eq: eqOuter };
+      return { eq: eqId };
     });
-    db.from
-      .mockReturnValueOnce({ select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ single }) }) })
-      .mockReturnValueOnce({ update });
+    const settingsQuery = {
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
+          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+        }),
+      }),
+    };
+    let ordersCalls = 0;
+    db.from.mockImplementation((table: string) => {
+      if (table === 'restaurant_payment_settings') return settingsQuery;
+      ordersCalls += 1;
+      if (ordersCalls === 1) return { select: vi.fn().mockReturnValue(orderQuery) };
+      return { update };
+    });
 
     const result = await initiateRefund(VALID_UUID);
 

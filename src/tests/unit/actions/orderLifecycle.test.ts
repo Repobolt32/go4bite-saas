@@ -77,6 +77,11 @@ vi.mock('@/lib/requestTenant', () => ({
     tenantId: '11111111-1111-4111-8111-111111111111',
     source: 'path',
   })),
+  resolveReadTenant: vi.fn(async () => ({
+    ok: true,
+    tenantId: '11111111-1111-4111-8111-111111111111',
+    source: 'path',
+  })),
 }));
 
 vi.mock('@/lib/distanceRoutes', () => ({

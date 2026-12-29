@@ -17,19 +17,18 @@ export interface ReadOwnerOrdersResult {
 /**
  * Shared server-side reader for the owner order list.
  * Used by both `GET /api/admin/orders` and the `getOrdersForOwner` action.
- * `tenantId === null` is the apex deployment bridge.
+ * The caller must resolve a concrete tenant (path, or the dev/E2E deployment
+ * bridge); callers fail closed when none resolves.
  */
 export async function readOwnerOrders(
-  tenantId: string | null,
+  tenantId: string,
   options: ReadOwnerOrdersOptions = {},
 ): Promise<ReadOwnerOrdersResult> {
   let queryBuilder = supabaseAdmin
     .from('orders')
     .select('*')
+    .eq('restaurant_id', tenantId)
     .is('deleted_at', null);
-  if (tenantId) {
-    queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
-  }
 
   queryBuilder = queryBuilder.order('created_at', { ascending: false }).limit(50);
 

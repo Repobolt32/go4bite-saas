@@ -34,6 +34,7 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('@/lib/requestTenant', () => ({
   getRequestTenant: tenantMocks.getRequestTenant,
+  resolveReadTenant: vi.fn(async () => ({ ok: false, kind: 'no-bridge-tenant', error: 'Unknown restaurant' })),
 }));
 
 vi.mock('@/components/Header', () => ({

@@ -6,7 +6,7 @@ import { revalidatePath, revalidateTag } from 'next/cache';
 import { isValidUUID, isValidMenuItemId } from '@/lib/validation';
 import { requireTenant, TenantResolutionError } from '@/lib/tenant';
 import type { Tenant } from '@/lib/tenant';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { resolveReadTenant } from '@/lib/requestTenant';
 import { tenantDb } from '@/lib/tenantDb';
 import { logger } from '@/lib/logger';
 import { initiateRefund } from '@/app/actions/ownerActions';
@@ -1025,16 +1025,13 @@ export async function uploadDishImage(formData: FormData) {
   }
 }
 
-/** Path tenant for admin reads: slug tenant, null on apex, fail closed on a bad slug. */
+/** Fail-closed tenant resolution for admin reads: path tenant, else configured deployment bridge. */
 async function adminReadTenant(): Promise<
-  { ok: true; tenantId: string | null } | { ok: false }
+  { ok: true; tenantId: string } | { ok: false }
 > {
-  const requestTenant = await getRequestTenant();
-  if (requestTenant.kind === 'invalid') return { ok: false };
-  return {
-    ok: true,
-    tenantId: requestTenant.kind === 'path' ? requestTenant.tenant.id : null,
-  };
+  const scope = await resolveReadTenant();
+  if (!scope.ok) return { ok: false };
+  return { ok: true, tenantId: scope.tenantId };
 }
 
 export async function getAdminOrderById(orderId: string): Promise<OrderRecord | null> {
@@ -1045,16 +1042,12 @@ export async function getAdminOrderById(orderId: string): Promise<OrderRecord | 
   const scope = await adminReadTenant();
   if (!scope.ok) return null;
 
-  let queryBuilder = supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from('orders')
     .select('*')
-    .eq('id', orderId);
-
-  if (scope.tenantId) {
-    queryBuilder = queryBuilder.eq('restaurant_id', scope.tenantId);
-  }
-
-  const { data, error } = await queryBuilder.single();
+    .eq('id', orderId)
+    .eq('restaurant_id', scope.tenantId)
+    .single();
 
   if (error || !data) return null;
   return toOrderRecord(data as OrderRow);

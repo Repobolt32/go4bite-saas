@@ -44,7 +44,7 @@ import {
   validateRiderPayoutConfig,
 } from '@/lib/riderPayout';
 import { requireTenant, TenantResolutionError, type Tenant } from '@/lib/tenant';
-import { getRequestTenant, resolveOrderTenant } from '@/lib/requestTenant';
+import { getRequestTenant, resolveOrderTenant, resolveReadTenant } from '@/lib/requestTenant';
 import { tenantDb, type TenantInsert } from '@/lib/tenantDb';
 import {
   isUnreachableReportKind,
@@ -92,21 +92,16 @@ export type {
 };
 
 /**
- * Path-tenant filter for owner reads: the slug tenant when the request is
- * slug-routed, null on apex (deployment bridge), and a failure when a slug was
- * present but could not be resolved.
+ * Tenant resolution for owner reads: the path tenant for a slug-routed
+ * request, else the configured deployment bridge tenant (dev/E2E only), else
+ * a failure so callers fail closed instead of reading across tenants.
  */
 async function ownerReadTenant(): Promise<
-  { ok: true; tenantId: string | null } | { ok: false; error: string }
+  { ok: true; tenantId: string } | { ok: false; error: string }
 > {
-  const requestTenant = await getRequestTenant();
-  if (requestTenant.kind === 'invalid') {
-    return { ok: false, error: 'Unknown restaurant' };
-  }
-  return {
-    ok: true,
-    tenantId: requestTenant.kind === 'path' ? requestTenant.tenant.id : null,
-  };
+  const scope = await resolveReadTenant();
+  if (!scope.ok) return { ok: false, error: scope.error };
+  return { ok: true, tenantId: scope.tenantId };
 }
 
 async function resolveAdminTenant(): Promise<
@@ -1728,9 +1723,10 @@ export async function initiateRefund(orderId: string, amountOverride?: number) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  // S1-09 review: the admin session is deployment-wide, so the request path is
-  // the only tenant claim. A slug-routed request may refund only its own
-  // tenant's order; invalid slug fails closed. Apex keeps the legacy bridge.
+  // S1-09 review: the admin session is deployment-wide, so the request tenant
+  // is the only tenant claim. A slug-routed request may refund only its own
+  // tenant's order; invalid slug and apex without a configured deployment
+  // bridge both fail closed.
   const scope = await ownerReadTenant();
   if (!scope.ok) return { success: false, error: scope.error };
 

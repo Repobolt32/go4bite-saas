@@ -31,25 +31,22 @@ export interface AdminLayoutSnapshotData {
 
 /**
  * Shared server-side readers for the admin layout snapshot.
- * Callers must enforce verifyAdminSession() and resolve the request tenant
- * before invoking. `tenantId === null` is the apex deployment bridge; a
- * slug-routed request always passes its tenant id.
+ * Callers must enforce verifyAdminSession() and resolve a concrete request
+ * tenant (path, or the dev/E2E deployment bridge); a request with no
+ * resolvable tenant fails closed before invoking these readers.
  */
 
 export async function readConfirmedOrders(
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<{ success: boolean; data?: OrderRow[]; error?: string }> {
   try {
-    let queryBuilder = supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('orders')
       .select('*')
+      .eq('restaurant_id', tenantId)
       .is('deleted_at', null)
-      .eq('order_status', 'confirmed');
-    if (tenantId) {
-      queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
-    }
-
-    const { data, error } = await queryBuilder.order('created_at', { ascending: true });
+      .eq('order_status', 'confirmed')
+      .order('created_at', { ascending: true });
     if (error) return { success: false, error: error.message };
 
     // S1-04: only released orders ring, anchored on COALESCE(paid_at, created_at)
@@ -84,22 +81,19 @@ export async function readConfirmedOrders(
 }
 
 export async function readTodayCancelledOrders(
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<{ success: boolean; data?: OrderRow[]; error?: string }> {
   try {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
-    let queryBuilder = supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('orders')
       .select('id, friendly_id, customer_name, customer_phone, order_status, cancelled_by, cancel_reason, customer_help_message, created_at')
+      .eq('restaurant_id', tenantId)
       .eq('order_status', 'cancelled')
-      .gte('created_at', startOfToday.toISOString());
-    if (tenantId) {
-      queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
-    }
-
-    const { data, error } = await queryBuilder.order('created_at', { ascending: false });
+      .gte('created_at', startOfToday.toISOString())
+      .order('created_at', { ascending: false });
     if (error || !data) {
       return { success: false, error: error?.message ?? 'Failed to load cancelled orders' };
     }
@@ -111,20 +105,16 @@ export async function readTodayCancelledOrders(
 }
 
 export async function readAutoCompletedOrders(
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<{ success: boolean; data?: AutoCompletedOrderRow[]; error?: string }> {
   try {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    let queryBuilder = supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('orders')
       .select('id, auto_completed_at')
+      .eq('restaurant_id', tenantId)
       .not('auto_completed_at', 'is', null)
-      .gte('auto_completed_at', since);
-    if (tenantId) {
-      queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
-    }
-
-    const { data, error } = await queryBuilder
+      .gte('auto_completed_at', since)
       .order('auto_completed_at', { ascending: false })
       .limit(10);
 
@@ -165,7 +155,7 @@ async function readDeliveryEnabled(): Promise<{
  * today's cancelled orders, and auto-completed orders run in parallel.
  */
 export async function readAdminLayoutSnapshot(
-  tenantId: string | null,
+  tenantId: string,
   options: AdminLayoutSnapshotOptions = {},
 ): Promise<{ success: boolean; data?: AdminLayoutSnapshotData; error?: string }> {
   const includeSettings = options.includeSettings !== false;

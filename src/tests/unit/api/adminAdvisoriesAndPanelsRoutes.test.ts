@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 
 const hoisted = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
-  getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
   readBatchRecommendations: vi.fn(),
   readLostBatchAlerts: vi.fn(),
   readPendingReturnOrderIds: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('@/lib/requestTenant', () => ({
-  getRequestTenant: hoisted.getRequestTenant,
+  resolveReadTenant: hoisted.resolveReadTenant,
 }));
 
 vi.mock('@/lib/ownerAdvisoriesRead', () => ({
@@ -56,10 +56,7 @@ import {
   dynamic as riderDynamic,
 } from '@/app/api/admin/riders/[riderId]/route';
 
-const PATH_TENANT = {
-  kind: 'path' as const,
-  tenant: { id: 'tenant-a', slug: 'a', name: 'Restaurant A' },
-};
+const PATH_TENANT = { ok: true as const, tenantId: 'tenant-a', source: 'path' as const };
 const VALID_ORDER_ID = '11111111-2222-4333-8444-555555555555';
 const VALID_RIDER_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
@@ -71,7 +68,7 @@ describe('Admin advisories & panel GET route handlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hoisted.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-    hoisted.getRequestTenant.mockResolvedValue(PATH_TENANT);
+    hoisted.resolveReadTenant.mockResolvedValue(PATH_TENANT);
     hoisted.readBatchRecommendations.mockResolvedValue({ success: true, data: [] });
     hoisted.readLostBatchAlerts.mockResolvedValue({ success: true, data: [] });
     hoisted.readPendingReturnOrderIds.mockResolvedValue({ success: true, data: [] });
@@ -97,8 +94,24 @@ describe('Admin advisories & panel GET route handlers', () => {
     });
 
     it('returns 400 when the path slug is invalid', async () => {
-      hoisted.getRequestTenant.mockResolvedValueOnce({
-        kind: 'invalid',
+      hoisted.resolveReadTenant.mockResolvedValueOnce({
+        ok: false,
+        kind: 'invalid-slug',
+        error: 'Unknown restaurant',
+      });
+      const res = await getBatchRecommendationsRoute();
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'Unknown restaurant',
+      });
+      expect(hoisted.readBatchRecommendations).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 on apex without a bridge tenant instead of reading unscoped', async () => {
+      hoisted.resolveReadTenant.mockResolvedValueOnce({
+        ok: false,
+        kind: 'no-bridge-tenant',
         error: 'Unknown restaurant',
       });
       const res = await getBatchRecommendationsRoute();
@@ -182,6 +195,17 @@ describe('Admin advisories & panel GET route handlers', () => {
       expect(hoisted.readLostBatchAlerts).toHaveBeenCalledWith('tenant-a');
     });
 
+    it('scopes apex reads to the configured deployment bridge tenant', async () => {
+      hoisted.resolveReadTenant.mockResolvedValueOnce({
+        ok: true,
+        tenantId: 'bridge-a',
+        source: 'bridge',
+      });
+      const res = await getLostBatchAlertsRoute();
+      expect(res.status).toBe(200);
+      expect(hoisted.readLostBatchAlerts).toHaveBeenCalledWith('bridge-a');
+    });
+
     it('returns 500 without leaking internal details', async () => {
       hoisted.readLostBatchAlerts.mockRejectedValueOnce(new Error('pg password leaked'));
       const res = await getLostBatchAlertsRoute();
@@ -246,6 +270,24 @@ describe('Admin advisories & panel GET route handlers', () => {
       });
       expect(res.status).toBe(400);
       await expect(res.json()).resolves.toEqual({ success: false, error: 'Invalid order ID' });
+      expect(hoisted.readOrderPickupCode).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 on apex without a bridge tenant before reading a pickup code', async () => {
+      hoisted.resolveReadTenant.mockResolvedValueOnce({
+        ok: false,
+        kind: 'no-bridge-tenant',
+        error: 'Unknown restaurant',
+      });
+      const res = await getPickupCodeRoute(
+        makeReq(`/api/admin/orders/${VALID_ORDER_ID}/pickup-code`),
+        { params: Promise.resolve({ orderId: VALID_ORDER_ID }) },
+      );
+      expect(res.status).toBe(400);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'Unknown restaurant',
+      });
       expect(hoisted.readOrderPickupCode).not.toHaveBeenCalled();
     });
 

@@ -45,11 +45,11 @@ export interface OwnerDashboardSnapshotResult {
 
 /**
  * Shared server-side reader for the consolidated owner dashboard snapshot.
- * Callers must enforce verifyAdminSession() and resolve the request tenant
- * before invoking. `tenantId === null` is the apex deployment bridge.
+ * Callers must enforce verifyAdminSession() and resolve a concrete request
+ * tenant (path, or the dev/E2E deployment bridge) before invoking.
  */
 export async function readOwnerDashboardSnapshot(
-  tenantId: string | null,
+  tenantId: string,
   options: OwnerDashboardSnapshotOptions = {},
 ): Promise<OwnerDashboardSnapshotResult> {
   try {

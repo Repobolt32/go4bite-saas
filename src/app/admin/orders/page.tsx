@@ -4,24 +4,21 @@ import { toOrderRecord } from '@/types/orders';
 import { Database } from '@/types/database.types';
 import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
 import { requireAdminSession } from '@/lib/adminGuard';
-import { getRequestTenant, type RequestTenant } from '@/lib/requestTenant';
+import { resolveReadTenant } from '@/lib/requestTenant';
 import { Suspense } from 'react';
 
 export const dynamic = 'force-dynamic';
 
 async function fetchInitialOrders(
-  requestTenant: RequestTenant,
-  tenantId: string | null,
+  tenantId: string,
   cleanQuery: string,
 ): Promise<Database['public']['Tables']['orders']['Row'][]> {
-  // Owner reads are per tenant. A slug-routed dashboard only ever sees its own
-  // orders; an unresolvable slug renders an empty list rather than leaking.
-  if (requestTenant.kind === 'invalid') return [];
-
   // Same clause the poll applies via getOrdersForOwner(): sanitized so
   // commas/parens in the input can't corrupt the PostgREST .or() filter.
-  let queryBuilder = supabaseAdmin.from('orders').select('*');
-  if (tenantId) queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
+  let queryBuilder = supabaseAdmin
+    .from('orders')
+    .select('*')
+    .eq('restaurant_id', tenantId);
   if (cleanQuery) {
     queryBuilder = queryBuilder.or(buildOrderSearchOrClause(cleanQuery));
   }
@@ -56,10 +53,13 @@ export default async function AdminOrdersPage({
       .single(),
   ).catch(() => undefined);
 
-  const requestTenant = await getRequestTenant();
-  const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
-
-  const initialOrdersPromise = fetchInitialOrders(requestTenant, tenantId, cleanQuery);
+  // Owner reads are per tenant. A request with no resolvable tenant (invalid
+  // slug, or production apex without a configured deployment bridge) renders an
+  // empty list rather than reading across tenants.
+  const scope = await resolveReadTenant();
+  const initialOrdersPromise = scope.ok
+    ? fetchInitialOrders(scope.tenantId, cleanQuery)
+    : Promise.resolve([]);
   initialOrdersPromise.catch(() => undefined);
 
   const initialOrders = await initialOrdersPromise;
