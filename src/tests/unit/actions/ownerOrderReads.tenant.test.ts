@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 const tenantMocks = vi.hoisted(() => ({
   getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from, rpc: vi.fn() } }));
@@ -22,6 +23,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 vi.mock('@/lib/requestTenant', () => ({
   getRequestTenant: tenantMocks.getRequestTenant,
+  resolveReadTenant: tenantMocks.resolveReadTenant,
   resolveOrderTenant: vi.fn(),
   resolveOrderTenantId: vi.fn(),
 }));
@@ -139,6 +141,11 @@ function pathTenant(tenantId: string, slug: string) {
       currency: 'INR',
     },
   });
+  tenantMocks.resolveReadTenant.mockResolvedValue({
+    ok: true,
+    tenantId,
+    source: 'path',
+  });
 }
 
 describe('S1-02: owner order reads are tenant-scoped', () => {
@@ -146,6 +153,7 @@ describe('S1-02: owner order reads are tenant-scoped', () => {
     vi.clearAllMocks();
     filters = [];
     tenantMocks.getRequestTenant.mockReset();
+    tenantMocks.resolveReadTenant.mockReset();
     pathTenant(TENANT_A, 'tenant-a');
     mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
     installDb();
@@ -189,6 +197,11 @@ describe('S1-02: owner order reads are tenant-scoped', () => {
 
   it('fails closed when the path tenant cannot be resolved', async () => {
     tenantMocks.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+    tenantMocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'invalid-slug',
+      error: 'Unknown restaurant',
+    });
 
     const list = await getOrdersForOwner();
     expect(list.success).toBe(false);
@@ -197,17 +210,43 @@ describe('S1-02: owner order reads are tenant-scoped', () => {
     expect(await getTodayCancelledOrders()).toEqual([]);
   });
 
-  it('keeps apex owner reads on the deployment bridge (no tenant predicate)', async () => {
+  it('fails closed on apex without a bridge tenant and never queries unscoped', async () => {
     tenantMocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+    tenantMocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
+
+    expect(await getOrdersForOwner()).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(await getConfirmedOrders()).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(await getAdminOrderById(ORDER_A)).toBeNull();
+    expect(await getTodayCancelledOrders()).toEqual([]);
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('scopes apex reads to the configured deployment bridge tenant', async () => {
+    tenantMocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+    tenantMocks.resolveReadTenant.mockResolvedValue({
+      ok: true,
+      tenantId: TENANT_B,
+      source: 'bridge',
+    });
 
     const result = await getOrdersForOwner();
-
     expect(result.success).toBe(true);
     if (result.success) {
-      expect((result.data as Row[]).map((row) => row.id)).toEqual([ORDER_A, ORDER_B]);
+      expect((result.data as Row[]).map((row) => row.id)).toEqual([ORDER_B]);
     }
-    expect(filters).not.toContainEqual(
-      expect.objectContaining({ column: 'restaurant_id' })
-    );
+    expect(filters).toContainEqual({ column: 'restaurant_id', value: TENANT_B });
+
+    expect((await getConfirmedOrders()).success).toBe(true);
+    expect(filters).toContainEqual({ column: 'restaurant_id', value: TENANT_B });
+
+    expect((await getAdminOrderById(ORDER_A))).toBeNull();
+    expect((await getAdminOrderById(ORDER_B))?.id).toBe(ORDER_B);
+
+    expect((await getTodayCancelledOrders()).map((row) => row.id)).toEqual([ORDER_B]);
+    expect(filters).toContainEqual({ column: 'restaurant_id', value: TENANT_B });
   });
 });

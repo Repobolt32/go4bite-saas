@@ -9,7 +9,16 @@ vi.mock('@/lib/auth', () => ({
   verifyRiderToken: vi.fn(async () => ({ success: true, session: { id: 'rider-1' } })),
 }));
 vi.mock('@/lib/rateLimit', () => ({ rateLimit: mocks.rateLimit }));
-vi.mock('@/lib/requestTenant', () => ({ getRequestTenant: tenantMocks.getRequestTenant }));
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: tenantMocks.getRequestTenant,
+  resolveReadTenant: vi.fn(async () => {
+    const rt = await tenantMocks.getRequestTenant();
+    if (rt?.kind === 'path') {
+      return { ok: true, tenantId: rt.tenant.id, source: 'path' };
+    }
+    return { ok: false, kind: 'invalid-slug', error: 'Unknown restaurant' };
+  }),
+}));
 
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { getOrderReturnOtp, verifyReturnHandbackOtp } from '@/app/actions/returnOtpActions';

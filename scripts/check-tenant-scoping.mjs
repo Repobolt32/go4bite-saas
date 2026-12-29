@@ -8,6 +8,7 @@ import {
   runMembershipReadGate,
   runReservedSlugGate,
 } from './lib/s4-gates.mjs';
+import { runS5TenantHelperGate } from './lib/s5-gates.mjs';
 
 const root = process.cwd();
 
@@ -342,6 +343,11 @@ check('S4-10: cross-tenant membership reads are confined to the auth allowlist',
 check('S4-10: /platform is in the single reserved-slug definition', () => {
   const offenders = runReservedSlugGate(root);
   assert.deepEqual(offenders, [], `reserved-slug violations: ${offenders.join(', ')}`);
+});
+
+check('S5-01: admin/owner tenant reads require a non-null tenant and unconditional tenant filtering', () => {
+  const offenders = runS5TenantHelperGate(root);
+  assert.deepEqual(offenders, [], `S5-01 tenant-read violations: ${offenders.join(', ')}`);
 });
 
 if (failures.length > 0) {

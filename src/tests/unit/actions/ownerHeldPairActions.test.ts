@@ -19,6 +19,15 @@ vi.mock('@/lib/auth', () => ({
   verifyAdminSession: mocks.mockVerifyAdminSession,
 }));
 
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => ({
+    kind: 'path',
+    tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+  })),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: 'tenant-1', source: 'path' })),
+  resolveOrderTenant: vi.fn(async () => ({ tenantId: 'tenant-1', source: 'path' })),
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
@@ -108,14 +117,16 @@ const activeRiderRow = {
   rider_memberships: [{ id: 'membership-1', restaurant_id: 'tenant-1', status: 'active' }],
 };
 
-// held solos: select → in → not → is → is (promise)
+// held solos: select → eq(restaurant_id) → in → not → is → is → is (promise)
 const heldChain = (data: unknown) => ({
   select: () => ({
-    in: () => ({
-      not: () => ({
-        is: () => ({
+    eq: () => ({
+      in: () => ({
+        not: () => ({
           is: () => ({
-            is: () => Promise.resolve({ data, error: null }),
+            is: () => ({
+              is: () => Promise.resolve({ data, error: null }),
+            }),
           }),
         }),
       }),

@@ -6,7 +6,10 @@ const { refund, fetchPayment, fetchMultipleRefund } = vi.hoisted(() => ({
   fetchMultipleRefund: vi.fn(async () => ({ items: [] as Array<{ status?: string; amount?: number }> })),
 }));
 
-const requestTenant = vi.hoisted(() => ({ getRequestTenant: vi.fn() }));
+const requestTenant = vi.hoisted(() => ({
+  getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
+}));
 
 const orderSingle = vi.fn();
 const orderUpdate = vi.fn();
@@ -14,7 +17,10 @@ const orderUpdateFilter = vi.fn();
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: vi.fn(async () => ({ success: true })) }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
-vi.mock('@/lib/requestTenant', () => ({ getRequestTenant: requestTenant.getRequestTenant }));
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: requestTenant.getRequestTenant,
+  resolveReadTenant: requestTenant.resolveReadTenant,
+}));
 vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: () => ({ lat: 24.79, lng: 85.01 }),
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
@@ -60,6 +66,11 @@ const ORDER = '22222222-2222-4222-8222-222222222222';
 beforeEach(() => {
   vi.clearAllMocks();
   requestTenant.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+  requestTenant.resolveReadTenant.mockResolvedValue({
+    ok: true,
+    tenantId: 't',
+    source: 'path',
+  });
   orderSingle.mockResolvedValue({
     data: { id: 'o1', payment_status: 'paid', razorpay_payment_id: 'pay_1', restaurant_id: 't' },
     error: null,
@@ -207,10 +218,12 @@ describe('initiateRefund amount override', () => {
 });
 
 describe('initiateRefund path-tenant scope (S1 review #5)', () => {
-  const pathTenant = { kind: 'path' as const, tenant: { id: 'tenant-a' } as never };
-
   it('refuses an order belonging to another tenant without calling the provider', async () => {
-    requestTenant.getRequestTenant.mockResolvedValue(pathTenant);
+    requestTenant.resolveReadTenant.mockResolvedValueOnce({
+      ok: true,
+      tenantId: 'tenant-a',
+      source: 'path',
+    });
     // beforeEach order belongs to restaurant_id 't', not 'tenant-a'.
     const res = await initiateRefund(ORDER);
 
@@ -218,8 +231,12 @@ describe('initiateRefund path-tenant scope (S1 review #5)', () => {
     expect(refund).not.toHaveBeenCalled();
   });
 
-  it('refunds its own tenant order', async () => {
-    requestTenant.getRequestTenant.mockResolvedValue(pathTenant);
+  it('refunds its own path tenant order', async () => {
+    requestTenant.resolveReadTenant.mockResolvedValueOnce({
+      ok: true,
+      tenantId: 'tenant-a',
+      source: 'path',
+    });
     orderSingle.mockResolvedValueOnce({
       data: { id: 'o1', payment_status: 'paid', razorpay_payment_id: 'pay_1', restaurant_id: 'tenant-a' },
       error: null,
@@ -233,11 +250,48 @@ describe('initiateRefund path-tenant scope (S1 review #5)', () => {
   });
 
   it('fails closed when a slug is present but cannot be resolved', async () => {
-    requestTenant.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+    requestTenant.resolveReadTenant.mockResolvedValueOnce({
+      ok: false,
+      kind: 'invalid-slug',
+      error: 'Unknown restaurant',
+    });
 
     const res = await initiateRefund(ORDER);
 
     expect(res).toEqual({ success: false, error: 'Unknown restaurant' });
     expect(refund).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on apex without a bridge tenant before reading the order', async () => {
+    requestTenant.resolveReadTenant.mockResolvedValueOnce({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
+    orderSingle.mockClear();
+
+    const res = await initiateRefund(ORDER);
+
+    expect(res).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(orderSingle).not.toHaveBeenCalled();
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it('scopes apex refunds to the configured deployment bridge tenant', async () => {
+    requestTenant.resolveReadTenant.mockResolvedValueOnce({
+      ok: true,
+      tenantId: 'bridge-a',
+      source: 'bridge',
+    });
+    orderSingle.mockResolvedValueOnce({
+      data: { id: 'o1', payment_status: 'paid', razorpay_payment_id: 'pay_1', restaurant_id: 'bridge-a' },
+      error: null,
+    });
+
+    const res = await initiateRefund(ORDER, 100);
+
+    expect(res.success).toBe(true);
+    expect(orderUpdateFilter).toHaveBeenCalledWith('restaurant_id', 'bridge-a');
+    expect(refund).toHaveBeenCalledWith('pay_1', expect.objectContaining({ amount: 10000 }));
   });
 });

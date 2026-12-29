@@ -4,7 +4,7 @@ import { render } from '@testing-library/react';
 const mocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
   getTenantSlugFromHeaders: vi.fn(),
-  getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
   redirect: vi.fn(),
   from: vi.fn(),
   ownerClient: vi.fn(() => null),
@@ -14,7 +14,7 @@ vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
 vi.mock('@/lib/tenant', () => ({
   getTenantSlugFromHeaders: mocks.getTenantSlugFromHeaders,
 }));
-vi.mock('@/lib/requestTenant', () => ({ getRequestTenant: mocks.getRequestTenant }));
+vi.mock('@/lib/requestTenant', () => ({ resolveReadTenant: mocks.resolveReadTenant }));
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock('@/components/owner/OwnerDashboardClient', () => ({ default: mocks.ownerClient }));
@@ -87,8 +87,9 @@ function capturedProps() {
 }
 
 const PATH_TENANT = {
-  kind: 'path' as const,
-  tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+  ok: true as const,
+  tenantId: 'tenant-1',
+  source: 'path' as const,
 };
 
 describe('/admin/orders page data loader', () => {
@@ -104,8 +105,8 @@ describe('/admin/orders page data loader', () => {
     mocks.getTenantSlugFromHeaders.mockResolvedValue(null);
     mocks.verifyAdminSession.mockReset();
     mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
-    mocks.getRequestTenant.mockReset();
-    mocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+    mocks.resolveReadTenant.mockReset();
+    mocks.resolveReadTenant.mockResolvedValue(PATH_TENANT);
     mocks.from.mockReset();
     mocks.ownerClient.mockClear();
   });
@@ -123,7 +124,7 @@ describe('/admin/orders page data loader', () => {
     ).rejects.toThrow('NEXT_REDIRECT:/admin/login');
 
     expect(mocks.redirect).toHaveBeenCalledWith('/admin/login');
-    expect(mocks.getRequestTenant).not.toHaveBeenCalled();
+    expect(mocks.resolveReadTenant).not.toHaveBeenCalled();
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
@@ -173,7 +174,7 @@ describe('/admin/orders page data loader', () => {
 
     await flushMicrotasks();
     expect(mocks.from).not.toHaveBeenCalled();
-    expect(mocks.getRequestTenant).not.toHaveBeenCalled();
+    expect(mocks.resolveReadTenant).not.toHaveBeenCalled();
 
     auth.resolve({ success: true, session: { role: 'admin' } });
     await flushUntil(() => {
@@ -207,7 +208,7 @@ describe('/admin/orders page data loader', () => {
   });
 
   it('returns tenant-scoped, ordered orders and delivery status with the DB payloads', async () => {
-    mocks.getRequestTenant.mockResolvedValue(PATH_TENANT);
+    mocks.resolveReadTenant.mockResolvedValue(PATH_TENANT);
     const rows = [
       {
         id: 'ord-delivered',
@@ -267,7 +268,11 @@ describe('/admin/orders page data loader', () => {
   });
 
   it('renders an empty order list for an invalid tenant slug without querying orders', async () => {
-    mocks.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'invalid-slug',
+      error: 'Unknown restaurant',
+    });
     mocks.from.mockImplementation((table: string) => {
       if (table !== 'app_settings') throw new Error(`Unexpected table: ${table}`);
       return createQueryRecorder({ data: { delivery_enabled: false }, error: null }).builder;
@@ -282,8 +287,54 @@ describe('/admin/orders page data loader', () => {
     expect(capturedProps().initialOnlineStatus).toBe(false);
   });
 
+  it('renders an empty order list on apex without a bridge tenant and never queries orders', async () => {
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
+    mocks.from.mockImplementation((table: string) => {
+      if (table !== 'app_settings') throw new Error(`Unexpected table: ${table}`);
+      return createQueryRecorder({ data: { delivery_enabled: true }, error: null }).builder;
+    });
+
+    const page = await AdminOrdersPage({ searchParams: Promise.resolve({}) });
+    render(page);
+
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.from).toHaveBeenCalledWith('app_settings');
+    expect(capturedProps().initialOrders).toEqual([]);
+    expect(capturedProps().initialOnlineStatus).toBe(true);
+  });
+
+  it('scopes apex orders to the configured deployment bridge tenant', async () => {
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: true,
+      tenantId: 'bridge-tenant',
+      source: 'bridge',
+    });
+    const queries = new Map<string, QueryRecorder>();
+    mocks.from.mockImplementation((table: string) => {
+      const result =
+        table === 'orders'
+          ? { data: [{ id: 'ord-bridge', order_status: 'delivered', items: '[]' }], error: null }
+          : { data: { delivery_enabled: true }, error: null };
+      const query = createQueryRecorder(result);
+      queries.set(table, query);
+      return query.builder;
+    });
+
+    const page = await AdminOrdersPage({ searchParams: Promise.resolve({}) });
+    render(page);
+
+    expect(capturedProps().initialOrders.map((order) => order.id)).toEqual(['ord-bridge']);
+    const ordersQuery = queries.get('orders');
+    expect(ordersQuery).toBeDefined();
+    expect(ordersQuery!.calls).toContainEqual(['eq', 'restaurant_id', 'bridge-tenant']);
+  });
+
   it('applies the sanitized search clause and keeps the newest-first 50-row window', async () => {
-    mocks.getRequestTenant.mockResolvedValue(PATH_TENANT);
+    mocks.resolveReadTenant.mockResolvedValue(PATH_TENANT);
     const queries = new Map<string, QueryRecorder>();
     mocks.from.mockImplementation((table: string) => {
       const result =

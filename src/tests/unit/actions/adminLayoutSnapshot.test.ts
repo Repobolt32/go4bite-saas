@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
-  getRequestTenant: vi.fn(),
+  resolveReadTenant: vi.fn(),
   from: vi.fn(),
 }));
 
@@ -12,7 +12,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 vi.mock('@/lib/requestTenant', () => ({
-  getRequestTenant: mocks.getRequestTenant,
+  resolveReadTenant: mocks.resolveReadTenant,
 }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
@@ -50,8 +50,9 @@ function makeChain<T>(resultPromise: Promise<T> | T) {
 }
 
 const PATH_TENANT = {
-  kind: 'path' as const,
-  tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+  ok: true as const,
+  tenantId: 'tenant-1',
+  source: 'path' as const,
 };
 
 describe('getAdminLayoutSnapshot', () => {
@@ -60,7 +61,7 @@ describe('getAdminLayoutSnapshot', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-18T10:00:00.000Z'));
     mocks.verifyAdminSession.mockResolvedValue({ success: true });
-    mocks.getRequestTenant.mockResolvedValue(PATH_TENANT);
+    mocks.resolveReadTenant.mockResolvedValue(PATH_TENANT);
   });
 
   afterEach(() => {
@@ -74,12 +75,29 @@ describe('getAdminLayoutSnapshot', () => {
 
     expect(res).toEqual({ success: false, error: 'Unauthorized' });
     expect(mocks.verifyAdminSession).toHaveBeenCalledTimes(1);
-    expect(mocks.getRequestTenant).not.toHaveBeenCalled();
+    expect(mocks.resolveReadTenant).not.toHaveBeenCalled();
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
   it('fails closed when the request carries an invalid tenant slug', async () => {
-    mocks.getRequestTenant.mockResolvedValue({ kind: 'invalid', error: 'Unknown restaurant' });
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'invalid-slug',
+      error: 'Unknown restaurant',
+    });
+
+    const res = await getAdminLayoutSnapshot();
+
+    expect(res).toEqual({ success: false, error: 'Unknown restaurant' });
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on apex without a bridge tenant before any database query', async () => {
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: false,
+      kind: 'no-bridge-tenant',
+      error: 'Unknown restaurant',
+    });
 
     const res = await getAdminLayoutSnapshot();
 
@@ -120,7 +138,7 @@ describe('getAdminLayoutSnapshot', () => {
     });
 
     expect(mocks.verifyAdminSession).toHaveBeenCalledTimes(1);
-    expect(mocks.getRequestTenant).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveReadTenant).toHaveBeenCalledTimes(1);
     for (const chain of ordersChains) {
       expect(chain.eq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
     }
@@ -165,25 +183,34 @@ describe('getAdminLayoutSnapshot', () => {
     expect(res.data?.failed).toBeUndefined();
   });
 
-  it('does not tenant-filter on apex requests (deployment bridge)', async () => {
-    mocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
-    const chains: ReturnType<typeof makeChain>[] = [];
+  it('scopes every order read to the configured deployment bridge tenant on apex', async () => {
+    mocks.resolveReadTenant.mockResolvedValue({
+      ok: true,
+      tenantId: 'bridge-tenant',
+      source: 'bridge',
+    });
+    const ordersChains: ReturnType<typeof makeChain>[] = [];
+    let settingsChain: ReturnType<typeof makeChain> | null = null;
     mocks.from.mockImplementation((table: string) => {
       const chain = makeChain(
         table === 'app_settings'
           ? { data: { delivery_enabled: true }, error: null }
           : { data: [], error: null },
       );
-      chains.push(chain);
+      if (table === 'app_settings') settingsChain = chain;
+      else ordersChains.push(chain);
       return chain;
     });
 
     const res = await getAdminLayoutSnapshot();
 
     expect(res.success).toBe(true);
-    for (const chain of chains) {
-      expect(chain.eq).not.toHaveBeenCalledWith('restaurant_id', expect.anything());
+    expect(ordersChains).toHaveLength(3);
+    for (const chain of ordersChains) {
+      expect(chain.eq).toHaveBeenCalledWith('restaurant_id', 'bridge-tenant');
     }
+    expect(settingsChain).not.toBeNull();
+    expect(settingsChain!.eq).not.toHaveBeenCalledWith('restaurant_id', expect.anything());
   });
 
   it('isolates section failures without dropping healthy layout sections', async () => {

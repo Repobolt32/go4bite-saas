@@ -19,6 +19,16 @@ vi.mock('next/headers', () => ({
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
+vi.mock('@/lib/requestTenant', () => ({
+  getRequestTenant: vi.fn(async () => ({ kind: 'apex' })),
+  resolveOrderTenant: vi.fn(async () => null),
+  resolveReadTenant: vi.fn(async () => ({
+    ok: true,
+    tenantId: 'resto-1',
+    source: 'path',
+  })),
+}));
+
 vi.mock('@/lib/auth', () => ({
   verifyAdminSession: vi.fn(async () => ({ success: true, session: { role: 'admin' } })),
 }));
@@ -56,8 +66,9 @@ vi.mock('razorpay', () => ({
 
 vi.mock('@/lib/supabaseAdmin', () => {
   const ordersTable = {
-    select: () => ({
-      eq: () => ({
+    select: () => {
+      const q = {
+        eq: () => q,
         single: async () => ({
           data: {
             id: ORDER,
@@ -67,8 +78,9 @@ vi.mock('@/lib/supabaseAdmin', () => {
           },
           error: null,
         }),
-      }),
-    }),
+      };
+      return q;
+    },
     update: (patch: { payment_status?: string }) => {
       const claim = patch.payment_status === 'refund_processing';
       const chain = {

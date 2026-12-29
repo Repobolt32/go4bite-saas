@@ -19,22 +19,21 @@ export interface ReadOrderPickupCodeResult {
 /**
  * Shared server-side reader for an order's active pickup code.
  * Used by both `GET /api/admin/orders/[orderId]/pickup-code` and `getOrderPickupCode`.
- * `tenantId === null` is the apex deployment bridge.
+ * The caller must resolve a concrete tenant (path, or the dev/E2E deployment
+ * bridge); both order and pickup-code reads always filter by tenant.
  */
 export async function readOrderPickupCode(
   orderId: string,
-  tenantId: string | null,
+  tenantId: string,
 ): Promise<ReadOrderPickupCodeResult> {
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
   try {
-    let orderQuery = supabaseAdmin
+    const { data: order, error: orderErr } = await supabaseAdmin
       .from('orders')
       .select('order_status, restaurant_id')
-      .eq('id', orderId);
-    if (tenantId) {
-      orderQuery = orderQuery.eq('restaurant_id', tenantId);
-    }
-    const { data: order, error: orderErr } = await orderQuery.single();
+      .eq('id', orderId)
+      .eq('restaurant_id', tenantId)
+      .single();
 
     if (orderErr || !order) return { success: false, error: 'Order not found' };
 
@@ -43,14 +42,12 @@ export async function readOrderPickupCode(
     }
 
     const readCode = async () => {
-      let codeQuery = supabaseAdmin
+      const { data, error } = await supabaseAdmin
         .from('order_pickup_codes')
         .select('code_enc, closed_at')
-        .eq('order_id', orderId);
-      if (tenantId) {
-        codeQuery = codeQuery.eq('restaurant_id', tenantId);
-      }
-      const { data, error } = await codeQuery.maybeSingle();
+        .eq('order_id', orderId)
+        .eq('restaurant_id', tenantId)
+        .maybeSingle();
       if (error) throw new Error(error.message);
       return data;
     };
@@ -59,7 +56,7 @@ export async function readOrderPickupCode(
 
     // Pre-deploy orders may not have a row; mint lazily so the owner can show it.
     if (!codeRow) {
-      const minted = await mintPickupCode(orderId, order.restaurant_id ?? null);
+      const minted = await mintPickupCode(orderId, tenantId);
       if (!minted.success) return { success: false, error: minted.error };
       codeRow = await readCode();
     }

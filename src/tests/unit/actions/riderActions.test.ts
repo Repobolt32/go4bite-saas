@@ -100,6 +100,7 @@ vi.mock('@/lib/requestTenant', () => ({
     tenant: { id: 'tenant-1', slug: 'tenant-1', name: 'Tenant 1', status: 'active' },
   })),
   resolveOrderTenant: vi.fn(async () => ({ tenantId: 'tenant-1', source: 'path' })),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: 'tenant-1', source: 'path' })),
 }));
 
 vi.mock('@/lib/distanceRoutes', () => ({

@@ -115,9 +115,9 @@ describe('ownerOrderDetailsRead', () => {
       expect(mocks.mintPickupCode).not.toHaveBeenCalled();
     });
 
-    it('omits the restaurant_id filter on the apex bridge (tenantId null) and for ready orders', async () => {
+    it('keeps the restaurant_id filter for ready orders as well', async () => {
       const orderChain = makeChain({
-        data: { order_status: 'ready', restaurant_id: 'tenant-legacy' },
+        data: { order_status: 'ready', restaurant_id: 'tenant-a' },
         error: null,
       });
       const codeChain = makeChain({
@@ -128,15 +128,11 @@ describe('ownerOrderDetailsRead', () => {
         table === 'orders' ? orderChain : codeChain,
       );
 
-      const res = await readOrderPickupCode(ORDER_ID, null);
+      const res = await readOrderPickupCode(ORDER_ID, 'tenant-a');
 
       expect(res).toEqual({ success: true, data: { code: '638291' } });
-      expect(orderChain.calls.some(([op, col]) => op === 'eq' && col === 'restaurant_id')).toBe(
-        false,
-      );
-      expect(codeChain.calls.some(([op, col]) => op === 'eq' && col === 'restaurant_id')).toBe(
-        false,
-      );
+      expect(orderChain.calls).toContainEqual(['eq', 'restaurant_id', 'tenant-a']);
+      expect(codeChain.calls).toContainEqual(['eq', 'restaurant_id', 'tenant-a']);
     });
 
     it('returns null code for non-preparing/ready statuses without reading pickup codes', async () => {

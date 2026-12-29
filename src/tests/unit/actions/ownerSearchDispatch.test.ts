@@ -10,6 +10,7 @@ const TENANT_ID = 'tenant-1';
 
 vi.mock('@/lib/requestTenant', () => ({
   getRequestTenant: vi.fn(async () => ({ kind: 'apex' })),
+  resolveReadTenant: vi.fn(async () => ({ ok: true, tenantId: TENANT_ID, source: 'path' })),
   resolveOrderTenant: vi.fn(async () => ({ tenantId: TENANT_ID, source: 'path' })),
 }));
 
@@ -58,6 +59,21 @@ const ORDER_ID = '11111111-2222-3333-4444-555555555555';
 const RIDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const BATCH_ID = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
 
+// Awaitable + chainable root for the list query
+// (select -> eq(restaurant_id) -> is -> order -> limit -> [eq | lte | or]).
+function listRoot(captured: { orClause?: string; eqArgs: unknown[][] }) {
+  return {
+    select: () => ({
+      eq: (column: string, value: unknown) => {
+        captured.eqArgs.push([column, value]);
+        return {
+          is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }),
+        };
+      },
+    }),
+  };
+}
+
 // Awaitable + chainable terminal for the list query
 // (select -> is -> order -> limit -> [eq | lte | or]).
 function listTerminal(captured: { orClause?: string; eqArgs: unknown[][] }) {
@@ -93,13 +109,12 @@ describe('getOrdersForOwner query filter', () => {
 
   it('should apply the sanitized .or() clause when a query is given', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
-    mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
-    });
+    mocks.mockFrom.mockReturnValue(listRoot(captured));
 
     const result = await getOrdersForOwner(undefined, '999 ,(744');
 
     expect(result.success).toBe(true);
+    expect(captured.eqArgs).toContainEqual(['restaurant_id', TENANT_ID]);
     // Delimiters stripped before reaching PostgREST — the clause is intact.
     expect(captured.orClause).toBe(buildOrderSearchOrClause('999 744'));
     expect(captured.orClause).not.toContain('),');
@@ -107,9 +122,7 @@ describe('getOrdersForOwner query filter', () => {
 
   it('should not add any .or() clause without a query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
-    mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
-    });
+    mocks.mockFrom.mockReturnValue(listRoot(captured));
 
     await getOrdersForOwner();
     expect(captured.orClause).toBeUndefined();
@@ -117,9 +130,7 @@ describe('getOrdersForOwner query filter', () => {
 
   it('should keep the status filter working alongside the query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
-    mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
-    });
+    mocks.mockFrom.mockReturnValue(listRoot(captured));
 
     await getOrdersForOwner('ready', '999');
     expect(captured.eqArgs).toContainEqual(['order_status', 'ready']);

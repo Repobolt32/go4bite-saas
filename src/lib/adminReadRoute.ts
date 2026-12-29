@@ -1,17 +1,18 @@
 import { NextResponse } from 'next/server';
 import { verifyAdminSession } from '@/lib/auth';
-import { getRequestTenant } from '@/lib/requestTenant';
+import { resolveReadTenant } from '@/lib/requestTenant';
 import { logger } from '@/lib/logger';
 
 /**
  * Shared guard for read-only admin API routes.
  *
- * Order of checks: admin session first, then the request tenant derived only
- * from the path (proxy-set header). A slug that cannot be resolved fails closed
- * instead of borrowing the apex deployment bridge.
+ * Order of checks: admin session first, then the shared fail-closed tenant
+ * resolution (path tenant, else the configured deployment bridge tenant,
+ * else fail closed). Neither an invalid slug nor an apex request without a
+ * bridge tenant may read across tenants.
  */
 export async function requireAdminApiScope(): Promise<
-  { ok: true; tenantId: string | null } | { ok: false; response: NextResponse }
+  { ok: true; tenantId: string } | { ok: false; response: NextResponse }
 > {
   const auth = await verifyAdminSession();
   if (!auth.success) {
@@ -21,27 +22,24 @@ export async function requireAdminApiScope(): Promise<
     };
   }
 
-  const requestTenant = await getRequestTenant();
-  if (requestTenant.kind === 'invalid') {
+  const scope = await resolveReadTenant();
+  if (!scope.ok) {
     return {
       ok: false,
       response: NextResponse.json(
-        { success: false, error: 'Unknown restaurant' },
+        { success: false, error: scope.error },
         { status: 400 },
       ),
     };
   }
 
-  return {
-    ok: true,
-    tenantId: requestTenant.kind === 'path' ? requestTenant.tenant.id : null,
-  };
+  return { ok: true, tenantId: scope.tenantId };
 }
 
 export async function handleAdminRead<T>(
   tag: string,
   failureMessage: string,
-  reader: (scope: { tenantId: string | null }) => Promise<{
+  reader: (scope: { tenantId: string }) => Promise<{
     success: boolean;
     data?: T;
     error?: string;
