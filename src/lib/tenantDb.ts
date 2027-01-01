@@ -15,6 +15,7 @@ export type TenantTable =
   | 'attributes'
   | 'categories'
   | 'customers'
+  | 'dish_ratings'
   | 'items'
   | 'menu_items'
   | 'offers'
@@ -41,6 +42,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'attributes',
   'categories',
   'customers',
+  'dish_ratings',
   'items',
   'menu_items',
   'offers',
@@ -77,6 +79,8 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  // #223: average-only dish rating aggregate (threshold applied in SQL).
+  'get_dish_rating_stats',
   // S3 recovery: OTP rows carry the issuing tenant and every RPC requires it.
   'consume_recovery_otp',
   'get_pending_recovery_otp',

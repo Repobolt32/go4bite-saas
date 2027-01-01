@@ -16,6 +16,7 @@ export default defineConfig({
     include: [
       'src/tests/unit/migrations/bootstrapReplay.test.ts',
       'src/tests/unit/migrations/orderFriendlyId.test.ts',
+      'src/tests/unit/migrations/dishRatingsTenancy.test.ts',
     ],
     exclude: [...configDefaults.exclude, '**/.worktrees/**', '**/release/**'],
   },
