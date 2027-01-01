@@ -139,6 +139,9 @@ async function main() {
   'supabase/migrations/20261227000002_settlement_breakdown_snapshots.sql',
   'supabase/migrations/20261227000003_return_pay_and_peak_pay.sql',
   'supabase/migrations/20270101000001_daily_order_friendly_id.sql',
+  'supabase/migrations/20270101001100_customer_unavailable_arrival_attempts_wait.sql',
+  'supabase/migrations/20270101001101_deliver_order_db_location_proof.sql',
+  'supabase/migrations/20270101001102_unreachable_report_seven_minute_wait.sql',
 ];
 
   // Drop old settle_rider_week if return type differed

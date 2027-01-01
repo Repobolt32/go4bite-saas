@@ -71,6 +71,11 @@ Classification:
 | `upsert_customer_from_order` | row-tenant | Trigger on `orders`; upserts the `(restaurant_id, phone)` customer of `NEW`. |
 | `verify_delivery_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
 | `verify_pickup_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
+| `close_customer_unavailable_case_on_terminal` | row-tenant | #214 AFTER trigger on `orders`; closes open cases for `NEW.id`/`NEW.restaurant_id` only. |
+| `get_customer_unavailable_case` | tenant-parameterized | #214 `p_restaurant_id` required; reads the order's report, call attempts, and alert row scoped to that tenant. |
+| `record_customer_arrival` | tenant-parameterized | #214 `p_restaurant_id` required; locks the tenant order, asserts assigned rider + active membership, pickup proof, DB-clock 60s/0.2km arrival. |
+| `record_customer_call_attempt` | tenant-parameterized | #214 `p_restaurant_id` required; appends the per-order call-attempt ledger row and mirrors legacy report timestamps. |
+| `start_customer_unavailable_wait` | tenant-parameterized | #214 `p_restaurant_id` required; one idempotent 7-minute DB-clocked wait on `order_unreachable_reports` and exception-safe urgent alert enqueue. |
 
 Related non-`SECURITY DEFINER` guard: `enforce_rider_active_cap()` is a plain
 BEFORE trigger on `orders`. S4-09 scopes its count to

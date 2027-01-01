@@ -10,6 +10,8 @@ import DeliveryConfirmationModal from './DeliveryConfirmationModal';
 import ReturnToRestaurantCard from './ReturnToRestaurantCard';
 import PickupCodeEntry from './PickupCodeDisplay';
 import UnreachableControls, { type ActiveUnreachableReport } from './UnreachableControls';
+import CustomerUnavailablePanel from './CustomerUnavailablePanel';
+import type { CustomerUnavailableCaseSummary } from '@/lib/customerUnavailable';
 import { DEFAULT_RIDER_PAYOUT, resolveOrderDisplayEarning, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
@@ -45,6 +47,14 @@ interface ActiveOrder {
   payment_method?: string | null;
   leave_at_door_enabled?: boolean | null;
   unreachable_report?: ActiveUnreachableReport | null;
+  /** #214: pickup proof, DB-recorded arrival, call ledger and wait case. */
+  pickup_otp_verified_at?: string | null;
+  customer_arrival_at?: string | null;
+  customer_arrival_lat?: number | null;
+  customer_arrival_lng?: number | null;
+  customer_call_attempt_count?: number;
+  customer_call_last_attempt_at?: string | null;
+  customer_unavailable_case?: CustomerUnavailableCaseSummary | null;
 }
 
 
@@ -62,7 +72,19 @@ interface TerminalViewProps {
   onStartRiding: (orderId: string) => void;
   onDelivered: (orderId: string, deliveryCode?: string) => Promise<{ success: boolean; error?: string }>;
   onAcceptBroadcast: () => void;
-  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
+  pendingReturns?: {
+    returnId: string;
+    orderId: string;
+    createdAt: string | null;
+    friendlyId?: string | null;
+    customerName?: string | null;
+    customerPhone?: string | null;
+    deliveryAddress?: string | null;
+    cancelledBy?: string | null;
+    cancelReason?: string | null;
+  }[];
+  /** #214: DB server clock for the wait countdown (no client-clock authority). */
+  serverNow?: string | null;
   restoLat?: number | null;
   restoLng?: number | null;
   onReturnVerified?: () => void;
@@ -73,7 +95,7 @@ interface TerminalViewProps {
 export default function TerminalView({
   riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, riderPos, actionLoading,
   onToggleOnline, onDelivered, onAcceptBroadcast,
-  pendingReturns, restoLat, restoLng, onReturnVerified, onPickupVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
+  pendingReturns, serverNow, restoLat, restoLng, onReturnVerified, onPickupVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
 }: TerminalViewProps) {
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
   const todayEarnings = stats?.todayEarnings ?? 0;
@@ -245,13 +267,15 @@ export default function TerminalView({
 
       {order.order_status === 'out_for_delivery' && (
         <>
-          <UnreachableControls
-            order={order}
-            riderId={riderId}
-            sessionToken={sessionToken}
-            survivorDelivered={survivorDelivered}
-            onRefresh={onPickupVerified ?? (() => undefined)}
-          />
+          {(Boolean(order.batch_id) || Boolean(order.unreachable_report) || order.leave_at_door_enabled) && (
+            <UnreachableControls
+              order={order}
+              riderId={riderId}
+              sessionToken={sessionToken}
+              survivorDelivered={survivorDelivered}
+              onRefresh={onPickupVerified ?? (() => undefined)}
+            />
+          )}
           {isBatch ? (
             <button
               onClick={() => setConfirmingOrderId(order.id)}
@@ -402,6 +426,19 @@ export default function TerminalView({
                     {renderPerStopNav(order, stopRank, tripStops.length)}
                   </div>
                   {renderOrderDetails(order)}
+                  {order.order_status === 'out_for_delivery' && (
+                    <CustomerUnavailablePanel
+                      orderId={order.id}
+                      riderId={riderId}
+                      sessionToken={sessionToken}
+                      serverNow={serverNow}
+                      customerPhone={order.customer_phone}
+                      arrivalAt={order.customer_arrival_at}
+                      attemptCount={order.customer_call_attempt_count}
+                      caseSummary={order.customer_unavailable_case}
+                      onRefresh={onPickupVerified}
+                    />
+                  )}
                   {renderOrderActions(order, true)}
                 </div>
               );
@@ -454,6 +491,19 @@ export default function TerminalView({
                     {renderPerStopNav(order, stopRank, 2)}
                   </div>
                   {renderOrderDetails(order)}
+                  {order.order_status === 'out_for_delivery' && (
+                    <CustomerUnavailablePanel
+                      orderId={order.id}
+                      riderId={riderId}
+                      sessionToken={sessionToken}
+                      serverNow={serverNow}
+                      customerPhone={order.customer_phone}
+                      arrivalAt={order.customer_arrival_at}
+                      attemptCount={order.customer_call_attempt_count}
+                      caseSummary={order.customer_unavailable_case}
+                      onRefresh={onPickupVerified}
+                    />
+                  )}
                   {renderOrderActions(order, true)}
                 </div>
               );
@@ -481,6 +531,19 @@ export default function TerminalView({
               </div>
 
               {renderOrderDetails(order)}
+              {order.order_status === 'out_for_delivery' && (
+                <CustomerUnavailablePanel
+                  orderId={order.id}
+                  riderId={riderId}
+                  sessionToken={sessionToken}
+                  serverNow={serverNow}
+                  customerPhone={order.customer_phone}
+                  arrivalAt={order.customer_arrival_at}
+                  attemptCount={order.customer_call_attempt_count}
+                  caseSummary={order.customer_unavailable_case}
+                  onRefresh={onPickupVerified}
+                />
+              )}
               {renderOrderActions(order)}
             </motion.div>
           ))
@@ -494,6 +557,12 @@ export default function TerminalView({
             <ReturnToRestaurantCard
               key={r.returnId}
               orderId={r.orderId}
+              friendlyId={r.friendlyId}
+              customerName={r.customerName}
+              customerPhone={r.customerPhone}
+              deliveryAddress={r.deliveryAddress}
+              cancelledBy={r.cancelledBy}
+              cancelReason={r.cancelReason}
               restoLat={restoLat ?? null}
               restoLng={restoLng ?? null}
               sessionToken={sessionToken}

@@ -21,6 +21,12 @@ import {
 } from '@/lib/tenant';
 import { getRequestTenant } from '@/lib/requestTenant';
 import { normalizeTenantSlug } from '@/lib/tenantSlug';
+import { tenantDb } from '@/lib/tenantDb';
+import {
+  toTrackerSummary,
+  type CustomerUnavailableCaseRow,
+  type CustomerUnavailableTrackerSummary,
+} from '@/lib/customerUnavailable';
 
 // BUG-064 follow-up: rate limits are scoped per (client, order) so independent
 // viewers of one shared tracking link never starve each other. The legacy
@@ -430,6 +436,8 @@ export type OrderTrackingDataResult =
       freeWindowSeconds: number;
       deliveryCode: string | null;
       viewer: 'session' | 'link';
+      /** #214 active-wait warning + truthful alert state; null when no case. */
+      customerUnavailable: CustomerUnavailableTrackerSummary | null;
     }
   | {
       success: false;
@@ -565,6 +573,23 @@ export async function getOrderTrackingData(
     };
   }
 
+  let customerUnavailable: CustomerUnavailableTrackerSummary | null = null;
+  if (orderRow.restaurant_id) {
+    try {
+      const { data: caseData } = await tenantDb(orderRow.restaurant_id).rpc(
+        'get_customer_unavailable_case',
+        { p_order_id: orderId },
+      );
+      const caseRow = (Array.isArray(caseData) ? caseData[0] : caseData) as
+        | CustomerUnavailableCaseRow
+        | null
+        | undefined;
+      customerUnavailable = toTrackerSummary(caseRow, serverNow);
+    } catch (caseErr) {
+      logger.warn('[track] customer-unavailable case read failed:', caseErr);
+    }
+  }
+
   return {
     success: true,
     order: orderRecord,
@@ -573,6 +598,7 @@ export async function getOrderTrackingData(
     freeWindowSeconds: CANCEL_FREE_WINDOW_SECONDS,
     deliveryCode,
     viewer,
+    customerUnavailable,
   };
 }
 

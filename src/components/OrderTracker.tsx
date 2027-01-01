@@ -10,6 +10,7 @@ import dynamic from 'next/dynamic';
 const LiveRiderMap = dynamic(() => import('@/components/LiveRiderMap'), { ssr: false });
 import { restaurant } from '../../config/restaurant';
 import type { CancelRefundPreview } from '@/lib/cancellation';
+import type { CustomerUnavailableTrackerSummary } from '@/lib/customerUnavailable';
 import { formatINR } from '@/lib/money';
 
 
@@ -78,6 +79,7 @@ export default function OrderTracker({
   initialDeliveryCode = null,
   createdAt = null,
   serverNow = null,
+  customerUnavailable = null,
   riderLocationProp = undefined,
   locationTsProp = undefined,
   disableInternalPolling = false,
@@ -117,6 +119,8 @@ export default function OrderTracker({
   initialDeliveryCode?: string | null;
   createdAt?: string | null;
   serverNow?: string | null;
+  /** #214: active customer-unavailable wait warning and truthful alert state. */
+  customerUnavailable?: CustomerUnavailableTrackerSummary | null;
   riderLocationProp?: { lat: number; lng: number } | null;
   locationTsProp?: string | null;
   disableInternalPolling?: boolean;
@@ -603,6 +607,52 @@ export default function OrderTracker({
         </div>
       ) : (
         <div className="relative">
+          {/* #214: active customer-unavailable wait warning. Cleared once the
+              case resolves (waitActive false), never claims the restaurant read it. */}
+          {customerUnavailable?.waitActive && (
+            <div
+              data-testid="tracker-customer-unavailable-warning"
+              role="status"
+              className="mb-8 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-amber-900"
+            >
+              <div className="flex items-start gap-3">
+                <AlertCircle size={20} className="mt-0.5 shrink-0 text-amber-500" />
+                <div className="space-y-1">
+                  <p className="text-xs font-black uppercase tracking-widest text-amber-700">
+                    Rider is trying to reach you
+                  </p>
+                  <p className="text-[11px] font-medium leading-relaxed">
+                    Your rider has arrived and is waiting. Please call the rider or contact the restaurant now.
+                  </p>
+                  {customerUnavailable.waitExpiresAt && (
+                    <p className="text-[11px] font-medium text-amber-800">
+                      Wait window ends at{' '}
+                      {new Date(customerUnavailable.waitExpiresAt).toLocaleTimeString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                        hour12: true,
+                      })}{' '}
+                      IST.
+                    </p>
+                  )}
+                  <p
+                    data-testid="tracker-customer-unavailable-alert-state"
+                    className="text-[11px] font-semibold text-amber-800"
+                  >
+                    Restaurant alert:{' '}
+                    {customerUnavailable.alertState === 'sent'
+                      ? 'sent'
+                      : customerUnavailable.alertState === 'queued'
+                        ? 'queued to send'
+                        : 'not sent'}
+                    .
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ETA Display Box */}
           {status === 'out_for_delivery' && etaMinutesProp != null && !isRapidoDelivery && (
             <motion.div
