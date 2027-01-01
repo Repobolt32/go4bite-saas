@@ -1,10 +1,37 @@
-# Current work — updated 2026-12-27
+# Current work — updated 2027-01-01
 
 Read this before exploring or continuing implementation. It is the cached answer to
 "where are we?", so a fresh session does not need to re-derive it from `git log`,
 `gh issue list`, and the spec. Update it at the end of each batch.
 
 ## Now
+
+- **Spec #193 — shipping 14 of 23 tickets on `feat/batch1-parity-owner-orders`
+  (PR #225, 2027-01-01):**
+  - Included: Batch 1 (#194, #197, #198, #200) plus #202 (automatic ready-only
+    batching core), #203 (per-parcel pickup dispatch, pickup issue recovery,
+    batch-safe cancellation), #205 (per-tenant batching switch + cap 1/2), #210
+    (penalty carry-forward debt balance), #214 (customer-unavailable 7-minute
+    DB-clocked wait, call attempts, location proof), #216 (private evidence
+    bucket, owner review, retention cron), #218 (visiting card + report date
+    range), #219 (tracker overhaul + poll reliability + slim Deliver tap), #222
+    (60 s stationary heartbeat JS + Android), #223 (tenant-scoped dish ratings
+    aggregate). 17 additive migrations (`20270101000001`–`20270101001800`), all
+    registered; approval-gated files untouched; no files deleted.
+  - Batch gate passed on tip `d9a2a76`: `npm run lint` (0 errors, 7 pre-existing
+    warnings), `npm run typecheck`, touched unit tests (109 files / 1545 tests
+    with `--pool forks` for jsdom isolation), `npm run test:db` (10 files /
+    71 tests), `npm run build`, `npm run verify:static`, `npm run verify:scheduler`.
+    Stale expectations in `hunt022-023.test.ts` and `bootstrapReplay.test.ts`
+    updated for #205 switch fields, #214 delivery location proof and #210
+    non-negative cash settlement.
+  - **Deferred (9 open tickets, not closed by PR #225):** #206 (destructive manual
+    batching retirement — owner confirmation required), #207/#208/#209 (batch
+    holds, guards/UI, alerts/cron), #211 (immutable earnings ledger Phase 1 —
+    committed `321324c` on `ticket/211-settlement-ledger`, unmerged), #212/#213
+    (debt surfaces, rider lock, adjustment ledger), #217 (customer-unavailable
+    guarded declaration + money path), #221 (single rider auth verification —
+    approval-gated `src/lib/auth.ts`, owner confirmation required).
 
 - **Batch 1 owner-orders parity (#193: #194, #197, #198, #200) — branch
   `feat/batch1-parity-owner-orders` (2027-01-01):**
