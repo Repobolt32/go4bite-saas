@@ -72,6 +72,11 @@ Classification:
 | `verify_delivery_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
 | `verify_pickup_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
 | `accept_second_order_batch_v2` | tenant-parameterized | Ticket #202: `p_restaurant_id` required first arg; every order, batch, rejection and payout-settings lookup carries `restaurant_id = p_restaurant_id`, rider must be an active member at the tenant, and capacity counts only `(restaurant_id, rider_id)`. Ticket #205: reads per-tenant `restaurant_settings_v2.batching_enabled` under the existing `FOR SHARE` tenant settings-row lock (missing row = enabled) and refuses `batching_disabled` before any writes. Execute granted to `service_role` only. |
+| `close_customer_unavailable_case_on_terminal` | row-tenant | #214 AFTER trigger on `orders`; closes open cases for `NEW.id`/`NEW.restaurant_id` only. |
+| `get_customer_unavailable_case` | tenant-parameterized | #214 `p_restaurant_id` required; reads the order's report, call attempts, and alert row scoped to that tenant. |
+| `record_customer_arrival` | tenant-parameterized | #214 `p_restaurant_id` required; locks the tenant order, asserts assigned rider + active membership, pickup proof, DB-clock 60s/0.2km arrival. |
+| `record_customer_call_attempt` | tenant-parameterized | #214 `p_restaurant_id` required; appends the per-order call-attempt ledger row and mirrors legacy report timestamps. |
+| `start_customer_unavailable_wait` | tenant-parameterized | #214 `p_restaurant_id` required; one idempotent 7-minute DB-clocked wait on `order_unreachable_reports` and exception-safe urgent alert enqueue. |
 
 Related non-`SECURITY DEFINER` guard: `enforce_rider_active_cap()` is a plain
 BEFORE trigger on `orders`. S4-09 scopes its count to

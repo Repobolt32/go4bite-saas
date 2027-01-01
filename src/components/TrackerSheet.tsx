@@ -77,7 +77,8 @@ export default function TrackerSheet({
     }
   }, [expandOnKey]);
 
-  const collapseOffset = viewportH > 0 ? Math.max(0, Math.round(viewportH * (EXPAND_RATIO - PEEK_RATIO))) : 0;
+  const peekRatio = expandOnKey === 'out_for_delivery' || expandOnKey === 'ready' ? 0.54 : PEEK_RATIO;
+  const collapseOffset = viewportH > 0 ? Math.max(0, Math.round(viewportH * (EXPAND_RATIO - peekRatio))) : 0;
   const sheetHeight = viewportH > 0 ? Math.round(viewportH * EXPAND_RATIO) : 0;
 
   const handleDragEnd = (_e: unknown, info: PanInfo) => {

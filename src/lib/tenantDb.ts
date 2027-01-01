@@ -23,6 +23,7 @@ export type TenantTable =
   | 'order_items'
   | 'order_pickup_codes'
   | 'order_returns'
+  | 'order_unreachable_call_attempts'
   | 'order_unreachable_reports'
   | 'orders'
   | 'payments'
@@ -52,6 +53,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'order_pickup_codes',
   'order_daily_counters',
   'order_returns',
+  'order_unreachable_call_attempts',
   'order_unreachable_reports',
   'orders',
   'payments',
@@ -94,7 +96,9 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'issue_recovery_otp',
   'mark_customer_reached',
   'open_unreachable_report',
+  'record_customer_arrival',
   'record_customer_call',
+  'record_customer_call_attempt',
   'record_pickup_code_failure',
   'record_recovery_otp_failure',
   'record_rider_location',
@@ -102,6 +106,7 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'redeem_rider_join_code',
   'resolve_customer_unreachable',
   'settle_rider_week',
+  'start_customer_unavailable_wait',
   'verify_delivery_code',
   'verify_pickup_code',
 ]);

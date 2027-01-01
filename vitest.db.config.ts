@@ -16,10 +16,12 @@ export default defineConfig({
     include: [
       'src/tests/unit/migrations/bootstrapReplay.test.ts',
       'src/tests/unit/migrations/orderFriendlyId.test.ts',
+      'src/tests/unit/migrations/customerUnavailableWait.test.ts',
       'src/tests/unit/migrations/automaticBatchAcceptance.test.ts',
       'src/tests/unit/migrations/batchingSwitch.test.ts',
       'src/tests/unit/migrations/penaltyCarryForward.test.ts',
       'src/tests/unit/migrations/dishRatingsTenancy.test.ts',
+
     ],
     exclude: [...configDefaults.exclude, '**/.worktrees/**', '**/release/**'],
   },

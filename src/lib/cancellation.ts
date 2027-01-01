@@ -206,6 +206,12 @@ export interface CancellationRefund {
 export interface CancelRefundPreview extends CancellationRefund {
   stage: CancelStage;
   totalAmount: number;
+  /** Optional itemised bill fields for the pre-cancel confirmation sheet. */
+  itemsSubtotal?: number;
+  discountAmount?: number;
+  deliveryFee?: number;
+  taxEnabled?: boolean;
+  taxRate?: number;
 }
 
 function resolveAppliedFee(

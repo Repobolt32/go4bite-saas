@@ -72,6 +72,8 @@ Add the following variables to your deployment environment (e.g. Vercel Project 
 | `WHATSAPP_ACCESS_TOKEN` | When enabled | — | Meta System-User permanent bearer token. |
 | `WHATSAPP_TEMPLATE_NAME` | When enabled | `order_confirmation` | Name of the approved utility template. |
 | `WHATSAPP_TEMPLATE_LANG` | When enabled | `en` | Language code of the approved template. |
+| `WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_NAME` | For urgent alert | — | Meta Utility template for the #214 customer-unavailable restaurant alert (body `{{1}}` first name, `{{2}}` order ref). Allow lead time for template approval. |
+| `WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_LANG` | No | `en` | Language for the urgent alert template. |
 | `WHATSAPP_GRAPH_VERSION` | No | `v23.0` | Meta Graph API version. |
 | `WHATSAPP_API_BASE_URL` | No | `https://graph.facebook.com` | Base URL for Graph API calls. |
 | `NEXT_PUBLIC_RESTO_APP_URL` | Yes | `NEXT_PUBLIC_ALLOWED_ORIGINS` | Absolute public domain for generating `/t/{token}` links. |
@@ -88,6 +90,23 @@ Confirmation messages are processed through two complimentary layers:
    - On **Vercel Hobby**: Configured in `vercel.json` at `0 4 * * *` (daily safety sweep).
    - On **Vercel Pro**: Can be tuned to `*/2 * * * *` (every 2 minutes) if faster retries of transient failures are required.
    - Protected by `CRON_SECRET` authorization header and heartbeats recorded to `public.cron_heartbeats`.
+
+
+### Urgent customer-unavailable alert (#214)
+
+Starting the 7-minute customer-unavailable wait enqueues one outbox row with
+`event_type = 'customer_unavailable_alert'` and triggers an immediate
+non-blocking dispatch kick via `after()` (daily cron remains the fallback). It
+does not need a tracking URL. Dispatch is tenant-aware: it requires an active
+tenant, customer WhatsApp consent (`whatsapp_opt_in`; withdrawn consent skips),
+and an alert template. A tenant may override the env default through
+`restaurant_settings_v2.customer_unavailable_alert_template_name` /
+`customer_unavailable_alert_template_lang`. If no alert template is configured
+the row fails visibly naming
+`WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_NAME`; transport/template config
+missing fails closed without claiming. The rider panel and tracker show
+`sent` / `queued` / `not sent` truthfully and never claim the restaurant read
+the alert.
 
 ---
 

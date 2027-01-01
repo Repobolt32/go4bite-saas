@@ -12,8 +12,12 @@ import {
  * rules at the RPC/action boundary.
  */
 
-/** The v1 wait starts at the first recorded call and is not owner-tunable. */
-export const UNREACHABLE_WAIT_MINUTES = 5;
+/**
+ * #214: the customer-unavailable wait is a fixed seven minutes (previously
+ * five), anchored on when the rider starts the wait (arrival + >=1 call).
+ * Not owner-tunable. Kept as the legacy export for existing callers.
+ */
+export const UNREACHABLE_WAIT_MINUTES = 7;
 
 /** Same pin tolerance and fix age as the existing delivery proof. */
 export const UNREACHABLE_ARRIVAL_TOLERANCE_KM = 0.2;
@@ -53,7 +57,7 @@ export function isUnreachableReportKind(value: unknown): value is UnreachableRep
   return value === 'unreachable' || value === 'refused';
 }
 
-/** The fixed five-minute wait, anchored on the first call tap. */
+/** The fixed seven-minute wait, anchored on the wait start (previously five). */
 export function computeUnreachableDeadline(
   firstCallAt: Date | string,
   waitMinutes: number = UNREACHABLE_WAIT_MINUTES,
