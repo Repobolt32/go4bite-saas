@@ -3013,6 +3013,8 @@ export interface OpenUnreachableReport {
   reportedAt: string | null;
   retryCallAt: string | null;
   cancelDueAt: string | null;
+  waitStartedAt?: string | null;
+  waitExpiresAt?: string | null;
   leaveAtDoorAuthorizedAt: string | null;
   batchId: string | null;
   batchIndex: number | null;
@@ -3042,7 +3044,7 @@ export async function getOpenUnreachableReports(): Promise<{
   const { data: reportRows, error } = await tenantDb(tenantId)
     .select(
       'order_unreachable_reports',
-      'id, order_id, rider_id, report_kind, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at, batch_id, batch_index',
+      'id, order_id, rider_id, report_kind, first_call_at, reported_at, retry_call_at, cancel_due_at, wait_started_at, wait_expires_at, leave_at_door_authorized_at, batch_id, batch_index',
     )
     .eq('status', 'open')
     .not('reported_at', 'is', null)
@@ -3084,6 +3086,8 @@ export async function getOpenUnreachableReports(): Promise<{
         reportedAt: (r.reported_at as string | null) ?? null,
         retryCallAt: (r.retry_call_at as string | null) ?? null,
         cancelDueAt: (r.cancel_due_at as string | null) ?? null,
+        waitStartedAt: (r.wait_started_at as string | null) ?? null,
+        waitExpiresAt: (r.wait_expires_at as string | null) ?? null,
         leaveAtDoorAuthorizedAt: (r.leave_at_door_authorized_at as string | null) ?? null,
         batchId: (r.batch_id as string | null) ?? null,
         batchIndex: (r.batch_index as number | null) ?? null,

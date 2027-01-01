@@ -144,6 +144,7 @@ async function main() {
   'supabase/migrations/20270101001100_customer_unavailable_arrival_attempts_wait.sql',
   'supabase/migrations/20270101001101_deliver_order_db_location_proof.sql',
   'supabase/migrations/20270101001102_unreachable_report_seven_minute_wait.sql',
+  'supabase/migrations/20270101001200_customer_unavailable_evidence.sql',
   'supabase/migrations/20270101001800_dish_ratings_tenancy.sql',
 ];
 

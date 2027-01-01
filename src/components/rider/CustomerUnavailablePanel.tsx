@@ -5,7 +5,9 @@ import { AlertCircle, CheckCircle, Clock, Phone } from 'lucide-react';
 import {
   recordCustomerArrival,
   recordCustomerCallAttempt,
+  getRiderCustomerUnavailableEvidenceUrl,
   startCustomerUnavailableWait,
+  uploadCustomerUnavailableEvidence,
 } from '@/app/actions/riderActions';
 import type { CustomerUnavailableCaseSummary } from '@/lib/customerUnavailable';
 
@@ -62,6 +64,11 @@ export default function CustomerUnavailablePanel({
   const [error, setError] = useState<string | null>(null);
   const [problemOpen, setProblemOpen] = useState(false);
   const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
+  const [evidenceAvailable, setEvidenceAvailable] = useState<boolean>(
+    Boolean(caseSummaryProp?.evidence_available),
+  );
+  const [evidenceUrl, setEvidenceUrl] = useState<string | null>(null);
   const offsetRef = useRef<number>(0);
 
   useEffect(() => {
@@ -74,6 +81,7 @@ export default function CustomerUnavailablePanel({
 
   useEffect(() => {
     setCaseSummary(caseSummaryProp ?? null);
+    setEvidenceAvailable(Boolean(caseSummaryProp?.evidence_available));
   }, [caseSummaryProp]);
 
   useEffect(() => {
@@ -134,6 +142,49 @@ export default function CustomerUnavailablePanel({
         setBusy(null);
       }
     })();
+  };
+
+  const handleEvidenceUpload = async () => {
+    if (busy || !evidenceFile) return;
+    setBusy('evidence');
+    setError(null);
+    try {
+      const formData = new FormData();
+      formData.set('sessionToken', sessionToken);
+      formData.set('orderId', orderId);
+      formData.set('riderId', riderId);
+      formData.set('file', evidenceFile);
+      const res = await uploadCustomerUnavailableEvidence(formData);
+      if (!res.success) {
+        setError(res.error || 'Could not upload evidence.');
+        return;
+      }
+      setEvidenceAvailable(true);
+      setEvidenceFile(null);
+      onRefresh?.();
+    } catch {
+      setError('Could not upload evidence. Please try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleEvidenceView = async () => {
+    if (busy) return;
+    setBusy('evidence-view');
+    setError(null);
+    try {
+      const res = await getRiderCustomerUnavailableEvidenceUrl(sessionToken, orderId);
+      if (!res.success || !res.data) {
+        setError(res.error || 'Evidence not available');
+        return;
+      }
+      setEvidenceUrl(res.data.url);
+    } catch {
+      setError('Evidence not available');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handleStartWait = async () => {
@@ -297,9 +348,72 @@ export default function CustomerUnavailablePanel({
       )}
 
       {caseSummary && waitActive && waitElapsed && (
-        <p data-testid={`customer-wait-elapsed-${orderId}`} className="text-[11px] text-[#9C9C9C]">
-          Wait complete. Keep trying to reach the customer or contact the restaurant.
-        </p>
+        <div className="space-y-2">
+          <p data-testid={`customer-wait-elapsed-${orderId}`} className="text-[11px] text-[#9C9C9C]">
+            Wait complete. Keep trying to reach the customer or contact the restaurant.
+          </p>
+          <div
+            data-testid={`customer-evidence-${orderId}`}
+            className="rounded-xl bg-[#252525] border border-[#363636] p-3 space-y-2"
+          >
+            <p className="text-xs font-semibold text-white">Call-history screenshot</p>
+            <p className="text-[11px] text-[#9C9C9C]">
+              Upload a cropped screenshot of the call history. Required before declaring the customer
+              unavailable.
+            </p>
+            {caseSummary.evidence_purged ? (
+              <p data-testid={`customer-evidence-purged-${orderId}`} className="text-[11px] text-[#9C9C9C]">
+                Evidence was purged after resolution.
+              </p>
+            ) : evidenceAvailable ? (
+              <div className="space-y-2">
+                <p data-testid={`customer-evidence-uploaded-${orderId}`} className="text-[11px] text-[#3AB757] font-semibold">
+                  Evidence uploaded
+                </p>
+                {evidenceUrl ? (
+                  <a
+                    href={evidenceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid={`customer-evidence-link-${orderId}`}
+                    className="block text-[11px] text-[#3AB757] font-bold underline"
+                  >
+                    View evidence screenshot (signed link expires in 60s)
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`customer-evidence-view-btn-${orderId}`}
+                    onClick={() => void handleEvidenceView()}
+                    disabled={busy !== null}
+                    className="w-full py-2 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-white rounded-lg text-[11px] font-semibold disabled:opacity-50"
+                  >
+                    {busy === 'evidence-view' ? 'Loading evidence…' : 'View uploaded screenshot'}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/avif"
+                  data-testid={`customer-evidence-input-${orderId}`}
+                  onChange={(e) => setEvidenceFile(e.target.files?.[0] ?? null)}
+                  className="w-full text-[11px] text-[#9C9C9C]"
+                />
+                <button
+                  type="button"
+                  data-testid={`customer-evidence-upload-btn-${orderId}`}
+                  onClick={() => void handleEvidenceUpload()}
+                  disabled={busy !== null || !evidenceFile}
+                  className="w-full py-2 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-white rounded-lg text-[11px] font-semibold uppercase tracking-wider disabled:opacity-50"
+                >
+                  {busy === 'evidence' ? 'Uploading…' : 'Upload evidence'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {declared && (
