@@ -324,6 +324,17 @@ function OrderCardInner({
           />
         )}
 
+        {order.order_status === 'preparing' && order.pickup_issue_at && (
+          <div
+            data-testid="pickup-issue-label"
+            role="status"
+            className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex items-center gap-2 text-xs font-semibold text-amber-800"
+          >
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>Pickup issue — confirm readiness</span>
+          </div>
+        )}
+
         {/* Inline dispatch failure (replaces alert() — visible on a busy screen) */}
         {dispatchError && (
           <div className="rounded-2xl border border-red-200 bg-red-50 p-3">

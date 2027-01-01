@@ -49,7 +49,7 @@ import { tenantDb } from '@/lib/tenantDb';
 import { initiateRefund } from './ownerActions';
 import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { executeRefund } from '@/lib/refundExecution';
-import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
+import { dissolveBatchForOrder } from '@/lib/batchDissolution';
 import { buildDeliveryCode } from '@/lib/deliveryCode';
 import { COD_DISABLED_ERROR, PREPAID_ONLY_ERROR } from '@/lib/unreachable';
 
@@ -1464,24 +1464,30 @@ export async function cancelOrder(orderId: string, reason?: string) {
       void closePickupCode(orderId, 'cancelled', 'customer');
     }
 
-    // S2-10: a pre-dispatch cancellation (stage 2, rider assigned but not
-    // dispatched) dissolves the pair. The survivor returns to solo pay/ETA.
-    // A stage-3 cancellation changes nothing: the trip is already committed.
+    // BF-01 / #203: cancelling one stop must never strand the survivor on a
+    // batch that can no longer be dispatched. Use the guarded update's returned
+    // batch_id so an automatic acceptance that raced this cancel is still
+    // separated; the helper is idempotent pre- and post-pickup. A real cleanup
+    // failure only warns — the cancel itself is already committed.
     let batchDissolveWarning: string | null = null;
-    if (stage === 2 && order.batch_id) {
+    const batchIdAfterCancel =
+      'batch_id' in (updatedOrder as Record<string, unknown>)
+        ? (updatedOrder as { batch_id?: string | null }).batch_id
+        : order.batch_id;
+    if (batchIdAfterCancel) {
       if (!order.restaurant_id) {
         batchDissolveWarning =
-          'Order cancelled, but the batch could not be dissolved because the order has no restaurant. Contact support.';
+          'Order cancelled, but the other stop in its batch could not be released — contact support if it stays stuck.';
       } else {
-        const dissolution = await dissolveBatchOnPreDispatchCancel({
-          batchId: order.batch_id,
-          cancelledOrderId: orderId,
-          restaurantId: order.restaurant_id,
-        });
+        const dissolution = await dissolveBatchForOrder(
+          orderId,
+          batchIdAfterCancel,
+          order.restaurant_id,
+        );
         if (!dissolution.success) {
-          logger.error(`[cancelOrder] Batch dissolution failed for order ${orderId}:`, dissolution.error);
+          logger.error(`[cancelOrder] Batch cleanup failed for order ${orderId}:`, dissolution.error);
           batchDissolveWarning =
-            'Order cancelled, but the paired batch could not be restored. Contact support to fix the rider pay/ETA.';
+            'Order cancelled, but the other stop in its batch could not be released — contact support if it stays stuck.';
         }
       }
     }

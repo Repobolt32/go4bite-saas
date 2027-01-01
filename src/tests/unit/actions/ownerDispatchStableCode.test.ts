@@ -48,12 +48,18 @@ vi.mock('@/lib/distanceRoutes', () => ({
   getGoogleMapsTripRouteData: vi.fn(),
 }));
 
+vi.mock('@/lib/batchDissolution', () => ({
+  dissolveBatchForOrder: vi.fn(async () => ({ success: true })),
+  isInvalidPrePickupBatch: vi.fn(async () => false),
+  soloMetricsForInvalidPrePickupBatch: vi.fn(async () => null),
+}));
+
 import { dispatchOrder } from '@/app/actions/ownerActions';
 
-/** Helper: RPC returns dispatched=true for all provided ids */
+/** Helper: RPC returns dispatched=true for the given ids */
 function makeRpcSuccess(ids: string[]) {
   mocks.mockRpc.mockResolvedValue({
-    data: ids.map((id) => ({ order_id: id, dispatched: true })),
+    data: ids.map((id) => ({ order_id: id, dispatched: true, reason: 'dispatched' })),
     error: null,
   });
 }
@@ -88,30 +94,19 @@ function buildFromMock(opts: {
         return {
           select: () => ({
             eq: () => ({
-              single: () =>
-                Promise.resolve({
-                  data: { id: ORDER_A, order_status: 'ready', rider_id: opts.riderId, batch_id: opts.batchId, restaurant_id: TENANT_ID },
-                  error: null,
-                }),
-            }),
-          }),
-        } as never;
-      }
-      if (ordersCallIdx === 2 && opts.batchId) {
-        // sibling fetch
-        return {
-          select: () => ({
-            eq: () => ({
-              neq: () => ({
-                single: () =>
-                  Promise.resolve({ data: { id: opts.siblingId ?? ORDER_B, order_status: 'ready', restaurant_id: TENANT_ID }, error: null }),
+              eq: () => ({
+                maybeSingle: () =>
+                  Promise.resolve({
+                    data: { id: ORDER_A, order_status: 'ready', rider_id: opts.riderId, batch_id: opts.batchId, restaurant_id: TENANT_ID },
+                    error: null,
+                  }),
               }),
             }),
           }),
         } as never;
       }
       return {
-        select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }),
+        select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }) }) }),
       } as never;
     }
 
@@ -147,27 +142,27 @@ function buildFromMock(opts: {
   });
 }
 
-describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
+describe('dispatchOrder → dispatch_order_pickup RPC (per parcel, stable code)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true });
   });
 
-  it('rider-assigned dispatch → calls dispatch_pickup_order RPC with order id', async () => {
+  it('rider-assigned dispatch → calls dispatch_order_pickup RPC with selected order id', async () => {
     buildFromMock({ riderId: RIDER_ID, batchId: null, hasCodeRow: true });
     makeRpcSuccess([ORDER_A]);
 
     const res = await dispatchOrder(ORDER_A);
     expect(res.success).toBe(true);
 
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
       p_restaurant_id: TENANT_ID,
-      p_order_ids: [ORDER_A],
+      p_order_id: ORDER_A,
       p_dispatched_by: 'owner',
     });
   });
 
-  it('riderless dispatch → calls dispatch_pickup_order RPC; dispatchedVia=owner', async () => {
+  it('riderless dispatch → calls dispatch_order_pickup RPC; dispatchedVia=owner', async () => {
     buildFromMock({ riderId: null, batchId: null, hasCodeRow: true });
     makeRpcSuccess([ORDER_A]);
 
@@ -175,9 +170,9 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
     expect(res.success).toBe(true);
     expect((res as { dispatchedVia?: string }).dispatchedVia).toBe('owner');
 
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
       p_restaurant_id: TENANT_ID,
-      p_order_ids: [ORDER_A],
+      p_order_id: ORDER_A,
       p_dispatched_by: 'owner',
     });
   });
@@ -185,7 +180,7 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
   it('not-ready order (dispatched=false) → error, no revalidate', async () => {
     buildFromMock({ riderId: RIDER_ID, batchId: null, hasCodeRow: true });
     mocks.mockRpc.mockResolvedValue({
-      data: [{ order_id: ORDER_A, dispatched: false }],
+      data: [{ order_id: ORDER_A, dispatched: false, reason: 'invalid_state' }],
       error: null,
     });
 
@@ -218,16 +213,32 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
     expect(upsertCalls.length).toBeGreaterThan(0);
   });
 
-  it('batch dispatch → both stops sent to dispatch_pickup_order', async () => {
+  it('batch dispatch → only the selected parcel is sent to dispatch_order_pickup', async () => {
     buildFromMock({ riderId: RIDER_ID, batchId: 'batch-1', siblingId: ORDER_B, hasCodeRow: true });
-    makeRpcSuccess([ORDER_A, ORDER_B]);
+    makeRpcSuccess([ORDER_A]);
 
     const res = await dispatchOrder(ORDER_A);
     expect(res.success).toBe(true);
 
-    const rpcCall = mocks.mockRpc.mock.calls[0];
-    expect(rpcCall[0]).toBe('dispatch_pickup_order');
-    expect(rpcCall[1].p_order_ids).toEqual(expect.arrayContaining([ORDER_A, ORDER_B]));
+    expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+      p_restaurant_id: TENANT_ID,
+      p_order_id: ORDER_A,
+      p_dispatched_by: 'owner',
+    });
+    expect(mocks.mockEnsureRoute).toHaveBeenCalledWith(ORDER_A);
+    expect(mocks.mockEnsureRoute).not.toHaveBeenCalledWith(ORDER_B);
+  });
+
+  it('empty RPC result → error, no revalidate', async () => {
+    buildFromMock({ riderId: RIDER_ID, batchId: null, hasCodeRow: true });
+    mocks.mockRpc.mockResolvedValue({ data: [], error: null });
+
+    const { revalidatePath } = await import('next/cache');
+    const res = await dispatchOrder(ORDER_A);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/not ready/i);
+    expect(vi.mocked(revalidatePath)).not.toHaveBeenCalled();
   });
 
   it('is idempotent on retry once the order is already out for delivery', async () => {
@@ -236,17 +247,19 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
       return {
         select: () => ({
           eq: () => ({
-            single: () =>
-              Promise.resolve({
-                data: {
-                  id: ORDER_A,
-                  order_status: 'out_for_delivery',
-                  rider_id: RIDER_ID,
-                  batch_id: null,
-                  restaurant_id: TENANT_ID,
-                },
-                error: null,
-              }),
+            eq: () => ({
+              maybeSingle: () =>
+                Promise.resolve({
+                  data: {
+                    id: ORDER_A,
+                    order_status: 'out_for_delivery',
+                    rider_id: RIDER_ID,
+                    batch_id: null,
+                    restaurant_id: TENANT_ID,
+                  },
+                  error: null,
+                }),
+            }),
           }),
         }),
       } as never;
@@ -264,17 +277,19 @@ describe('dispatchOrder → dispatch_pickup_order RPC (stable code)', () => {
       return {
         select: () => ({
           eq: () => ({
-            single: () =>
-              Promise.resolve({
-                data: {
-                  id: ORDER_A,
-                  order_status: 'ready',
-                  rider_id: RIDER_ID,
-                  batch_id: null,
-                  restaurant_id: 'other-tenant',
-                },
-                error: null,
-              }),
+            eq: () => ({
+              maybeSingle: () =>
+                Promise.resolve({
+                  data: {
+                    id: ORDER_A,
+                    order_status: 'ready',
+                    rider_id: RIDER_ID,
+                    batch_id: null,
+                    restaurant_id: 'other-tenant',
+                  },
+                  error: null,
+                }),
+            }),
           }),
         }),
       } as never;

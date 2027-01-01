@@ -6,7 +6,7 @@ const scheduleRiderOrderPush = vi.fn();
 vi.mock('@/lib/riderPush', () => ({ scheduleRiderOrderPush: (...a: unknown[]) => scheduleRiderOrderPush(...(a as [])) }));
 
 vi.mock('@/lib/auth', () => ({
-  verifyAdminSession: vi.fn(async () => ({ success: true })),
+  verifyAdminSession: vi.fn(async () => ({ success: true, session: { role: 'admin', tenantId: '11111111-1111-4111-8111-111111111111' } })),
 }));
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: vi.fn() } }));
 vi.mock('@/lib/tenant', () => ({

@@ -63,6 +63,8 @@ interface ActiveOrder {
   rider_accepted_at?: string | null;
   delivery_code_required?: boolean | null;
   pickup_otp_verified_at?: string | null;
+  rider_started_at?: string | null;
+  pickup_issue_at?: string | null;
   customer_arrival_at?: string | null;
   customer_arrival_lat?: number | null;
   customer_arrival_lng?: number | null;
@@ -80,8 +82,7 @@ interface PendingReturnItem {
   customerPhone?: string | null;
   deliveryAddress?: string | null;
   cancelledBy?: string | null;
-  cancelReason?: string | null;
-}
+  cancelReason?: string | null;}
 
 // BUG-011 (c): the rider session JWT lives ONLY in an httpOnly cookie (set by
 // loginRider). No session helper writes to localStorage anymore — the token is
@@ -839,6 +840,7 @@ export default function RiderDashboardPage() {
           restoLng={restoCoords.lng}
           onReturnVerified={handleReturnVerified}
           onPickupVerified={handlePickupVerified}
+          onPickupIssueReported={handlePickupVerified}
         />
       ) : activeTab === 'earnings' ? (
         <EarningsView

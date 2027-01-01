@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Power, TrendingUp, ShoppingBag, Route, Navigation, CheckCircle, AlertCircle,
@@ -15,7 +16,8 @@ import type { CustomerUnavailableCaseSummary } from '@/lib/customerUnavailable';
 import { DEFAULT_RIDER_PAYOUT, resolveOrderDisplayEarning, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
-import { haversineKm, type LatLng } from '@/lib/batch';
+import type { LatLng } from '@/lib/batch';
+import { reportPickupIssue } from '@/app/actions/riderActions';
 
 
 
@@ -49,13 +51,14 @@ interface ActiveOrder {
   unreachable_report?: ActiveUnreachableReport | null;
   /** #214: pickup proof, DB-recorded arrival, call ledger and wait case. */
   pickup_otp_verified_at?: string | null;
+  rider_started_at?: string | null;
+  pickup_issue_at?: string | null;
   customer_arrival_at?: string | null;
   customer_arrival_lat?: number | null;
   customer_arrival_lng?: number | null;
   customer_call_attempt_count?: number;
   customer_call_last_attempt_at?: string | null;
-  customer_unavailable_case?: CustomerUnavailableCaseSummary | null;
-}
+  customer_unavailable_case?: CustomerUnavailableCaseSummary | null;}
 
 
 interface TerminalViewProps {
@@ -89,15 +92,50 @@ interface TerminalViewProps {
   restoLng?: number | null;
   onReturnVerified?: () => void;
   onPickupVerified?: () => void;
+  onPickupIssueReported?: () => void;
   payoutConfig?: RiderPayoutConfig;
 }
 
 export default function TerminalView({
-  riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, riderPos, actionLoading,
+  riderId, sessionToken, isOnline, geoError, stats, activeOrder, activeOrders, actionLoading,
   onToggleOnline, onDelivered, onAcceptBroadcast,
-  pendingReturns, serverNow, restoLat, restoLng, onReturnVerified, onPickupVerified, payoutConfig = DEFAULT_RIDER_PAYOUT,
-}: TerminalViewProps) {
+  pendingReturns, serverNow, restoLat, restoLng, onReturnVerified, onPickupVerified, onPickupIssueReported, payoutConfig = DEFAULT_RIDER_PAYOUT,}: TerminalViewProps) {
+  const router = useRouter();
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
+  const [reportingIssueId, setReportingIssueId] = useState<string | null>(null);
+  const [pickupIssueError, setPickupIssueError] = useState<{ orderId: string; message: string } | null>(null);
+
+  const canReportPickupIssue = (order: ActiveOrder): boolean =>
+    order.order_status === 'ready' &&
+    order.pickup_otp_verified_at == null &&
+    order.rider_started_at == null &&
+    order.pickup_issue_at == null;
+
+  const handleReportPickupIssue = async (orderId: string) => {
+    if (reportingIssueId) return;
+    setReportingIssueId(orderId);
+    setPickupIssueError(null);
+    try {
+      const res = await reportPickupIssue(sessionToken, orderId, riderId);
+      if (!res.success) {
+        setPickupIssueError({
+          orderId,
+          message: res.error ?? 'Could not report pickup issue.',
+        });
+        if (res.refresh) router.refresh();
+        return;
+      }
+      onPickupIssueReported?.();
+      router.refresh();
+    } catch {
+      setPickupIssueError({
+        orderId,
+        message: 'Could not report pickup issue. Try again.',
+      });
+    } finally {
+      setReportingIssueId(null);
+    }
+  };
   const todayEarnings = stats?.todayEarnings ?? 0;
   const todayOrders = stats?.todayDeliveries ?? 0;
   const todayDistance = stats?.todayDistanceKm ?? 0;
@@ -160,29 +198,13 @@ export default function TerminalView({
     : '#';
   const hasPairOutForDelivery = isUnbatchedPair && pairStops.some((s) => s.order_status === 'out_for_delivery');
 
-  // Display-only sort: nearest-to-rider stop renders first, while Stop labels
-  // and the combined nav URL stay bound to the true delivery sequence
-  // (batch_index / rider_accepted_at). No position yet → sequence order.
-  const hasRiderPos = riderPos != null
-    && typeof riderPos.lat === 'number' && Number.isFinite(riderPos.lat)
-    && typeof riderPos.lng === 'number' && Number.isFinite(riderPos.lng);
-
-  const byDistanceToRider = (a: ActiveOrder, b: ActiveOrder): number => {
-    if (!hasRiderPos) return 0;
-    if (a.lat == null || a.lng == null) return 1;
-    if (b.lat == null || b.lng == null) return -1;
-    return haversineKm(riderPos!, { lat: a.lat, lng: a.lng })
-      - haversineKm(riderPos!, { lat: b.lat, lng: b.lng });
-  };
-
+  // Stop order is authoritative trip sequence (batch_index / rider_accepted_at),
+  // never proximity: pickup and delivery actions follow the stored sequence.
   const buildStopRanks = (stops: ActiveOrder[]): Map<string, number> =>
     new Map(stops.map((o, idx) => [o.id, idx + 1]));
 
   const batchStopRanks = buildStopRanks(tripStops);
   const pairStopRanks = buildStopRanks(pairStops);
-
-  const displayStops = (stops: ActiveOrder[]): ActiveOrder[] =>
-    hasRiderPos ? [...stops].sort(byDistanceToRider) : stops;
 
   const firstBatchStop = isBatchTrip
     ? tripStops.find((s) => s.batch_index === 1)
@@ -197,8 +219,8 @@ export default function TerminalView({
     ? tripStops.find((s) => s.batch_index === 2)?.order_status === 'delivered'
     : false;
 
-  const batchDisplayStops = isBatchTrip ? displayStops(tripStops) : [];
-  const pairDisplayStops = isUnbatchedPair ? displayStops(pairStops) : [];
+  const batchDisplayStops = isBatchTrip ? tripStops : [];
+  const pairDisplayStops = isUnbatchedPair ? pairStops : [];
 
   const renderPerStopNav = (order: ActiveOrder, stopRank: number, totalStops: number) => {
     if (order.lat == null || order.lng == null) return null;
@@ -263,6 +285,25 @@ export default function TerminalView({
           orderStatus={order.order_status}
           onPickupVerified={onPickupVerified}
         />
+      )}
+
+      {canReportPickupIssue(order) && (
+        <div className="mt-3 space-y-2">
+          <button
+            type="button"
+            data-testid={`report-pickup-issue-${order.id}`}
+            onClick={() => void handleReportPickupIssue(order.id)}
+            disabled={actionLoading || reportingIssueId === order.id}
+            className="w-full py-3 bg-[#252525] border border-[#363636] hover:bg-[#2C2C2C] text-[#E23744] rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+          >
+            <AlertCircle size={16} /> {reportingIssueId === order.id ? 'Reporting…' : 'Cannot collect'}
+          </button>
+          {pickupIssueError?.orderId === order.id && (
+            <p role="alert" className="text-[11px] text-red-400">
+              {pickupIssueError.message}
+            </p>
+          )}
+        </div>
       )}
 
       {order.order_status === 'out_for_delivery' && (

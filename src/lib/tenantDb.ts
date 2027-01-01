@@ -80,6 +80,18 @@ export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 // S1-01: order creation takes the server tenant as p_restaurant_id. S2-01 adds
 // the rider membership/join-code RPCs; later S2 tickets add their own.
 const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
+  // Ticket #203: per-parcel pickup/dispatch, pickup-issue recovery,
+  // batch-safe cancellation and legacy invalid-batch normalization.
+  'cancel_order_batch_cleanup',
+  'cancel_order_batch_cleanup_v2',
+  'dispatch_order_pickup',
+  'dispatch_order_pickup_v2',
+  'normalize_invalid_prepickup_batch',
+  'normalize_invalid_prepickup_batch_v2',
+  'report_pickup_issue',
+  'report_pickup_issue_v2',
+  'verify_order_pickup_code',
+  'verify_order_pickup_code_v2',
   // Ticket #202: automatic second-order batching acceptance.
   'accept_second_order_batch_v2',
   // #216: customer-unavailable evidence + dispute RPCs.

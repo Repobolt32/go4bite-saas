@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
   executeRefund: vi.fn(),
   closePickupCode: vi.fn(),
-  dissolveBatchOnPreDispatchCancel: vi.fn(),
+  dissolveBatchForOrder: vi.fn(),
+  isInvalidPrePickupBatch: vi.fn(),
+  soloMetricsForInvalidPrePickupBatch: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
@@ -36,7 +38,11 @@ vi.mock('@/lib/pickupCode', () => ({
   closePickupCode: mocks.closePickupCode,
 }));
 
-vi.mock('@/lib/batchDissolution', () => ({ dissolveBatchOnPreDispatchCancel: mocks.dissolveBatchOnPreDispatchCancel }));
+vi.mock('@/lib/batchDissolution', () => ({
+  dissolveBatchForOrder: mocks.dissolveBatchForOrder,
+  isInvalidPrePickupBatch: mocks.isInvalidPrePickupBatch,
+  soloMetricsForInvalidPrePickupBatch: mocks.soloMetricsForInvalidPrePickupBatch,
+}));
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
@@ -441,12 +447,10 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
       error: null,
     });
-    mocks.dissolveBatchOnPreDispatchCancel.mockResolvedValue({ success: true, survivorId: 'survivor' });
+    mocks.dissolveBatchForOrder.mockResolvedValue({ success: true });
 
     expect((await cancelOrderByOwner(ORDER_ID, 'Oven broke')).success).toBe(true);
-    expect(mocks.dissolveBatchOnPreDispatchCancel).toHaveBeenCalledWith({
-      batchId: 'batch-1', cancelledOrderId: ORDER_ID, restaurantId: 'tenant-1',
-    });
+    expect(mocks.dissolveBatchForOrder).toHaveBeenCalledWith(ORDER_ID, 'batch-1', 'tenant-1');
   });
 
   it('surfaces a batch cleanup failure while still cancelling and refunding the order', async () => {
@@ -454,7 +458,7 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
       error: null,
     });
-    mocks.dissolveBatchOnPreDispatchCancel.mockResolvedValue({ success: false, error: 'Survivor update failed' });
+    mocks.dissolveBatchForOrder.mockResolvedValue({ success: false, error: 'Survivor update failed' });
 
     const result = await cancelOrderByOwner(ORDER_ID, 'Oven broke');
     expect(result).toMatchObject({

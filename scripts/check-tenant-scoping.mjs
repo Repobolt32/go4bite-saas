@@ -73,6 +73,18 @@ const RIDER_RPC_SURFACE = /rider|membership|pickup|deliver|dispatch|settle|locat
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
 // later S1/S2 ticket adds its tenant-aware RPC here.
 const TENANT_RPCS = [
+  // Ticket #203: per-parcel pickup/dispatch, pickup-issue recovery,
+  // batch-safe cancellation and legacy invalid-batch normalization.
+  'cancel_order_batch_cleanup',
+  'cancel_order_batch_cleanup_v2',
+  'dispatch_order_pickup',
+  'dispatch_order_pickup_v2',
+  'normalize_invalid_prepickup_batch',
+  'normalize_invalid_prepickup_batch_v2',
+  'report_pickup_issue',
+  'report_pickup_issue_v2',
+  'verify_order_pickup_code',
+  'verify_order_pickup_code_v2',
   // Ticket #202: automatic second-order batching acceptance.
   'accept_second_order_batch_v2',
   'allocate_order_invoice_number',
