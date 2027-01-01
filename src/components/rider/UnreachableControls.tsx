@@ -48,8 +48,9 @@ function secondsUntil(iso: string | null): number | null {
 
 /**
  * S3 rider controls: an audited call tap, a separate unreachable/refused
- * report, reached, the batch retry, and leave-at-door. The five-minute wait and
- * owner actions are rendered from the active-order payload (one round trip).
+ * report, reached, the batch retry, and leave-at-door. #214 retired the automatic
+ * time-based cancel: elapsed waits no longer cancel the order; the restaurant
+ * reviews the case. Kept for batch/refused/leave-at-door legacy paths.
  */
 export default function UnreachableControls({
   order,
@@ -167,7 +168,7 @@ export default function UnreachableControls({
                   ? `Waiting for the customer · ${Math.floor(remaining / 60)}:${String(
                       remaining % 60,
                     ).padStart(2, '0')}`
-                  : 'Wait elapsed — the order will cancel automatically.'
+                  : 'Wait elapsed — the restaurant will review this order.'
                 : isBatchFirstStop
                   ? 'Continue to stop 2 first. Retry stop 1 afterwards.'
                   : 'Reported. The restaurant has been notified.'}

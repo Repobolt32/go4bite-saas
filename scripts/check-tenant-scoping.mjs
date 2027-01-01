@@ -30,7 +30,8 @@ const TENANT_TABLES = [
   'order_items',
   'order_pickup_codes',
   'order_returns',
-  // S3 customer-unreachable: the report row is tenant-owned.
+  // S3/#214 customer-unavailable: reports and the call-attempt ledger are tenant-owned.
+  'order_unreachable_call_attempts',
   'order_unreachable_reports',
   'orders',
   'payments',
@@ -50,6 +51,8 @@ const TENANT_TABLES = [
   'restaurant_members',
   'taxes',
   'variations',
+  // #216: customer-unavailable alert rows are tenant-owned.
+  'whatsapp_outbox',
 ];
 
 // The auth module's switcher and password-change revocation read an account's
@@ -85,6 +88,8 @@ const TENANT_RPCS = [
   // Ticket #202: automatic second-order batching acceptance.
   'accept_second_order_batch_v2',
   'allocate_order_invoice_number',
+  // #216: customer-unavailable evidence + dispute RPCs.
+  'attach_customer_unavailable_evidence',
   // S4-08: webhook replay ledger keyed (restaurant_id, event_id).
   'claim_webhook_event',
   'finalize_webhook_event',
@@ -95,19 +100,26 @@ const TENANT_RPCS = [
   'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  'get_customer_unavailable_case',
   'get_dish_rating_stats',
   'get_pending_recovery_otp',
   'issue_recovery_otp',
+  'list_expired_customer_unavailable_evidence',
   'mark_customer_reached',
+  'mark_customer_unavailable_evidence_purged',
   'open_unreachable_report',
+  'record_customer_arrival',
   'record_customer_call',
+  'record_customer_call_attempt',
   'record_pickup_code_failure',
   'record_recovery_otp_failure',
   'record_rider_location',
   'record_unreachable_retry',
   'redeem_rider_join_code',
   'resolve_customer_unreachable',
+  'set_customer_unavailable_dispute',
   'settle_rider_week',
+  'start_customer_unavailable_wait',
   'verify_delivery_code',
   'verify_pickup_code',
 ];

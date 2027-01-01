@@ -82,6 +82,11 @@ describe('getCancelPreview', () => {
       foodGst: 23.81,
       cancellationFee: 0,
       totalAmount: 545,
+      itemsSubtotal: 500,
+      discountAmount: 0,
+      deliveryFee: 45,
+      taxEnabled: true,
+      taxRate: 5,
     });
   });
 
@@ -98,6 +103,11 @@ describe('getCancelPreview', () => {
       foodGst: 23.81,
       cancellationFee: 0,
       totalAmount: 545,
+      itemsSubtotal: 500,
+      discountAmount: 0,
+      deliveryFee: 45,
+      taxEnabled: true,
+      taxRate: 5,
     });
   });
 
@@ -145,6 +155,11 @@ describe('getCancelPreview', () => {
       foodGst: 10,
       cancellationFee: 0,
       totalAmount: 250,
+      itemsSubtotal: 200,
+      discountAmount: 0,
+      deliveryFee: 40,
+      taxEnabled: true,
+      taxRate: 5,
     });
     const profileCalls = mocks.from.mock.calls.filter((t: string) => t[0] === 'restaurant_profile');
     expect(profileCalls.length).toBe(0);
@@ -170,6 +185,11 @@ describe('getCancelPreview', () => {
       foodGst: 10,
       cancellationFee: 0,
       totalAmount: 250,
+      itemsSubtotal: 200,
+      discountAmount: 0,
+      deliveryFee: 40,
+      taxEnabled: true,
+      taxRate: 5,
     });
     const profileCalls = mocks.from.mock.calls.filter((t: string) => t[0] === 'restaurant_profile');
     expect(profileCalls.length).toBe(0);

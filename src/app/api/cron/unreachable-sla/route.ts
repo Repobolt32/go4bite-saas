@@ -6,9 +6,11 @@ import { recordCronHeartbeat } from '@/lib/cronHeartbeat';
 export const dynamic = 'force-dynamic';
 
 /**
- * S3: finalize customer-unreachable reports whose five-minute wait has elapsed.
- * The sweep is tenant-enumerating, tenant-scoped, and idempotent; it also closes
- * stale open reports whose order is no longer out for delivery.
+ * #214: stale-case sweep for customer-unavailable reports. The 7-minute wait
+ * no longer auto-cancels the order by time (declaration/refund is a guarded
+ * rider/owner action in #217); this sweep is tenant-enumerating,
+ * tenant-scoped, and idempotent and closes only reports whose order is no
+ * longer out for delivery, without moving money.
  */
 export async function GET(req: NextRequest) {
   const auth = checkCronAuth(req);

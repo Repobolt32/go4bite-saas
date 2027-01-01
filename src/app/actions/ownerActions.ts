@@ -39,6 +39,7 @@ import { closePickupCode, mintPickupCode } from '@/lib/pickupCode';
 import { readOrderPickupCode, readRiderInfoById } from '@/lib/ownerOrderDetailsRead';
 import { pickActiveRiderMembership } from '@/lib/riderMembership';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
+import { batchingEnabledFromRow } from '@/lib/batchingConfig';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
 import {
   computeSettlementBreakdown,
@@ -168,7 +169,7 @@ export async function getRestaurantSettings() {
       ? tenantDb(requestTenant.tenant.id)
           .select(
             'restaurant_settings_v2',
-            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
+            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount, batching_enabled, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
           )
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -192,12 +193,15 @@ export async function getRestaurantSettings() {
     peak_pay_start?: string | null;
     peak_pay_end?: string | null;
     peak_pay_amount?: number | null;
+    batching_enabled?: boolean | null;
     open_time?: string | null;
     close_time?: string | null;
     prep_time_minutes?: number | null;
     cod_enabled?: boolean | null;
     leave_at_door_enabled?: boolean | null;
   } | null;
+
+  const batchingEnabled = batchingEnabledFromRow(v2);
 
   const data = v2
     ? {
@@ -214,13 +218,15 @@ export async function getRestaurantSettings() {
         peak_pay_start: v2.peak_pay_start,
         peak_pay_end: v2.peak_pay_end,
         peak_pay_amount: v2.peak_pay_amount,
+        batching_enabled: batchingEnabled,
+        batchingEnabled,
         open_time: v2.open_time,
         close_time: v2.close_time,
         prep_time_minutes: v2.prep_time_minutes,
         cod_enabled: v2.cod_enabled,
         leave_at_door_enabled: v2.leave_at_door_enabled,
       }
-    : singletonRes.data;
+    : { ...singletonRes.data, batching_enabled: batchingEnabled, batchingEnabled };
 
   return { success: true, data };
 }
@@ -2125,6 +2131,48 @@ export async function updatePeakPaySettings(input: {
   };
 }
 
+/**
+ * #205: persist the owner's per-tenant Automatic batching switch. The flag is
+ * stored on the tenant's `restaurant_settings_v2` row via `tenantDb` and never
+ * on the deployment-global `app_settings` row. When off, riders take one order
+ * at a time; existing batches continue.
+ */
+export async function updateBatchingEnabled(
+  enabled: boolean,
+): Promise<
+  | { success: true; data: { enabled: boolean } }
+  | { success: false; error: string }
+> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  if (typeof enabled !== 'boolean') {
+    return { success: false, error: 'Automatic batching toggle must be enabled or disabled.' };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      batching_enabled: enabled,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error('Failed to save automatic batching setting:', error);
+    return { success: false, error: 'Failed to save automatic batching setting' };
+  }
+  revalidateTag('settings', { expire: 0 });
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/rider/dashboard');
+  return { success: true, data: { enabled } };
+}
+
 export async function updateMinOrderAmount(minAmount: number) {
   return updateNumericRestaurantSetting(
     'min_order_amount',
@@ -3052,6 +3100,8 @@ export interface OpenUnreachableReport {
   reportedAt: string | null;
   retryCallAt: string | null;
   cancelDueAt: string | null;
+  waitStartedAt?: string | null;
+  waitExpiresAt?: string | null;
   leaveAtDoorAuthorizedAt: string | null;
   batchId: string | null;
   batchIndex: number | null;
@@ -3081,7 +3131,7 @@ export async function getOpenUnreachableReports(): Promise<{
   const { data: reportRows, error } = await tenantDb(tenantId)
     .select(
       'order_unreachable_reports',
-      'id, order_id, rider_id, report_kind, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at, batch_id, batch_index',
+      'id, order_id, rider_id, report_kind, first_call_at, reported_at, retry_call_at, cancel_due_at, wait_started_at, wait_expires_at, leave_at_door_authorized_at, batch_id, batch_index',
     )
     .eq('status', 'open')
     .not('reported_at', 'is', null)
@@ -3123,6 +3173,8 @@ export async function getOpenUnreachableReports(): Promise<{
         reportedAt: (r.reported_at as string | null) ?? null,
         retryCallAt: (r.retry_call_at as string | null) ?? null,
         cancelDueAt: (r.cancel_due_at as string | null) ?? null,
+        waitStartedAt: (r.wait_started_at as string | null) ?? null,
+        waitExpiresAt: (r.wait_expires_at as string | null) ?? null,
         leaveAtDoorAuthorizedAt: (r.leave_at_door_authorized_at as string | null) ?? null,
         batchId: (r.batch_id as string | null) ?? null,
         batchIndex: (r.batch_index as number | null) ?? null,

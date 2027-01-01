@@ -87,6 +87,12 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
   }),
 }));
 
+vi.mock('@/lib/batchingConfig', () => ({
+  isAutomaticBatchingEnabled: vi.fn().mockResolvedValue(true),
+  batchingEnabledFromRow: vi.fn().mockReturnValue(true),
+  DEFAULT_BATCHING_ENABLED: true,
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
@@ -3073,7 +3079,8 @@ in: () => ({
                 {
                   id: VALID_ORDER_ID,
                   friendly_id: 'F-1',
-                  order_status: 'preparing',
+                  order_status: 'out_for_delivery',
+                  pickup_otp_verified_at: '2027-01-01T10:00:00.000Z',
                   customer_name: 'Asha',
                   customer_phone: '9876543210',
                   delivery_address: '12 Test Street',

@@ -4,9 +4,16 @@ import { useState } from 'react';
 import { Undo2, Navigation, CheckCircle } from 'lucide-react';
 import { buildGoogleMapsDirUrl } from '@/lib/navigation';
 import { verifyReturnHandbackOtp } from '@/app/actions/returnOtpActions';
+import RiderCustomerUnavailableCaseCard from './RiderCustomerUnavailableCaseCard';
 
 interface ReturnToRestaurantCardProps {
   orderId: string;
+  friendlyId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  deliveryAddress?: string | null;
+  cancelledBy?: string | null;
+  cancelReason?: string | null;
   restoLat: number | null;
   restoLng: number | null;
   sessionToken: string;
@@ -19,6 +26,12 @@ interface ReturnToRestaurantCardProps {
  */
 export default function ReturnToRestaurantCard({
   orderId,
+  friendlyId,
+  customerName,
+  customerPhone,
+  deliveryAddress,
+  cancelledBy,
+  cancelReason,
   restoLat,
   restoLng,
   sessionToken,
@@ -59,10 +72,40 @@ export default function ReturnToRestaurantCard({
         <div>
           <h4 className="text-sm font-semibold tracking-wide text-white">Return to restaurant</h4>
           <p className="text-xs font-medium text-[#9C9C9C] tracking-wide mt-0.5">
-            Order cancelled after pickup — hand the food back.
+            {cancelledBy === 'customer_unreachable' || cancelReason === 'customer_unavailable'
+              ? 'Customer unavailable — hand the food back.'
+              : 'Order cancelled after pickup — hand the food back.'}
           </p>
         </div>
       </div>
+
+      {(friendlyId || customerName || customerPhone || deliveryAddress) && (
+        <div
+          data-testid={`return-customer-info-${orderId}`}
+          className="mb-4 rounded-xl bg-[#252525] border border-[#363636] p-3 space-y-1 text-xs"
+        >
+          {friendlyId && (
+            <p className="text-[#9C9C9C] font-medium">Order #{friendlyId}</p>
+          )}
+          {customerName && <p className="text-white font-semibold">{customerName}</p>}
+          {customerPhone && (
+            <a
+              href={`tel:${customerPhone}`}
+              data-testid={`return-customer-phone-${orderId}`}
+              className="text-[#3AB757] font-bold hover:underline"
+            >
+              {customerPhone}
+            </a>
+          )}
+          {deliveryAddress && (
+            <p className="text-[#9C9C9C] leading-relaxed">{deliveryAddress}</p>
+          )}
+        </div>
+      )}
+      {(cancelledBy === 'customer_unreachable' || cancelReason === 'customer_unavailable') && (
+        <RiderCustomerUnavailableCaseCard orderId={orderId} sessionToken={sessionToken} />
+      )}
+
       <a
         href={href}
         target="_blank"

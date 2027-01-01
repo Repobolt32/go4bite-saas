@@ -23,6 +23,7 @@ export type TenantTable =
   | 'order_items'
   | 'order_pickup_codes'
   | 'order_returns'
+  | 'order_unreachable_call_attempts'
   | 'order_unreachable_reports'
   | 'orders'
   | 'payments'
@@ -36,7 +37,8 @@ export type TenantTable =
   | 'rider_offer_rejections'
   | 'rider_settlements'
   | 'taxes'
-  | 'variations';
+  | 'variations'
+  | 'whatsapp_outbox';
 
 export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'addon_groups',
@@ -52,6 +54,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'order_pickup_codes',
   'order_daily_counters',
   'order_returns',
+  'order_unreachable_call_attempts',
   'order_unreachable_reports',
   'orders',
   'payments',
@@ -67,6 +70,8 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'rider_settlements',
   'taxes',
   'variations',
+  // #216: customer-unavailable alert rows are tenant-owned.
+  'whatsapp_outbox',
 ]);
 
 export type TenantInsert<T extends TenantTable> = Tables[T]['Insert'];
@@ -89,6 +94,8 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'verify_order_pickup_code_v2',
   // Ticket #202: automatic second-order batching acceptance.
   'accept_second_order_batch_v2',
+  // #216: customer-unavailable evidence + dispute RPCs.
+  'attach_customer_unavailable_evidence',
   // S4-08: the webhook replay ledger is keyed (restaurant_id, event_id).
   'claim_webhook_event',
   'finalize_webhook_event',
@@ -104,16 +111,22 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'consume_recovery_otp',
   'get_pending_recovery_otp',
   'issue_recovery_otp',
+  'list_expired_customer_unavailable_evidence',
   'mark_customer_reached',
+  'mark_customer_unavailable_evidence_purged',
   'open_unreachable_report',
+  'record_customer_arrival',
   'record_customer_call',
+  'record_customer_call_attempt',
   'record_pickup_code_failure',
   'record_recovery_otp_failure',
   'record_rider_location',
   'record_unreachable_retry',
   'redeem_rider_join_code',
   'resolve_customer_unreachable',
+  'set_customer_unavailable_dispute',
   'settle_rider_week',
+  'start_customer_unavailable_wait',
   'verify_delivery_code',
   'verify_pickup_code',
 ]);

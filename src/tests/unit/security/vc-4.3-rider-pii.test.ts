@@ -21,6 +21,14 @@ vi.mock('@/lib/restoCoordinates', () => ({
   getRestoCoordinates: vi.fn().mockReturnValue({ lat: 12.92, lng: 77.62 }),
 }));
 
+vi.mock('@/lib/batchingConfig', () => ({
+  isAutomaticBatchingEnabled: vi.fn().mockResolvedValue(true),
+  batchingEnabledFromRow: vi.fn().mockReturnValue(true),
+  DEFAULT_BATCHING_ENABLED: true,
+}));
+
+import { getOffersForRider } from '@/app/actions/riderActions.server';
+
 describe('VC-4.3: Rider PII Over-collection in getOffersForRider', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -101,8 +109,6 @@ describe('VC-4.3: Rider PII Over-collection in getOffersForRider', () => {
   });
 
   it('projects only offer-card allowlist fields and strips all customer PII pre-acceptance', async () => {
-    const { getOffersForRider } = await import('@/app/actions/riderActions.server');
-
     const res = await getOffersForRider('valid-token');
 
     expect(res.success).toBe(true);
