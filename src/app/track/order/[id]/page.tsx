@@ -9,6 +9,7 @@ import OrderTracker from '@/components/OrderTracker';
 import TrackerSheet from '@/components/TrackerSheet';
 import type { OrderRecord } from '@/types/orders';
 import type { CancelRefundPreview } from '@/lib/cancellation';
+import type { CustomerUnavailableTrackerSummary } from '@/lib/customerUnavailable';
 import { ReceiptText, ChevronLeft } from 'lucide-react';
 import Link from 'next/link';
 import { logger } from '@/lib/logger';
@@ -28,6 +29,7 @@ export default function SingleOrderPage() {
   const [etaMinutes, setEtaMinutes] = useState<number | null>(null);
   const [freeWindowSeconds, setFreeWindowSeconds] = useState<number>(30);
   const [deliveryCode, setDeliveryCode] = useState<string | null>(null);
+  const [customerUnavailable, setCustomerUnavailable] = useState<CustomerUnavailableTrackerSummary | null>(null);
   const [cancelPreview, setCancelPreview] = useState<CancelRefundPreview | null>(null);
   const [bgPortalNode, setBgPortalNode] = useState<HTMLDivElement | null>(null);
 
@@ -75,6 +77,7 @@ export default function SingleOrderPage() {
         setEtaMinutes(result.order.eta_minutes ?? null);
         setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
         setDeliveryCode(result.deliveryCode ?? null);
+        setCustomerUnavailable(result.customerUnavailable ?? null);
         setLoadError(false);
         setLoading(false);
         return 'ok';
@@ -150,6 +153,7 @@ export default function SingleOrderPage() {
           setEtaMinutes(result.order.eta_minutes ?? null);
           setFreeWindowSeconds(result.freeWindowSeconds ?? 30);
           setDeliveryCode(result.deliveryCode ?? null);
+        setCustomerUnavailable(result.customerUnavailable ?? null);
           if (
             result.order.order_status !== orderStatusRef.current ||
             result.order.payment_status !== paymentStatusRef.current
@@ -300,6 +304,7 @@ export default function SingleOrderPage() {
             initialDeliveryCode={deliveryCode}
             createdAt={order.created_at}
             serverNow={serverNow}
+            customerUnavailable={customerUnavailable}
             riderLocationProp={riderLocation && riderLocation.success ? riderLocation.location : null}
             locationTsProp={riderLocation && riderLocation.success ? riderLocation.locationTs : null}
             disableInternalPolling={true}

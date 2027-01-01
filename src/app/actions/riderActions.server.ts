@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { rateLimit } from '@/lib/rateLimit';
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { cookies, headers } from 'next/headers';
 import { getClientIp } from '@/lib/clientIp';
 import {
@@ -39,6 +40,10 @@ import {
   normalizeReportKind,
   validatePinProof,
 } from '@/lib/unreachable';
+import {
+  alertStateFor,
+  customerUnavailableRefusalMessage,
+} from '@/lib/customerUnavailable';
 import { resolveCustomerUnreachable } from '@/lib/unreachableService';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
 import { ensureOrderRoutePolyline } from '@/lib/orderRoute';
@@ -1277,6 +1282,234 @@ async function loadUnreachableContext(
   if (!proof.ok) return { ok: false, error: proof.error };
 
   return { ok: true, ctx: { tenantId, orderId, riderId, order, lat: proof.lat, lng: proof.lng } };
+}
+
+/**
+ * #214: rider auth + active tenant for the customer-unavailable wait journey.
+ *
+ * Deliberately does NOT pre-validate location/status/ownership with the app
+ * clock: the tenant-scoped RPCs are the single authority using the DB clock.
+ */
+async function authorizeCustomerUnavailableRider(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+): Promise<{ ok: true; tenantId: string } | { ok: false; error: string }> {
+  if (!isValidUUID(orderId)) return { ok: false, error: 'Invalid order ID' };
+  if (!isValidUUID(riderId)) return { ok: false, error: 'Invalid rider ID' };
+
+  const session = await verifyRiderToken(sessionToken);
+  if (!session.success) return { ok: false, error: session.error ?? 'Unauthorized' };
+  if (!session.session || session.session.id !== riderId) {
+    return { ok: false, error: 'Unauthorized: rider session does not match' };
+  }
+
+  const riderCheck = await verifyRiderExists(riderId, sessionToken);
+  if (!riderCheck.success) return { ok: false, error: riderCheck.error ?? 'Unauthorized' };
+  if (!riderCheck.membership) return { ok: false, error: RIDER_NOT_MEMBER_ERROR };
+  return { ok: true, tenantId: riderCheck.membership.restaurantId };
+}
+
+/**
+ * Non-blocking urgent-alert dispatch kick. The DB outbox row is already
+ * committed by start_customer_unavailable_wait; the daily cron remains the
+ * fallback if `after()` is unavailable or the worker fails.
+ */
+function kickCustomerUnavailableAlertSafe(): void {
+  try {
+    if (typeof after === 'function') {
+      after(async () => {
+        try {
+          const { runWhatsAppOutbox } = await import('@/lib/whatsappOutbox');
+          await runWhatsAppOutbox(5);
+        } catch (kickErr) {
+          logger.warn(
+            '[afterKick:customerUnavailableAlert] Worker kick error (non-fatal):',
+            kickErr,
+          );
+        }
+      });
+    }
+  } catch {
+    // Outside a request scope — daily cron remains the fallback.
+  }
+}
+
+/** #214: record arrival at the customer location (DB clock, <=60s, <=200m). */
+export async function recordCustomerArrival(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+) {
+  const auth = await authorizeCustomerUnavailableRider(sessionToken, orderId, riderId);
+  if (!auth.ok) return { success: false, error: auth.error };
+  try {
+    const { data, error } = await tenantDb(auth.tenantId).rpc('record_customer_arrival', {
+      p_order_id: orderId,
+      p_rider_id: riderId,
+    });
+    if (error) {
+      logger.error('[recordCustomerArrival] RPC failed:', error);
+      return { success: false, error: 'Could not record arrival. Please try again.' };
+    }
+    const row = firstRow<{
+      result?: string;
+      reason?: string | null;
+      arrival_at?: string | null;
+      arrival_lat?: number | null;
+      arrival_lng?: number | null;
+    }>(data);
+    if (!row || row.result !== 'ok') {
+      const reason = row?.reason ?? null;
+      return {
+        success: false,
+        error: customerUnavailableRefusalMessage(reason),
+        reason: reason ?? undefined,
+      };
+    }
+    revalidatePath('/rider/dashboard');
+    return {
+      success: true,
+      data: {
+        arrivalAt: row.arrival_at ?? '',
+        arrivalLat: row.arrival_lat ?? null,
+        arrivalLng: row.arrival_lng ?? null,
+      },
+    };
+  } catch (err) {
+    logger.error('[recordCustomerArrival] failed:', err);
+    return { success: false, error: 'Could not record arrival. Please try again.' };
+  }
+}
+
+/** #214: append a call attempt to the per-order ledger (rate limited). */
+export async function recordCustomerCallAttempt(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+) {
+  const auth = await authorizeCustomerUnavailableRider(sessionToken, orderId, riderId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const orderLimit = rateLimit(`customer_call_order_${orderId}`, 12);
+  const riderLimit = rateLimit(`customer_call_rider_${riderId}`, 12);
+  if (!orderLimit.allowed || !riderLimit.allowed) {
+    return { success: false, error: 'Too many attempts. Try again shortly.' };
+  }
+
+  try {
+    const { data, error } = await tenantDb(auth.tenantId).rpc('record_customer_call_attempt', {
+      p_order_id: orderId,
+      p_rider_id: riderId,
+    });
+    if (error) {
+      logger.error('[recordCustomerCallAttempt] RPC failed:', error);
+      return { success: false, error: 'Could not record call attempt. Please try again.' };
+    }
+    const row = firstRow<{
+      result?: string;
+      reason?: string | null;
+      attempt_id?: string;
+      sequence?: number;
+      attempted_at?: string;
+      attempt_count?: number;
+    }>(data);
+    if (!row || row.result !== 'recorded') {
+      const reason = row?.reason ?? null;
+      return {
+        success: false,
+        error: customerUnavailableRefusalMessage(reason),
+        reason: reason ?? undefined,
+      };
+    }
+    revalidatePath('/rider/dashboard');
+    return {
+      success: true,
+      data: {
+        attemptId: row.attempt_id ?? '',
+        sequence: Number(row.sequence ?? 0),
+        attemptedAt: row.attempted_at ?? '',
+        attemptCount: Number(row.attempt_count ?? 0),
+      },
+    };
+  } catch (err) {
+    logger.error('[recordCustomerCallAttempt] failed:', err);
+    return { success: false, error: 'Could not record call attempt. Please try again.' };
+  }
+}
+
+/**
+ * #214: start (or return) the one idempotent 7-minute wait. Requires arrival +
+ * >=1 call attempt in SQL; a new case seeds the urgent alert outbox row and
+ * kicks dispatch without blocking the response.
+ */
+export async function startCustomerUnavailableWait(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+) {
+  const auth = await authorizeCustomerUnavailableRider(sessionToken, orderId, riderId);
+  if (!auth.ok) return { success: false, error: auth.error };
+  try {
+    const { data, error } = await tenantDb(auth.tenantId).rpc(
+      'start_customer_unavailable_wait',
+      {
+        p_order_id: orderId,
+        p_rider_id: riderId,
+      },
+    );
+    if (error) {
+      logger.error('[startCustomerUnavailableWait] RPC failed:', error);
+      return {
+        success: false,
+        error: 'Could not start the customer-unavailable wait. Please try again.',
+      };
+    }
+    const row = firstRow<{
+      result?: string;
+      reason?: string | null;
+      case_id?: string | null;
+      status?: string | null;
+      outcome?: string | null;
+      wait_started_at?: string | null;
+      wait_expires_at?: string | null;
+      declared_at?: string | null;
+      resolved_at?: string | null;
+      alert_status?: string | null;
+    }>(data);
+    if (!row || (row.result !== 'started' && row.result !== 'existing')) {
+      const reason = row?.reason ?? null;
+      return {
+        success: false,
+        error: customerUnavailableRefusalMessage(reason),
+        reason: reason ?? undefined,
+      };
+    }
+    if (row.result === 'started') kickCustomerUnavailableAlertSafe();
+    revalidatePath('/rider/dashboard');
+    revalidatePath(`/track/order/${orderId}`);
+    return {
+      success: true,
+      data: {
+        caseId: row.case_id ?? '',
+        status: row.status ?? 'active',
+        outcome: row.outcome ?? null,
+        waitStartedAt: row.wait_started_at ?? '',
+        waitExpiresAt: row.wait_expires_at ?? '',
+        declaredAt: row.declared_at ?? null,
+        resolvedAt: row.resolved_at ?? null,
+        alertStatus: row.alert_status ?? null,
+        alertState: alertStateFor(row.alert_status),
+        existing: row.result === 'existing',
+      },
+    };
+  } catch (err) {
+    logger.error('[startCustomerUnavailableWait] failed:', err);
+    return {
+      success: false,
+      error: 'Could not start the customer-unavailable wait. Please try again.',
+    };
+  }
 }
 
 type UnreachableRpcRow = {

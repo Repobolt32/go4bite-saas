@@ -141,6 +141,9 @@ async function main() {
   'supabase/migrations/20270101000001_daily_order_friendly_id.sql',
   'supabase/migrations/20270101000010_automatic_batch_acceptance.sql',
   'supabase/migrations/20270101000700_penalty_carry_forward.sql',
+  'supabase/migrations/20270101001100_customer_unavailable_arrival_attempts_wait.sql',
+  'supabase/migrations/20270101001101_deliver_order_db_location_proof.sql',
+  'supabase/migrations/20270101001102_unreachable_report_seven_minute_wait.sql',
   'supabase/migrations/20270101001800_dish_ratings_tenancy.sql',
 ];
 

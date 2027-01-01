@@ -12,6 +12,11 @@ import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 import { tenantDb } from '@/lib/tenantDb';
 import { withTimeout } from '@/lib/withTimeout';
 import { getCurrentWeekRange } from '@/lib/weekRange';
+import {
+  toCustomerUnavailableCaseSummary,
+  type CustomerUnavailableCaseRow,
+  type CustomerUnavailableCaseSummary,
+} from '@/lib/customerUnavailable';
 
 export const RIDER_DB_TIMEOUT_MS = 6_000;
 
@@ -32,6 +37,22 @@ export interface RiderPendingReturn {
   returnId: string;
   orderId: string;
   createdAt: string | null;
+  /** Identity fields are exposed only for the assigned rider's pending return. */
+  friendlyId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  deliveryAddress?: string | null;
+  cancelledBy?: string | null;
+  cancelReason?: string | null;
+}
+
+interface PendingReturnOrderJoin {
+  friendly_id?: string | null;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  delivery_address?: string | null;
+  cancelled_by?: string | null;
+  cancel_reason?: string | null;
 }
 
 /** Post-auth read of pending returns (extracted so the dashboard verifies once). */
@@ -41,18 +62,38 @@ export async function fetchPendingReturns(
   const tenantId = await riderActiveTenantId(riderId);
   if (!tenantId) return [];
 
-  const { data, error } = await supabaseAdmin
-    .from('order_returns')
-    .select('id, order_id, created_at')
+  const { data, error } = await tenantDb(tenantId)
+    .select(
+      'order_returns',
+      'id, order_id, created_at, orders(friendly_id, customer_name, customer_phone, delivery_address, cancelled_by, cancel_reason)',
+    )
     .eq('rider_id', riderId)
-    .eq('restaurant_id', tenantId)
     .eq('status', 'pending');
   if (error) {
     logger.error('Failed to fetch rider pending returns:', error);
     throw new Error(`rider pending returns read failed: ${error.message}`);
   }
   if (!data) return [];
-  return data.map((r) => ({ returnId: r.id, orderId: r.order_id, createdAt: r.created_at }));
+  return (data as unknown as Array<Record<string, unknown>>).map((r) => {
+    const joined = Array.isArray(r.orders)
+      ? (r.orders[0] as PendingReturnOrderJoin | undefined)
+      : (r.orders as PendingReturnOrderJoin | null | undefined);
+    const base: RiderPendingReturn = {
+      returnId: String(r.id),
+      orderId: String(r.order_id),
+      createdAt: (r.created_at as string | null) ?? null,
+    };
+    if (!joined) return base;
+    return {
+      ...base,
+      friendlyId: joined.friendly_id ?? null,
+      customerName: joined.customer_name ?? null,
+      customerPhone: joined.customer_phone ?? null,
+      deliveryAddress: joined.delivery_address ?? null,
+      cancelledBy: joined.cancelled_by ?? null,
+      cancelReason: joined.cancel_reason ?? null,
+    };
+  });
 }
 
 export interface RiderStats {
@@ -195,7 +236,7 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
 }
 
 export const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method, created_at';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method, created_at, pickup_otp_verified_at, customer_arrival_at, customer_arrival_lat, customer_arrival_lng';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
@@ -216,13 +257,28 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'delivery_code_required',
   'payment_method',
   'created_at',
+  'pickup_otp_verified_at',
+  'customer_arrival_at',
+  'customer_arrival_lat',
+  'customer_arrival_lng',
+  'customer_call_attempt_count',
+  'customer_call_last_attempt_at',
+  'customer_unavailable_case',
   'unreachable_report',
   'leave_at_door_enabled',
 ] as const;
 
+/**
+ * #214 privacy: the customer phone is exposed only to the assigned rider while
+ * the delivery is active (out_for_delivery + pickup verified). Pre-pickup
+ * cards and all other statuses omit the number.
+ */
 export function sanitizeRiderActiveOrder(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  const canSeePhone =
+    row.order_status === 'out_for_delivery' && row.pickup_otp_verified_at != null;
   for (const key of RIDER_ACTIVE_ORDER_KEYS) {
+    if (key === 'customer_phone' && !canSeePhone) continue;
     if (key in row && row[key] !== undefined) {
       out[key] = row[key];
     }
@@ -264,8 +320,11 @@ async function fetchActiveOrdersEnriched(
   let leaveAtDoorEnabled = false;
   let payoutConfig: RiderPayoutConfig = { ...DEFAULT_RIDER_PAYOUT };
   let reportsByOrder = new Map<string, Record<string, unknown>>();
+  let attemptsByOrder = new Map<string, { count: number; lastAt: string | null }>();
+  let casesByOrder = new Map<string, CustomerUnavailableCaseSummary | null>();
+  const orderIds = rows.map((r) => r.id as string);
   try {
-    const [settingsRes, reportsRes] = await Promise.all([
+    const [settingsRes, reportsRes, attemptsRes, caseResults] = await Promise.all([
       tenantDb(tenantId)
         .select(
           'restaurant_settings_v2',
@@ -276,11 +335,38 @@ async function fetchActiveOrdersEnriched(
         ? tenantDb(tenantId)
             .select(
               'order_unreachable_reports',
-              'id, order_id, report_kind, status, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at',
+              'id, order_id, report_kind, status, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at, wait_started_at, wait_expires_at',
             )
-            .in('order_id', rows.map((r) => r.id as string))
+            .in('order_id', orderIds)
             .eq('status', 'open')
         : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      rows.length > 0
+        ? tenantDb(tenantId)
+            .select(
+              'order_unreachable_call_attempts',
+              'order_id, rider_id, sequence, attempted_at',
+            )
+            .in('order_id', orderIds)
+            .eq('rider_id', riderId)
+        : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      Promise.all(
+        orderIds.map(async (orderId) => {
+          try {
+            const { data: caseData } = await tenantDb(tenantId).rpc(
+              'get_customer_unavailable_case',
+              { p_order_id: orderId },
+            );
+            const caseRow = (Array.isArray(caseData) ? caseData[0] : caseData) as
+              | CustomerUnavailableCaseRow
+              | null
+              | undefined;
+            return [orderId, toCustomerUnavailableCaseSummary(caseRow)] as const;
+          } catch (caseErr) {
+            logger.warn('[RiderActions] customer-unavailable case read failed:', caseErr);
+            return [orderId, null] as const;
+          }
+        }),
+      ),
     ]);
     const settingsRow = settingsRes.data as {
       leave_at_door_enabled?: boolean | null;
@@ -294,26 +380,46 @@ async function fetchActiveOrdersEnriched(
         row,
       ]),
     );
+    for (const attempt of (attemptsRes.data ?? []) as unknown as Array<{
+      order_id?: string | null;
+      attempted_at?: string | null;
+    }>) {
+      const key = String(attempt.order_id);
+      const prev = attemptsByOrder.get(key) ?? { count: 0, lastAt: null };
+      const at = attempt.attempted_at ?? null;
+      attemptsByOrder.set(key, {
+        count: prev.count + 1,
+        lastAt: at && (!prev.lastAt || Date.parse(at) > Date.parse(prev.lastAt)) ? at : prev.lastAt,
+      });
+    }
+    casesByOrder = new Map(caseResults);
   } catch (err) {
     logger.warn('[RiderActions] unreachable report enrichment failed:', err);
   }
 
-  return rows.map((row) => ({
-    ...row,
-    rider_earning:
-      row.rider_earning != null
-        ? row.rider_earning
-        : resolveOrderDisplayEarning(
-            {
-              rider_earning: null,
-              distance_km: typeof row.distance_km === 'number' ? row.distance_km : null,
-              created_at: typeof row.created_at === 'string' ? row.created_at : null,
-            },
-            payoutConfig,
-          ),
-    leave_at_door_enabled: leaveAtDoorEnabled,
-    unreachable_report: reportsByOrder.get(String(row.id)) ?? null,
-  }));
+  return rows.map((row) => {
+    const orderId = String(row.id);
+    const attemptInfo = attemptsByOrder.get(orderId);
+    return {
+      ...row,
+      rider_earning:
+        row.rider_earning != null
+          ? row.rider_earning
+          : resolveOrderDisplayEarning(
+              {
+                rider_earning: null,
+                distance_km: typeof row.distance_km === 'number' ? row.distance_km : null,
+                created_at: typeof row.created_at === 'string' ? row.created_at : null,
+              },
+              payoutConfig,
+            ),
+      leave_at_door_enabled: leaveAtDoorEnabled,
+      unreachable_report: reportsByOrder.get(orderId) ?? null,
+      customer_call_attempt_count: attemptInfo?.count ?? 0,
+      customer_call_last_attempt_at: attemptInfo?.lastAt ?? null,
+      customer_unavailable_case: casesByOrder.get(orderId) ?? null,
+    };
+  });
 }
 
 interface RiderReturnRow {
@@ -361,6 +467,8 @@ export interface RiderDashboardData {
   activeOrders?: Record<string, unknown>[];
   pendingReturns?: RiderPendingReturn[];
   penaltyNotice?: { count: number; total: number } | null;
+  /** DB-clock timestamp for rider-side wait countdowns (only when relevant). */
+  serverNow?: string | null;
   authExpired?: boolean;
   error?: string;
 }
@@ -411,15 +519,30 @@ export async function readRiderDashboardData(riderId: string): Promise<RiderDash
     weekReturnsResult.status === 'fulfilled' && !weekReturnsResult.value.error;
   const returnRows = weekReturnsOk ? weekReturnsResult.value.rows : [];
   const penalized = returnRows.filter((r) => Number(r.penalty_amount ?? 0) > 0);
+  const activeOrders =
+    activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined;
+  const hasActiveWait = (activeOrders ?? []).some((o) => {
+    const c = o.customer_unavailable_case as { status?: string } | null | undefined;
+    return c?.status === 'active';
+  });
+  let serverNow: string | null = null;
+  if (hasActiveWait) {
+    try {
+      const { data: dbNow } = await supabaseAdmin.rpc('db_now');
+      if (typeof dbNow === 'string') serverNow = dbNow;
+    } catch (err) {
+      logger.warn('[RiderActions] db_now read failed for wait countdown:', err);
+    }
+  }
 
   return {
     success: true,
     authExpired: false,
     stats: statsResult.status === 'fulfilled' ? statsResult.value : undefined,
-    activeOrders:
-      activeOrdersResult.status === 'fulfilled' ? activeOrdersResult.value : undefined,
+    activeOrders,
     pendingReturns:
       pendingReturnsResult.status === 'fulfilled' ? pendingReturnsResult.value : undefined,
+    serverNow,
     penaltyNotice: weekReturnsOk
       ? penalized.length > 0
         ? {

@@ -12,6 +12,7 @@ import {
   getRiderSession,
 } from '@/app/actions/riderActions';
 import TerminalView from '@/components/rider/TerminalView';
+import type { CustomerUnavailableCaseSummary } from '@/lib/customerUnavailable';
 import { getRestoCoordinates } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import EarningsView from '@/components/rider/EarningsView';
@@ -61,6 +62,25 @@ interface ActiveOrder {
   batch_index: number | null;
   rider_accepted_at?: string | null;
   delivery_code_required?: boolean | null;
+  pickup_otp_verified_at?: string | null;
+  customer_arrival_at?: string | null;
+  customer_arrival_lat?: number | null;
+  customer_arrival_lng?: number | null;
+  customer_call_attempt_count?: number;
+  customer_call_last_attempt_at?: string | null;
+  customer_unavailable_case?: CustomerUnavailableCaseSummary | null;
+}
+
+interface PendingReturnItem {
+  returnId: string;
+  orderId: string;
+  createdAt: string | null;
+  friendlyId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  deliveryAddress?: string | null;
+  cancelledBy?: string | null;
+  cancelReason?: string | null;
 }
 
 // BUG-011 (c): the rider session JWT lives ONLY in an httpOnly cookie (set by
@@ -77,7 +97,8 @@ interface DashboardApiResponse {
   success: boolean;
   stats?: RiderStats;
   activeOrders?: ActiveOrder[];
-  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
+  pendingReturns?: PendingReturnItem[];
+  serverNow?: string | null;
   penaltyNotice?: { count: number; total: number } | null;
   authExpired?: boolean;
   error?: string;
@@ -95,7 +116,8 @@ function safeRestoCoords(): { lat: number | null; lng: number | null } {
 export default function RiderDashboardPage() {
   const [rider, setRider] = useState<RiderSession | null>(null);
   const [activeOrders, setActiveOrders] = useState<ActiveOrder[]>([]);
-  const [pendingReturns, setPendingReturns] = useState<{ returnId: string; orderId: string; createdAt: string | null }[]>([]);
+  const [pendingReturns, setPendingReturns] = useState<PendingReturnItem[]>([]);
+  const [serverNow, setServerNow] = useState<string | null>(null);
   const [stats, setStats] = useState<RiderStats | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'terminal' | 'earnings' | 'history'>('terminal');
@@ -348,6 +370,7 @@ export default function RiderDashboardPage() {
         setActiveOrders(res.activeOrders as unknown as ActiveOrder[]);
       }
       if (res.pendingReturns !== undefined) setPendingReturns(res.pendingReturns);
+      if (res.serverNow !== undefined) setServerNow(res.serverNow);
       if (res.penaltyNotice !== undefined) setPenaltyNotice(res.penaltyNotice);
 
       if (!isLoggingOutRef.current && currentRider.restaurantId) {
@@ -797,6 +820,7 @@ export default function RiderDashboardPage() {
           onDelivered={handleDelivered}
           onAcceptBroadcast={handleAcceptBroadcast}
           pendingReturns={pendingReturns}
+          serverNow={serverNow}
           restoLat={restoCoords.lat}
           restoLng={restoCoords.lng}
           onReturnVerified={handleReturnVerified}
