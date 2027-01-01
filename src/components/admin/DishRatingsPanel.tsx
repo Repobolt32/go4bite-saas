@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Star } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
-import { updateAppSettings } from '@/app/actions/settingsActions';
+import { updateRatingDisplayThreshold } from '@/app/actions/ratingActions';
 import type { DishRatingBreakdownRow } from '@/types/ratings';
 
 interface DishRatingsPanelProps {
@@ -18,7 +18,7 @@ export default function DishRatingsPanel({ rows, threshold }: DishRatingsPanelPr
 
   const saveThreshold = async () => {
     setSaving(true);
-    const res = await updateAppSettings({ rating_display_threshold: Number(value) });
+    const res = await updateRatingDisplayThreshold(Number(value));
     setSaving(false);
     if (res.success) push('Threshold saved.', 'success');
     else push(res.error ?? 'Failed to save threshold', 'error');
@@ -65,15 +65,6 @@ export default function DishRatingsPanel({ rows, threshold }: DishRatingsPanelPr
                     {row.average.toFixed(1)} ({row.count})
                   </span>
                 </div>
-                {row.recent.length > 0 && (
-                  <ul className="mt-2 space-y-1">
-                    {row.recent.map((r, i) => (
-                      <li key={i} className="text-xs text-gray-500">
-                        {r.rating}★ {r.comment ? `“${r.comment}”` : <em>no comment</em>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </li>
             ))}
           </ul>

@@ -229,14 +229,14 @@ isOneToOne: false
                   ]
                 },"dish_ratings": {
                   Row: {
-                    "comment": string | null,"created_at": string,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number
+                    "comment": string | null,"created_at": string,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number,"restaurant_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number,"restaurant_id"?: string | null
                   }
                   Update: {
-                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number,"restaurant_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -262,6 +262,12 @@ isOneToOne: false
       columns: ["order_id"]
 isOneToOne: false
       referencedRelation: "orders_tracking"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "dish_ratings_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
       referencedColumns: ["id"]
     }
                   ]
@@ -1420,6 +1426,11 @@ isOneToOne: false
                            },
 "gen_salt":
 { Args: { "": string }; Returns: string
+                           },
+"get_dish_rating_stats":
+{ Args: { "p_min_count": number,"p_restaurant_id": string }; Returns: {
+              "average": number,"menu_item_id": string,"rating_count": number
+            }[]
                            },
 "get_pending_recovery_otp":
 { Args: { "p_phone_local": string,"p_restaurant_id": string }; Returns: {

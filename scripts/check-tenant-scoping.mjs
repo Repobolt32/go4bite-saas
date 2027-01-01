@@ -19,6 +19,8 @@ const TENANT_TABLES = [
   'batches',
   'categories',
   'customers',
+  // #223: dish ratings belong to one restaurant; aggregates are tenant-scoped.
+  'dish_ratings',
   'invoice_fy_counters',
   'items',
   'menu_items',
@@ -79,6 +81,7 @@ const TENANT_RPCS = [
   'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  'get_dish_rating_stats',
   'get_pending_recovery_otp',
   'issue_recovery_otp',
   'mark_customer_reached',
@@ -104,7 +107,6 @@ const DEBT_ALLOWLIST = new Map([
   ['src/app/actions/onboardingActions.ts', 'P4 (accounts/provisioning)'],
   ['src/app/actions/offerActions.ts', 'P2 (offers surface)'],
   ['src/app/actions/orderActions.ts', 'P2 (order graph)'],
-  ['src/app/actions/ratingActions.ts', 'P2 (order graph)'],
   ['src/lib/pickupCode.ts', 'P3 (upsert writes restaurant_id; close is by order id)'],
   ['src/lib/tenantDb.ts', 'gatekeeper itself'],
 ]);

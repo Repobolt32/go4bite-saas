@@ -233,6 +233,14 @@ describe('tenantDb', () => {
     }
   });
 
+  it('injects p_restaurant_id into the average-only dish rating stats RPC', () => {
+    tenantDb(TENANT).rpc('get_dish_rating_stats', { p_min_count: 4 });
+    expect(mocks.mockRpc).toHaveBeenCalledWith('get_dish_rating_stats', {
+      p_min_count: 4,
+      p_restaurant_id: TENANT,
+    });
+  });
+
   it('rejects an empty tenant id', () => {
     expect(() => tenantDb('')).toThrow('tenantId is required');
   });
@@ -244,6 +252,7 @@ describe('tenantDb', () => {
     expect(TENANT_TABLES.has('order_items')).toBe(true);
     expect(TENANT_TABLES.has('payments')).toBe(true);
     expect(TENANT_TABLES.has('customers')).toBe(true);
+    expect(TENANT_TABLES.has('dish_ratings')).toBe(true);
     expect(TENANT_TABLES.has('rider_memberships')).toBe(true);
     expect(TENANT_TABLES.has('rider_join_codes')).toBe(true);
     expect(TENANT_TABLES.has('rider_settlements')).toBe(true);
