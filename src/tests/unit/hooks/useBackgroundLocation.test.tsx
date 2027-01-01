@@ -248,6 +248,115 @@ describe('useBackgroundLocation', () => {
     expect(result.current.geoError).toBeNull();
   });
 
+  it('S3: native startTracking params carry the 60 s stationary heartbeat alongside the unchanged moving cadence', async () => {
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+
+    renderHook(() => useBackgroundLocation('rider-123', true, undefined, 'token-1'));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    expect(mockStartTracking).toHaveBeenCalledTimes(1);
+    // Parameter-selection contract: heartbeat present for the stationary case,
+    // while the moving cadence keeps its exact 10 s interval + 25 m gate.
+    expect(mockStartTracking).toHaveBeenCalledWith(
+      expect.objectContaining({
+        token: 'token-1',
+        url: expect.stringMatching(/^https?:\/\//),
+        intervalMillis: 10000,
+        distanceFilterMeters: 25,
+        stationaryHeartbeatMillis: 60000,
+      })
+    );
+  });
+
+  it('S3: a token refresh re-applies tracking params that still carry the stationary heartbeat', async () => {
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+
+    const { rerender } = renderHook(
+      ({ token }: { token?: string }) => useBackgroundLocation('rider-123', true, undefined, token),
+      { initialProps: { token: 'token-1' } }
+    );
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(mockStartTracking).toHaveBeenCalledTimes(1);
+
+    // The service re-applies params in place on a token refresh — the
+    // heartbeat must survive that re-apply, not just the initial start.
+    await act(async () => { rerender({ token: 'token-2' }); });
+
+    expect(mockStartTracking).toHaveBeenCalledTimes(2);
+    expect(mockStartTracking).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        token: 'token-2',
+        intervalMillis: 10000,
+        distanceFilterMeters: 25,
+        stationaryHeartbeatMillis: 60000,
+      })
+    );
+  });
+
+  it('S3: web path keeps browser watchPosition and never starts the native heartbeat service', async () => {
+    delete (window as Record<string, unknown>).Capacitor;
+    const watchMock = vi.fn().mockReturnValue(444);
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: {
+        watchPosition: watchMock,
+        clearWatch: vi.fn(),
+        getCurrentPosition: vi.fn(),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+
+    const { unmount } = renderHook(() => useBackgroundLocation('rider-123', true, undefined, 'token-1'));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    expect(watchMock).toHaveBeenCalled();
+    // Heartbeat is a native-service concern; web keeps its own watch cadence.
+    expect(mockStartTracking).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('S3: web one-shot visibility refresh still uploads the current fix', async () => {
+    delete (window as Record<string, unknown>).Capacitor;
+    const getCurrentPosition = vi.fn().mockImplementation((success: PositionCallback) => {
+      success({ coords: { latitude: 24.8, longitude: 85.0 } } as GeolocationPosition);
+    });
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: {
+        watchPosition: vi.fn().mockReturnValue(445),
+        clearWatch: vi.fn(),
+        getCurrentPosition,
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+    const { updateLocation } = await import('@/app/actions/riderActions');
+    const mockUpdateLocation = vi.mocked(updateLocation);
+
+    const { unmount } = renderHook(() => useBackgroundLocation('rider-123', true, undefined, 'token-1'));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    await act(async () => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(getCurrentPosition).toHaveBeenCalled();
+    expect(mockUpdateLocation).toHaveBeenCalledWith('token-1', 'rider-123', 24.8, 85.0);
+    unmount();
+  });
+
   it('should not call updateLocation on the native path (service uploads itself)', async () => {
     const { updateLocation } = await import('@/app/actions/riderActions');
     (updateLocation as unknown as ReturnType<typeof vi.fn>).mockClear();

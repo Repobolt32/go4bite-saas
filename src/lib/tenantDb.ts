@@ -28,6 +28,7 @@ export type TenantTable =
   | 'restaurant_members'
   | 'restaurant_profile'
   | 'restaurant_settings_v2'
+  | 'rider_debt_balances'
   | 'rider_join_codes'
   | 'rider_locations'
   | 'rider_memberships'
@@ -55,6 +56,8 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'restaurant_members',
   'restaurant_profile',
   'restaurant_settings_v2',
+  // #210: per-(restaurant_id, rider_id) penalty debt balance (never global riders).
+  'rider_debt_balances',
   'rider_join_codes',
   'rider_locations',
   'rider_memberships',
