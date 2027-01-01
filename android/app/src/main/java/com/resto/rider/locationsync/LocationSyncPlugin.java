@@ -69,6 +69,8 @@ public class LocationSyncPlugin extends Plugin {
      *   url                String  Absolute URL to POST {lat,lng} to
      *   intervalMillis     int     GPS sample interval (default 8000)
      *   distanceFilterMeters int    Min distance between fixes (default 10)
+     *   stationaryHeartbeatMillis int Same-point upload cadence while stationary,
+     *                              so a parked rider's map ages honestly (default 60000)
      *
      * Resolves with { backgroundGranted: boolean } once the service is running,
      * or rejects if fine location is denied. The original PluginCall survives
@@ -166,13 +168,15 @@ public class LocationSyncPlugin extends Plugin {
     private void doStartTracking(PluginCall call, boolean backgroundGranted) {
         Integer intervalMillis = call.getInt("intervalMillis", LocationSyncService.DEFAULT_INTERVAL_MILLIS);
         Integer distanceFilterMeters = call.getInt("distanceFilterMeters", LocationSyncService.DEFAULT_DISTANCE_METERS);
+        Integer stationaryHeartbeatMillis = call.getInt("stationaryHeartbeatMillis", LocationSyncService.DEFAULT_STATIONARY_HEARTBEAT_MILLIS);
 
         Intent intent = new Intent(getContext(), LocationSyncService.class)
                 .setAction(LocationSyncService.ACTION_START)
                 .putExtra(LocationSyncService.EXTRA_TOKEN, call.getString("token"))
                 .putExtra(LocationSyncService.EXTRA_URL, call.getString("url"))
                 .putExtra(LocationSyncService.EXTRA_INTERVAL_MILLIS, intervalMillis)
-                .putExtra(LocationSyncService.EXTRA_DISTANCE_METERS, distanceFilterMeters);
+                .putExtra(LocationSyncService.EXTRA_DISTANCE_METERS, distanceFilterMeters)
+                .putExtra(LocationSyncService.EXTRA_STATIONARY_HEARTBEAT_MILLIS, stationaryHeartbeatMillis);
 
         JSObject result = new JSObject();
         result.put("backgroundGranted", backgroundGranted);
