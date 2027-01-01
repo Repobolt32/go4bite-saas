@@ -82,23 +82,35 @@ describe('S3 customer-unreachable deadline sweep', () => {
     mocks.resolve.mockResolvedValue({ success: true, outcome: 'cancelled' });
   });
 
-  it('resolves only due open reports, through the tenant gatekeeper', async () => {
+  it('never auto-cancels a due unreachable report — the 7-minute wait is only a declaration gate', async () => {
     const result = await sweepCustomerUnreachableReports({
       now: new Date('2026-12-12T10:00:00.000Z'),
     });
 
-    expect(result.resolved).toBe(1);
-    expect(mocks.resolve).toHaveBeenCalledTimes(1);
-    expect(mocks.resolve).toHaveBeenCalledWith(
-      expect.objectContaining({
-        tenantId: 'tenant-a',
-        orderId: 'order-due',
-        riderId: 'rider-1',
-        actor: 'system',
-        resolution: 'cancelled',
-        requireReport: true,
-      }),
-    );
+    expect(result.resolved).toBe(0);
+    expect(result.closed).toBe(0);
+    expect(mocks.resolve).not.toHaveBeenCalled();
+    expect(mocks.updates).toHaveLength(0);
+  });
+
+  it('closes an open report whose order is already gone without money movement', async () => {
+    mocks.orders = new Map([
+      ['tenant-a', null],
+      ['tenant-b', { id: 'order-future', order_status: 'out_for_delivery', rider_id: 'rider-2' }],
+    ]);
+
+    const result = await sweepCustomerUnreachableReports({
+      now: new Date('2026-12-12T10:00:00.000Z'),
+    });
+
+    expect(result.closed).toBe(1);
+    expect(mocks.resolve).not.toHaveBeenCalled();
+    expect(mocks.updates).toHaveLength(1);
+    expect(mocks.updates[0]).toMatchObject({
+      tenantId: 'tenant-a',
+      table: 'order_unreachable_reports',
+      patch: { status: 'owner_resolved', resolved_by: 'system_stale' },
+    });
   });
 
   it('closes a stale open report whose order already left out_for_delivery without money movement', async () => {
@@ -121,14 +133,22 @@ describe('S3 customer-unreachable deadline sweep', () => {
     });
   });
 
-  it('counts a lost race as skipped and never double-resolves', async () => {
-    mocks.resolve.mockResolvedValue({ success: false, outcome: 'stale' });
+  it('keeps an unreachable open report active even after its cancel_due_at has passed', async () => {
+    mocks.reports = new Map([
+      ['tenant-a', [{ id: 'report-old', order_id: 'order-old', rider_id: 'rider-1', report_kind: 'unreachable', cancel_due_at: '2026-12-12T09:00:00.000Z' }]],
+      ['tenant-b', []],
+    ]);
+    mocks.orders = new Map([
+      ['tenant-a', { id: 'order-old', order_status: 'out_for_delivery', rider_id: 'rider-1' }],
+      ['tenant-b', null],
+    ]);
 
     const result = await sweepCustomerUnreachableReports({
       now: new Date('2026-12-12T10:00:00.000Z'),
     });
 
-    expect(result.resolved).toBe(0);
-    expect(result.skipped).toBe(1);
+    expect(result).toEqual({ resolved: 0, closed: 0, skipped: 0 });
+    expect(mocks.resolve).not.toHaveBeenCalled();
+    expect(mocks.updates).toHaveLength(0);
   });
 });

@@ -16,19 +16,19 @@ import {
 import { haversineKm } from '@/lib/batch';
 
 describe('S3 unreachable protocol rules', () => {
-  it('starts the fixed five-minute wait at the first call tap', () => {
+  it('starts the fixed seven-minute wait at the first call tap', () => {
     const first = new Date('2026-12-12T10:00:00.000Z');
     expect(computeUnreachableDeadline(first)?.toISOString()).toBe(
-      '2026-12-12T10:05:00.000Z',
+      '2026-12-12T10:07:00.000Z',
     );
-    expect(UNREACHABLE_WAIT_MINUTES).toBe(5);
+    expect(UNREACHABLE_WAIT_MINUTES).toBe(7);
     expect(computeUnreachableDeadline('not-a-date')).toBeNull();
   });
 
   it('treats a deadline as due only at or after its instant', () => {
-    const deadline = '2026-12-12T10:05:00.000Z';
-    expect(isDeadlineDue(deadline, new Date('2026-12-12T10:04:59.000Z'))).toBe(false);
-    expect(isDeadlineDue(deadline, new Date('2026-12-12T10:05:00.000Z'))).toBe(true);
+    const deadline = '2026-12-12T10:07:00.000Z';
+    expect(isDeadlineDue(deadline, new Date('2026-12-12T10:06:59.000Z'))).toBe(false);
+    expect(isDeadlineDue(deadline, new Date('2026-12-12T10:07:00.000Z'))).toBe(true);
     expect(isDeadlineDue(null)).toBe(false);
   });
 

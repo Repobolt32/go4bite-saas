@@ -21,7 +21,9 @@ export type TenantTable =
   | 'offers'
   | 'order_daily_counters'
   | 'order_items'
+  | 'order_pickup_codes'
   | 'order_returns'
+  | 'order_unreachable_call_attempts'
   | 'order_unreachable_reports'
   | 'orders'
   | 'payments'
@@ -48,8 +50,10 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'menu_items',
   'offers',
   'order_items',
+  'order_pickup_codes',
   'order_daily_counters',
   'order_returns',
+  'order_unreachable_call_attempts',
   'order_unreachable_reports',
   'orders',
   'payments',
@@ -73,6 +77,8 @@ export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 // S1-01: order creation takes the server tenant as p_restaurant_id. S2-01 adds
 // the rider membership/join-code RPCs; later S2 tickets add their own.
 const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
+  // Ticket #202: automatic second-order batching acceptance.
+  'accept_second_order_batch_v2',
   // S4-08: the webhook replay ledger is keyed (restaurant_id, event_id).
   'claim_webhook_event',
   'finalize_webhook_event',
@@ -90,7 +96,9 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'issue_recovery_otp',
   'mark_customer_reached',
   'open_unreachable_report',
+  'record_customer_arrival',
   'record_customer_call',
+  'record_customer_call_attempt',
   'record_pickup_code_failure',
   'record_recovery_otp_failure',
   'record_rider_location',
@@ -98,6 +106,7 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'redeem_rider_join_code',
   'resolve_customer_unreachable',
   'settle_rider_week',
+  'start_customer_unavailable_wait',
   'verify_delivery_code',
   'verify_pickup_code',
 ]);

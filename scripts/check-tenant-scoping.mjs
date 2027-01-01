@@ -30,7 +30,8 @@ const TENANT_TABLES = [
   'order_items',
   'order_pickup_codes',
   'order_returns',
-  // S3 customer-unreachable: the report row is tenant-owned.
+  // S3/#214 customer-unavailable: reports and the call-attempt ledger are tenant-owned.
+  'order_unreachable_call_attempts',
   'order_unreachable_reports',
   'orders',
   'payments',
@@ -70,6 +71,8 @@ const RIDER_RPC_SURFACE = /rider|membership|pickup|deliver|dispatch|settle|locat
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
 // later S1/S2 ticket adds its tenant-aware RPC here.
 const TENANT_RPCS = [
+  // Ticket #202: automatic second-order batching acceptance.
+  'accept_second_order_batch_v2',
   'allocate_order_invoice_number',
   // S4-08: webhook replay ledger keyed (restaurant_id, event_id).
   'claim_webhook_event',
@@ -81,12 +84,15 @@ const TENANT_RPCS = [
   'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  'get_customer_unavailable_case',
   'get_dish_rating_stats',
   'get_pending_recovery_otp',
   'issue_recovery_otp',
   'mark_customer_reached',
   'open_unreachable_report',
+  'record_customer_arrival',
   'record_customer_call',
+  'record_customer_call_attempt',
   'record_pickup_code_failure',
   'record_recovery_otp_failure',
   'record_rider_location',
@@ -94,6 +100,7 @@ const TENANT_RPCS = [
   'redeem_rider_join_code',
   'resolve_customer_unreachable',
   'settle_rider_week',
+  'start_customer_unavailable_wait',
   'verify_delivery_code',
   'verify_pickup_code',
 ];

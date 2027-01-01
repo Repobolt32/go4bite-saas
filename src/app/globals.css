@@ -220,3 +220,37 @@ body {
 .customer-header-offset {
   padding-top: 6rem;
 }
+
+/* Rapido road scene animations (tracker ticket #219) */
+@keyframes rapidoRoadDash {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-48px);
+  }
+}
+
+@keyframes rapidoScooterBob {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+.rapido-road-dash {
+  animation: rapidoRoadDash 0.9s linear infinite;
+}
+
+.rapido-scooter-bob {
+  animation: rapidoScooterBob 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rapido-road-dash,
+  .rapido-scooter-bob {
+    animation: none !important;
+  }
+}
