@@ -19,6 +19,8 @@ const TENANT_TABLES = [
   'batches',
   'categories',
   'customers',
+  // #223: dish ratings belong to one restaurant; aggregates are tenant-scoped.
+  'dish_ratings',
   'invoice_fy_counters',
   'items',
   'menu_items',
@@ -34,6 +36,8 @@ const TENANT_TABLES = [
   'orders',
   'payments',
   'restaurant_settings_v2',
+  // #210: per-(restaurant_id, rider_id) penalty debt balance (debt scope diverges from upstream global rider column).
+  'rider_debt_balances',
   // S2 rider membership: both tables carry restaurant_id.
   'rider_join_codes',
   'rider_memberships',
@@ -67,6 +71,8 @@ const RIDER_RPC_SURFACE = /rider|membership|pickup|deliver|dispatch|settle|locat
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
 // later S1/S2 ticket adds its tenant-aware RPC here.
 const TENANT_RPCS = [
+  // Ticket #202: automatic second-order batching acceptance.
+  'accept_second_order_batch_v2',
   'allocate_order_invoice_number',
   // S4-08: webhook replay ledger keyed (restaurant_id, event_id).
   'claim_webhook_event',
@@ -79,6 +85,7 @@ const TENANT_RPCS = [
   'disconnect_rider_membership',
   'dispatch_pickup_order',
   'get_customer_unavailable_case',
+  'get_dish_rating_stats',
   'get_pending_recovery_otp',
   'issue_recovery_otp',
   'mark_customer_reached',
@@ -107,7 +114,6 @@ const DEBT_ALLOWLIST = new Map([
   ['src/app/actions/onboardingActions.ts', 'P4 (accounts/provisioning)'],
   ['src/app/actions/offerActions.ts', 'P2 (offers surface)'],
   ['src/app/actions/orderActions.ts', 'P2 (order graph)'],
-  ['src/app/actions/ratingActions.ts', 'P2 (order graph)'],
   ['src/lib/pickupCode.ts', 'P3 (upsert writes restaurant_id; close is by order id)'],
   ['src/lib/tenantDb.ts', 'gatekeeper itself'],
 ]);

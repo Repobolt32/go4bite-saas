@@ -203,6 +203,64 @@ describe('recordRiderLocation', () => {
     expect(hoisted.rpc).toHaveBeenCalled();
   });
 
+  it('accepts an unchanged same-point ping 60 s after the previous fix (S3 stationary heartbeat)', async () => {
+    // A parked rider's heartbeat re-uploads the identical position; the server
+    // must keep accepting it (zero distance is never impossible travel).
+    const prevStamp = new Date(Date.now() - 60_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      {
+        data: {
+          current_location: { lat: 24.79, lng: 85.01 },
+          location_updated_at: prevStamp,
+          rider_memberships: [
+            { restaurant_id: TENANT_ID, status: 'active', joined_at: new Date(Date.now() - 3600_000).toISOString() },
+          ],
+        },
+        error: null,
+      },
+    );
+
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
+
+    expect(result).toEqual({ success: true });
+    expect(hoisted.rpc).toHaveBeenCalledWith('record_rider_location', {
+      p_restaurant_id: TENANT_ID,
+      p_rider_id: 'rider-1',
+      p_lat: 24.79,
+      p_lng: 85.01,
+      p_order_stamps: [],
+    });
+  });
+
+  it('still rejects a genuinely impossible jump between pings', async () => {
+    // Same seam, opposite case: acceptance of stationary heartbeats must not
+    // mean the spoofing guard went away.
+    const prevStamp = new Date(Date.now() - 60_000).toISOString();
+    routeTables(
+      ordersQuery({ data: [], error: null }),
+      {
+        data: {
+          current_location: { lat: 24.89, lng: 85.11 },
+          location_updated_at: prevStamp,
+          rider_memberships: [
+            { restaurant_id: TENANT_ID, status: 'active', joined_at: new Date(Date.now() - 3600_000).toISOString() },
+          ],
+        },
+        error: null,
+      },
+    );
+
+    const result = await recordRiderLocation('rider-1', 24.79, 85.01, TENANT_ID);
+
+    expect(result).toEqual({
+      success: false,
+      rejected: true,
+      error: 'Location update rejected: impossible travel speed',
+    });
+    expect(hoisted.rpc).not.toHaveBeenCalled();
+  });
+
   it('refuses to write without a tenant', async () => {
     const orders = ordersQuery({ data: [], error: null });
     routeTables(orders);

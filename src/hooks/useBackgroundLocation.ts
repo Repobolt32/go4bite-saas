@@ -27,6 +27,8 @@ interface LocationSyncPlugin {
     url: string;
     intervalMillis?: number;
     distanceFilterMeters?: number;
+    /** Same-point upload cadence while stationary (S3 heartbeat). */
+    stationaryHeartbeatMillis?: number;
   }): Promise<{ started?: boolean; backgroundGranted?: boolean } | void>;
   stopTracking(): Promise<void>;
   addListener(
@@ -50,6 +52,14 @@ interface LocationSyncPlugin {
 export const LocationSync = registerPlugin<LocationSyncPlugin>('LocationSync');
 
 const MIN_MOVE_KM = 0.025;
+
+/**
+ * S3: stationary heartbeat. The native request gates fixes on distance (25 m),
+ * so a parked rider uploads nothing and the customer map freezes. This
+ * time-based interval keeps an unchanged position flowing (~60 s) while the
+ * moving cadence keeps the 25 m gate.
+ */
+const STATIONARY_HEARTBEAT_MILLIS = 60000;
 
 export function useBackgroundLocation(
   riderId: string,
@@ -76,6 +86,7 @@ export function useBackgroundLocation(
     url: string;
     intervalMillis: number;
     distanceFilterMeters: number;
+    stationaryHeartbeatMillis: number;
   } | null>(null);
 
   useEffect(() => {
@@ -314,6 +325,7 @@ export function useBackgroundLocation(
             url: targetBaseUrl + '/api/rider/location',
             intervalMillis: 10000,
             distanceFilterMeters: 25,
+            stationaryHeartbeatMillis: STATIONARY_HEARTBEAT_MILLIS,
           };
           const startResult = await LocationSync.startTracking({
             ...nativeParamsRef.current,
