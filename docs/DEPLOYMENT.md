@@ -115,6 +115,7 @@ returns sweep, all in `bom1`:
 | `/api/cron/reconcile-payments` | `0 1 * * *` | Compare recent orders with Razorpay truth; confirm or flag divergence. |
 | `/api/cron/returns-sla` | `* * * * *` | Auto-close returns after 120 minutes. A handed-back return resolves as `returned`; an unconfirmed one force-closes. No penalty is applied. |
 | `/api/cron/reconcile-webhook-events` | `0 3 * * *` | Replay stale webhook events from the ledger. |
+| `/api/cron/customer-unavailable-retention` | `0 5 * * *` | Purge customer-unavailable evidence objects 7 days after resolution or dispute close (tenant-scoped, DB-clock, idempotent). |
 
 `/api/cron/complete-stuck-orders` exists as a route but is **not** in `vercel.json`.
 [`20260922000000_schedule_complete_stuck_orders.sql`](../supabase/migrations/20260922000000_schedule_complete_stuck_orders.sql)

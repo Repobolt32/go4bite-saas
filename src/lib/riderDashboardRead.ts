@@ -320,7 +320,7 @@ async function fetchActiveOrdersEnriched(
   let leaveAtDoorEnabled = false;
   let payoutConfig: RiderPayoutConfig = { ...DEFAULT_RIDER_PAYOUT };
   let reportsByOrder = new Map<string, Record<string, unknown>>();
-  let attemptsByOrder = new Map<string, { count: number; lastAt: string | null }>();
+  const attemptsByOrder = new Map<string, { count: number; lastAt: string | null }>();
   let casesByOrder = new Map<string, CustomerUnavailableCaseSummary | null>();
   const orderIds = rows.map((r) => r.id as string);
   try {

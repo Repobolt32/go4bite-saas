@@ -31,6 +31,9 @@ import {
 import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { tenantDb } from '@/lib/tenantDb';
+import { randomUUID } from 'node:crypto';
+import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
+import { mintCustomerUnavailableEvidenceSignedUrl } from '@/lib/customerUnavailableEvidence';
 import { resolveOrderTenant } from '@/lib/requestTenant';
 import { pickupOtpMatches, hashPickupOtp } from '@/lib/pickupOtp';
 import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
@@ -41,8 +44,18 @@ import {
   validatePinProof,
 } from '@/lib/unreachable';
 import {
+  CUSTOMER_UNAVAILABLE_ALERT_EVENT,
+  CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET,
+  CUSTOMER_UNAVAILABLE_EVIDENCE_EXTENSIONS,
+  CUSTOMER_UNAVAILABLE_EVIDENCE_MAX_BYTES,
+  CUSTOMER_UNAVAILABLE_EVIDENCE_TYPES,
   alertStateFor,
   customerUnavailableRefusalMessage,
+  evidenceObjectPath,
+  isEvidencePathInCase,
+  type CustomerUnavailableAttemptInfo,
+  type CustomerUnavailableCaseView,
+  type CustomerUnavailableEvidenceInfo,
 } from '@/lib/customerUnavailable';
 import { resolveCustomerUnreachable } from '@/lib/unreachableService';
 import { PICKUP_CODE_LENGTH, PICKUP_CODE_MAX_ATTEMPTS, PICKUP_CODE_LOCKOUT_SECONDS } from '@/lib/pickupCode';
@@ -2888,5 +2901,355 @@ async function loadRider24HHistory(sessionToken: string, riderId: string) {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to fetch history';
     return { success: false, error: message, data: [] };
+  }
+}
+
+// ─── #216: customer-unavailable evidence ────────────────────────────────────
+
+interface CustomerUnavailableCaseLookupRow {
+  id: string;
+  order_id?: string;
+  rider_id: string;
+  status: string;
+  outcome?: string | null;
+  wait_started_at?: string | null;
+  wait_expires_at: string;
+  declared_at: string | null;
+  resolved_at?: string | null;
+  evidence_object_path?: string | null;
+  evidence_content_type?: string | null;
+  evidence_size_bytes?: number | string | null;
+  evidence_uploaded_at?: string | null;
+  evidence_purged_at?: string | null;
+  dispute_status?: string | null;
+  dispute_opened_at?: string | null;
+  dispute_closed_at?: string | null;
+}
+
+interface RiderOutboxAlertRow {
+  status?: string | null;
+  attempts?: number | string | null;
+  sent_at?: string | null;
+  provider_message_id?: string | null;
+  last_error?: string | null;
+}
+
+async function authorizeCustomerUnavailableSession(
+  sessionToken: string,
+): Promise<{ ok: true; riderId: string; tenantId: string } | { ok: false; error: string }> {
+  const session = await verifyRiderToken(sessionToken);
+  if (!session.success || !session.session?.id) {
+    return { ok: false, error: session.error ?? 'Unauthorized' };
+  }
+  const riderId = session.session.id;
+  if (!isValidUUID(riderId)) return { ok: false, error: 'Invalid rider ID' };
+  const gate = await requireRiderMembership(sessionToken);
+  if (!gate.success) {
+    return { ok: false, error: gate.error ?? RIDER_NOT_MEMBER_ERROR };
+  }
+  return { ok: true, riderId, tenantId: gate.membership.restaurantId };
+}
+
+async function discardUploadedEvidenceObject(path: string): Promise<void> {
+  try {
+    await supabaseAdmin.storage.from(CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET).remove([path]);
+  } catch (removeErr) {
+    logger.error('[uploadCustomerUnavailableEvidence] failed to remove refused object:', removeErr);
+  }
+}
+
+/**
+ * #216: validate (magic bytes, type, size, extension) and upload the cropped
+ * call-history screenshot to the private bucket, then attach metadata through
+ * the tenant-scoped RPC. Any refusal removes the uploaded object so no object
+ * or metadata survives a rejected upload.
+ */
+export async function uploadCustomerUnavailableEvidence(formData: FormData) {
+  const sessionToken = String(formData.get('sessionToken') ?? '');
+  const orderId = String(formData.get('orderId') ?? '');
+  const riderId = String(formData.get('riderId') ?? '');
+
+  const auth = await authorizeCustomerUnavailableRider(sessionToken, orderId, riderId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const fileEntry = formData.get('file');
+  if (!fileEntry || typeof fileEntry === 'string') {
+    return { success: false, error: 'No file provided' };
+  }
+  const file = fileEntry as File;
+  if (typeof file.arrayBuffer !== 'function') {
+    return { success: false, error: 'No file provided' };
+  }
+
+  const declaredType = file.type || '';
+  if (
+    !CUSTOMER_UNAVAILABLE_EVIDENCE_TYPES.includes(
+      declaredType as (typeof CUSTOMER_UNAVAILABLE_EVIDENCE_TYPES)[number],
+    )
+  ) {
+    return { success: false, error: 'Invalid file type. Please upload a JPG, PNG, WebP or AVIF image.' };
+  }
+  if (file.size <= 0 || file.size > CUSTOMER_UNAVAILABLE_EVIDENCE_MAX_BYTES) {
+    return { success: false, error: 'Image too large. Max size is 10MB.' };
+  }
+  const fileName = file.name || 'evidence.jpg';
+  const fileExt = (fileName.split('.').pop() || '').toLowerCase();
+  if (!CUSTOMER_UNAVAILABLE_EVIDENCE_EXTENSIONS.includes(fileExt)) {
+    return { success: false, error: 'Invalid file extension. Please upload a JPG, PNG, WebP or AVIF image.' };
+  }
+
+  let buffer: Buffer;
+  try {
+    buffer = Buffer.from(await file.arrayBuffer());
+  } catch {
+    return { success: false, error: 'Could not read image. Please try again.' };
+  }
+  if (buffer.length <= 0 || buffer.length > CUSTOMER_UNAVAILABLE_EVIDENCE_MAX_BYTES) {
+    return { success: false, error: 'Image too large. Max size is 10MB.' };
+  }
+  const detectedType = detectImageType(buffer);
+  if (!detectedType) {
+    return {
+      success: false,
+      error: 'Invalid image content. Please upload a real JPG, PNG, WebP or AVIF image.',
+    };
+  }
+  const detectedExt = extensionForImageType(detectedType);
+
+  try {
+    const { data: caseRaw, error: caseError } = await tenantDb(auth.tenantId)
+      .select('order_unreachable_reports', 'id, rider_id, status, declared_at, wait_expires_at')
+      .eq('order_id', orderId)
+      .not('wait_started_at', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (caseError) {
+      logger.error('[uploadCustomerUnavailableEvidence] case read failed:', caseError);
+      return { success: false, error: 'Could not upload evidence. Please try again.' };
+    }
+    if (!caseRaw) {
+      const reason = 'no_case';
+      return { success: false, error: customerUnavailableRefusalMessage(reason), reason };
+    }
+    const caseRow = caseRaw as unknown as {
+      id: string;
+      rider_id: string;
+      status: string;
+      declared_at: string | null;
+      wait_expires_at: string;
+    };
+    if (caseRow.rider_id !== riderId) {
+      const reason = 'not_assigned';
+      return { success: false, error: customerUnavailableRefusalMessage(reason), reason };
+    }
+    if (caseRow.status !== 'open' || caseRow.declared_at) {
+      const reason = 'case_not_active';
+      return { success: false, error: customerUnavailableRefusalMessage(reason), reason };
+    }
+
+    const caseId = caseRow.id;
+    const path = evidenceObjectPath(auth.tenantId, orderId, caseId, detectedExt, randomUUID());
+
+    const { error: uploadError } = await supabaseAdmin.storage
+      .from(CUSTOMER_UNAVAILABLE_EVIDENCE_BUCKET)
+      .upload(path, buffer, {
+        contentType: detectedType,
+        cacheControl: '0',
+        upsert: false,
+      });
+    if (uploadError) {
+      logger.error('[uploadCustomerUnavailableEvidence] storage upload failed:', uploadError);
+      return { success: false, error: 'Upload failed. Please call the restaurant.' };
+    }
+
+    const { data: attachData, error: attachError } = await tenantDb(auth.tenantId).rpc(
+      'attach_customer_unavailable_evidence',
+      {
+        p_order_id: orderId,
+        p_rider_id: riderId,
+        p_object_path: path,
+        p_content_type: detectedType,
+        p_size: buffer.length,
+      },
+    );
+    if (attachError) {
+      logger.error('[uploadCustomerUnavailableEvidence] attach RPC failed:', attachError);
+      await discardUploadedEvidenceObject(path);
+      return { success: false, error: 'Upload failed. Please call the restaurant.' };
+    }
+    const row = firstRow<{ result?: string; reason?: string | null; case_id?: string | null }>(
+      attachData,
+    );
+    if (!row || row.result !== 'attached') {
+      const reason = row?.reason ?? null;
+      // Every refusal — including not_assigned / order_not_active — removes
+      // the object so a refused upload never leaves bytes in Storage.
+      await discardUploadedEvidenceObject(path);
+      return {
+        success: false,
+        error: customerUnavailableRefusalMessage(reason),
+        reason: reason ?? undefined,
+      };
+    }
+    revalidatePath('/rider/dashboard');
+    return { success: true, data: { caseId: row.case_id ?? caseId } };
+  } catch (err) {
+    logger.error('[uploadCustomerUnavailableEvidence] failed:', err);
+    return { success: false, error: 'Upload failed. Please call the restaurant.' };
+  }
+}
+
+/** #216: short-lived signed evidence URL for the case's own rider only. */
+export async function getRiderCustomerUnavailableEvidenceUrl(
+  sessionToken: string,
+  orderId: string,
+) {
+  if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+  const auth = await authorizeCustomerUnavailableSession(sessionToken);
+  if (!auth.ok) return { success: false, error: auth.error };
+  try {
+    const { data: caseRaw, error } = await tenantDb(auth.tenantId)
+      .select(
+        'order_unreachable_reports',
+        'id, order_id, rider_id, evidence_object_path, evidence_purged_at',
+      )
+      .eq('order_id', orderId)
+      .not('wait_started_at', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !caseRaw) return { success: false, error: 'Evidence not available' };
+    const c = caseRaw as unknown as {
+      id: string;
+      order_id: string;
+      rider_id: string;
+      evidence_object_path: string | null;
+      evidence_purged_at: string | null;
+    };
+    if (c.rider_id !== auth.riderId) return { success: false, error: 'Not authorized' };
+    if (!c.evidence_object_path || c.evidence_purged_at) {
+      return { success: false, error: 'Evidence not available' };
+    }
+    if (!isEvidencePathInCase(auth.tenantId, orderId, c.id, c.evidence_object_path)) {
+      return { success: false, error: 'Evidence not available' };
+    }
+    const signed = await mintCustomerUnavailableEvidenceSignedUrl(
+      auth.tenantId,
+      orderId,
+      c.id,
+      c.evidence_object_path,
+    );
+    if (!signed) return { success: false, error: 'Evidence not available' };
+    return { success: true, data: { url: signed.url, expiresIn: signed.expiresIn } };
+  } catch (err) {
+    logger.error('[getRiderCustomerUnavailableEvidenceUrl] failed:', err);
+    return { success: false, error: 'Evidence not available' };
+  }
+}
+
+/** #216: rider view of their own case status/evidence until purged. */
+export async function getRiderCustomerUnavailableCase(
+  sessionToken: string,
+  orderId: string,
+) {
+  if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+  const auth = await authorizeCustomerUnavailableSession(sessionToken);
+  if (!auth.ok) return { success: false, error: auth.error };
+  try {
+    const { data: caseRaw, error: caseError } = await tenantDb(auth.tenantId)
+      .select(
+        'order_unreachable_reports',
+        'id, order_id, rider_id, status, outcome, wait_started_at, wait_expires_at, declared_at, resolved_at, evidence_object_path, evidence_content_type, evidence_size_bytes, evidence_uploaded_at, evidence_purged_at, dispute_status, dispute_opened_at, dispute_closed_at',
+      )
+      .eq('order_id', orderId)
+      .not('wait_started_at', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (caseError) {
+      logger.error('[getRiderCustomerUnavailableCase] case read failed:', caseError);
+      return { success: false, error: 'Could not load case' };
+    }
+    if (!caseRaw) return { success: false, error: 'No customer-unavailable case for this order' };
+    const c = caseRaw as unknown as CustomerUnavailableCaseLookupRow;
+    if (c.rider_id !== auth.riderId) return { success: false, error: 'Not authorized' };
+
+    const [attemptsRes, outboxRes] = await Promise.all([
+      tenantDb(auth.tenantId)
+        .select('order_unreachable_call_attempts', 'sequence, attempted_at')
+        .eq('order_id', orderId)
+        .order('sequence', { ascending: true }),
+      tenantDb(auth.tenantId)
+        .select('whatsapp_outbox', 'status, attempts, sent_at, provider_message_id, last_error')
+        .eq('order_id', orderId)
+        .eq('event_type', CUSTOMER_UNAVAILABLE_ALERT_EVENT)
+        .maybeSingle(),
+    ]);
+
+    const attempts: CustomerUnavailableAttemptInfo[] = Array.isArray(attemptsRes.data)
+      ? (attemptsRes.data as unknown as Array<{ sequence: number | string; attempted_at: string }>).map(
+          (a) => ({ sequence: Number(a.sequence), attempted_at: a.attempted_at }),
+        )
+      : [];
+    const outbox = (outboxRes.data ?? null) as unknown as RiderOutboxAlertRow | null;
+    const alertStatus = outbox?.status ?? null;
+    const purged = Boolean(c.evidence_purged_at);
+    const validPath = isEvidencePathInCase(auth.tenantId, orderId, c.id, c.evidence_object_path);
+    const hasEvidence = validPath && !purged;
+    const signed = hasEvidence
+      ? await mintCustomerUnavailableEvidenceSignedUrl(
+          auth.tenantId,
+          orderId,
+          c.id,
+          c.evidence_object_path,
+        )
+      : null;
+
+    const evidence: CustomerUnavailableEvidenceInfo = {
+      available: hasEvidence,
+      purged,
+      purged_at: c.evidence_purged_at ?? null,
+      uploaded_at: c.evidence_uploaded_at ?? null,
+      content_type: c.evidence_content_type ?? null,
+      size: c.evidence_size_bytes != null ? Number(c.evidence_size_bytes) : null,
+      signed_url: signed?.url ?? null,
+      signed_url_expires_in: signed?.expiresIn ?? null,
+    };
+
+    const mappedStatus = c.declared_at
+      ? 'declared'
+      : c.status === 'open'
+        ? 'active'
+        : 'resolved';
+    const outcome = c.outcome ?? (c.declared_at ? 'customer_unavailable' : null);
+    const data: CustomerUnavailableCaseView = {
+      orderId,
+      caseId: c.id,
+      status: mappedStatus,
+      outcome,
+      waitStartedAt: c.wait_started_at ?? '',
+      waitExpiresAt: c.wait_expires_at,
+      declaredAt: c.declared_at,
+      resolvedAt: c.resolved_at ?? null,
+      disputeStatus: c.dispute_status ?? 'none',
+      disputeOpenedAt: c.dispute_opened_at ?? null,
+      disputeClosedAt: c.dispute_closed_at ?? null,
+      attempts,
+      alert: {
+        status: alertStatus,
+        attempts: Number(outbox?.attempts ?? 0),
+        sent_at: outbox?.sent_at ?? null,
+        provider_message_id: outbox?.provider_message_id ?? null,
+        last_error: outbox?.last_error ?? null,
+        state: alertStateFor(alertStatus),
+      },
+      evidence,
+    };
+    return { success: true, data };
+  } catch (err) {
+    logger.error('[getRiderCustomerUnavailableCase] failed:', err);
+    return { success: false, error: 'Could not load case' };
   }
 }

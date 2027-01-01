@@ -5,12 +5,16 @@ const mocks = vi.hoisted(() => ({
   recordCustomerArrival: vi.fn(),
   recordCustomerCallAttempt: vi.fn(),
   startCustomerUnavailableWait: vi.fn(),
+  uploadCustomerUnavailableEvidence: vi.fn(),
+  getRiderCustomerUnavailableEvidenceUrl: vi.fn(),
 }));
 
 vi.mock('@/app/actions/riderActions', () => ({
   recordCustomerArrival: mocks.recordCustomerArrival,
   recordCustomerCallAttempt: mocks.recordCustomerCallAttempt,
   startCustomerUnavailableWait: mocks.startCustomerUnavailableWait,
+  uploadCustomerUnavailableEvidence: mocks.uploadCustomerUnavailableEvidence,
+  getRiderCustomerUnavailableEvidenceUrl: mocks.getRiderCustomerUnavailableEvidenceUrl,
 }));
 
 import CustomerUnavailablePanel from '@/components/rider/CustomerUnavailablePanel';
@@ -134,5 +138,120 @@ describe('#214 CustomerUnavailablePanel', () => {
         'Pickup must be verified first',
       ),
     );
+  });
+
+  it('shows the evidence upload control only after the wait elapsed and uploads a screenshot', async () => {
+    const elapsedCase = {
+      id: 'c1',
+      status: 'active',
+      outcome: null,
+      wait_started_at: '2027-01-01T10:00:00.000Z',
+      wait_expires_at: '2027-01-01T10:07:00.000Z',
+      declared_at: null,
+      resolved_at: null,
+      alert_status: 'sent',
+      alert_state: 'sent' as const,
+      alert_error: null,
+      evidence_available: false,
+      evidence_purged: false,
+      dispute_status: 'none',
+    };
+    mocks.uploadCustomerUnavailableEvidence.mockResolvedValue({
+      success: true,
+      data: { caseId: 'c1' },
+    });
+    renderPanel({
+      caseSummary: elapsedCase,
+      serverNow: '2027-01-01T10:07:30.000Z',
+    });
+    const input = screen.getByTestId(`customer-evidence-input-${ORDER}`) as HTMLInputElement;
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'call.png', {
+      type: 'image/png',
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.click(screen.getByTestId(`customer-evidence-upload-btn-${ORDER}`));
+    await waitFor(() =>
+      expect(mocks.uploadCustomerUnavailableEvidence).toHaveBeenCalledTimes(1),
+    );
+    const formData = mocks.uploadCustomerUnavailableEvidence.mock.calls[0][0] as FormData;
+    expect(formData.get('sessionToken')).toBe('tok');
+    expect(formData.get('orderId')).toBe(ORDER);
+    expect(formData.get('riderId')).toBe(RIDER);
+    expect(formData.get('file')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByTestId(`customer-evidence-uploaded-${ORDER}`).textContent).toContain(
+        'Evidence uploaded',
+      ),
+    );
+    cleanup();
+  });
+
+  it('shows the refusal copy when evidence upload is rejected', async () => {
+    const elapsedCase = {
+      id: 'c1',
+      status: 'active',
+      outcome: null,
+      wait_started_at: '2027-01-01T10:00:00.000Z',
+      wait_expires_at: '2027-01-01T10:07:00.000Z',
+      declared_at: null,
+      resolved_at: null,
+      alert_status: 'sent',
+      alert_state: 'sent' as const,
+      alert_error: null,
+      evidence_available: false,
+      evidence_purged: false,
+      dispute_status: 'none',
+    };
+    mocks.uploadCustomerUnavailableEvidence.mockResolvedValue({
+      success: false,
+      error: 'The 7-minute wait has not elapsed yet',
+    });
+    renderPanel({
+      caseSummary: elapsedCase,
+      serverNow: '2027-01-01T10:07:30.000Z',
+    });
+    const input = screen.getByTestId(`customer-evidence-input-${ORDER}`) as HTMLInputElement;
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'call.jpg', { type: 'image/jpeg' });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.click(screen.getByTestId(`customer-evidence-upload-btn-${ORDER}`));
+    await waitFor(() =>
+      expect(screen.getByTestId(`customer-unavailable-error-${ORDER}`).textContent).toBe(
+        'The 7-minute wait has not elapsed yet',
+      ),
+    );
+  });
+
+  it('mints a short-lived evidence link on demand for an uploaded screenshot', async () => {
+    mocks.getRiderCustomerUnavailableEvidenceUrl.mockResolvedValue({
+      success: true,
+      data: { url: 'https://storage.example/signed?expires=60', expiresIn: 60 },
+    });
+    renderPanel({
+      caseSummary: {
+        id: 'c1',
+        status: 'active',
+        outcome: null,
+        wait_started_at: '2027-01-01T10:00:00.000Z',
+        wait_expires_at: '2027-01-01T10:07:00.000Z',
+        declared_at: null,
+        resolved_at: null,
+        alert_status: 'sent',
+        alert_state: 'sent',
+        alert_error: null,
+        evidence_available: true,
+        evidence_purged: false,
+        dispute_status: 'none',
+      },
+      serverNow: '2027-01-01T10:07:30.000Z',
+    });
+    fireEvent.click(screen.getByTestId(`customer-evidence-view-btn-${ORDER}`));
+    await waitFor(() =>
+      expect(mocks.getRiderCustomerUnavailableEvidenceUrl).toHaveBeenCalledWith('tok', ORDER),
+    );
+    await waitFor(() => {
+      const link = screen.getByTestId(`customer-evidence-link-${ORDER}`);
+      expect(link.getAttribute('href')).toBe('https://storage.example/signed?expires=60');
+      expect(link.textContent).toContain('signed link expires in 60s');
+    });
   });
 });
