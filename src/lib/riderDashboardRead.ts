@@ -78,16 +78,20 @@ export async function fetchPendingReturns(
     const joined = Array.isArray(r.orders)
       ? (r.orders[0] as PendingReturnOrderJoin | undefined)
       : (r.orders as PendingReturnOrderJoin | null | undefined);
-    return {
+    const base: RiderPendingReturn = {
       returnId: String(r.id),
       orderId: String(r.order_id),
       createdAt: (r.created_at as string | null) ?? null,
-      friendlyId: joined?.friendly_id ?? null,
-      customerName: joined?.customer_name ?? null,
-      customerPhone: joined?.customer_phone ?? null,
-      deliveryAddress: joined?.delivery_address ?? null,
-      cancelledBy: joined?.cancelled_by ?? null,
-      cancelReason: joined?.cancel_reason ?? null,
+    };
+    if (!joined) return base;
+    return {
+      ...base,
+      friendlyId: joined.friendly_id ?? null,
+      customerName: joined.customer_name ?? null,
+      customerPhone: joined.customer_phone ?? null,
+      deliveryAddress: joined.delivery_address ?? null,
+      cancelledBy: joined.cancelled_by ?? null,
+      cancelReason: joined.cancel_reason ?? null,
     };
   });
 }
