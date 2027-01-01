@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   updateRiderBaseRate: vi.fn(),
   updateReturnPaySettings: vi.fn(),
   updatePeakPaySettings: vi.fn(),
+  updateBatchingEnabled: vi.fn(),
   updateOperatingHours: vi.fn(),
   push: vi.fn(),
 }));
@@ -17,6 +18,7 @@ vi.mock('@/app/actions/ownerActions', () => ({
   updateRiderBaseRate: mocks.updateRiderBaseRate,
   updateReturnPaySettings: mocks.updateReturnPaySettings,
   updatePeakPaySettings: mocks.updatePeakPaySettings,
+  updateBatchingEnabled: mocks.updateBatchingEnabled,
   updateOperatingHours: mocks.updateOperatingHours,
 }));
 vi.mock('@/components/ui/ToastProvider', () => ({ useToast: () => ({ push: mocks.push }) }));
@@ -48,6 +50,7 @@ describe('DeliverySettingsForm (#148 customer vs rider rate split)', () => {
       success: true,
       data: { enabled: false, startTime: null, endTime: null, amount: 0 },
     });
+    mocks.updateBatchingEnabled.mockResolvedValue({ success: true, data: { enabled: true } });
     mocks.updateOperatingHours.mockResolvedValue({ success: true });
   });
 
@@ -206,6 +209,70 @@ describe('DeliverySettingsForm (#148 customer vs rider rate split)', () => {
     expect(mocks.updateRiderBaseRate).not.toHaveBeenCalled();
     expect(mocks.updateReturnPaySettings).not.toHaveBeenCalled();
     expect(mocks.updatePeakPaySettings).not.toHaveBeenCalled();
+    expect(mocks.updateBatchingEnabled).not.toHaveBeenCalled();
     expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
+  });
+
+  it('loads the Automatic batching switch off, renders helper copy, and saves off/on with the rest of the form', async () => {
+    mocks.getRestaurantSettings.mockResolvedValue({
+      success: true,
+      data: {
+        delivery_rate_per_km: 18,
+        rider_base_rate_per_km: 14,
+        return_pay_enabled: false,
+        return_pay_per_km: 3,
+        peak_pay_enabled: false,
+        peak_pay_start: null,
+        peak_pay_end: null,
+        peak_pay_amount: 0,
+        batching_enabled: false,
+        batchingEnabled: false,
+        open_time: '09:00:00',
+        close_time: '22:00:00',
+      },
+    });
+
+    render(<DeliverySettingsForm />);
+    const toggle = await screen.findByLabelText('Automatic batching');
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(toggle.closest('label')).toHaveTextContent(/riders take one order at a time/i);
+    expect(toggle.closest('label')).toHaveTextContent(/first-order dispatch is unchanged/i);
+    expect(toggle.closest('label')).toHaveTextContent(/trips already batched continue to completion/i);
+
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() => expect(mocks.updateBatchingEnabled).toHaveBeenCalledWith(true));
+    expect(mocks.updateOperatingHours).toHaveBeenCalledWith('09:00', '22:00');
+    expect(mocks.push).toHaveBeenCalledWith(expect.stringMatching(/saved/i), 'success');
+  });
+
+  it('defaults Automatic batching to on when the settings row has no flag', async () => {
+    render(<DeliverySettingsForm />);
+    const toggle = await screen.findByLabelText('Automatic batching');
+    await waitFor(() => expect(toggle).toBeChecked());
+
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() => expect(mocks.updateBatchingEnabled).toHaveBeenCalledWith(true));
+  });
+
+  it('shows an error and stops saving remaining settings when the batching switch save fails', async () => {
+    mocks.updateBatchingEnabled.mockResolvedValue({
+      success: false,
+      error: 'Failed to save automatic batching setting',
+    });
+
+    render(<DeliverySettingsForm />);
+    const toggle = await screen.findByLabelText('Automatic batching');
+    await waitFor(() => expect(toggle).toBeChecked());
+    fireEvent.click(toggle);
+
+    fireEvent.click(screen.getByRole('button', { name: /save delivery settings/i }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(/failed to save automatic batching setting/i),
+    );
+    expect(mocks.updateBatchingEnabled).toHaveBeenCalledWith(false);
+    expect(mocks.updateOperatingHours).not.toHaveBeenCalled();
+    expect(mocks.push).not.toHaveBeenCalled();
   });
 });
