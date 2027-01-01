@@ -49,6 +49,7 @@ import {
   DEFAULT_RETURN_PAY_PER_KM,
 } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
+import { isAutomaticBatchingEnabled } from '@/lib/batchingConfig';
 import {
   evaluateAutomaticBatch,
   isRiderLocationFresh,
@@ -1824,6 +1825,11 @@ export async function getOffersForRider(
       return { success: true, data: [], secondOrderOffer: null };
     }
 
+    // #205: read the tenant's automatic-batching switch fresh on every poll so
+    // an owner's saved change applies on the next refresh. First-order offers
+    // are unaffected when off.
+    const batchingEnabled = await isAutomaticBatchingEnabled(tenantId);
+
     // Tenant-scoped active orders: another restaurant's orders never count
     // toward this tenant's offer pairing or cap.
     const { data: activeOrders, error: activeErr } = await supabaseAdmin
@@ -1841,6 +1847,10 @@ export async function getOffersForRider(
 
     const active = ((activeOrders as unknown as SecondOrderOrderRow[] | null) || []);
     if (active.length >= 2) {
+      return { success: true, data: [], secondOrderOffer: null };
+    }
+
+    if (active.length === 1 && !batchingEnabled) {
       return { success: true, data: [], secondOrderOffer: null };
     }
 
@@ -2105,6 +2115,8 @@ function staleOfferResult(
 
 function mapRpcRefusal(reason: string | null | undefined): AcceptSecondOrderOfferResult {
   switch (reason) {
+    case 'batching_disabled':
+      return { ...staleOfferResult(), reason: 'batching_disabled' };
     case 'stale_active':
     case 'stale_location':
     case 'stale_offer':
@@ -2238,6 +2250,13 @@ export async function acceptSecondOrderOffer(
     };
   }
   const tenantId = membership.restaurantId;
+
+  // #205: when the tenant's owner switched automatic batching off, refuse
+  // before touching offer state or writing anything. The DB RPC re-checks the
+  // switch under the settings row lock inside its transaction.
+  if (!(await isAutomaticBatchingEnabled(tenantId))) {
+    return { ...staleOfferResult(), reason: 'batching_disabled' };
+  }
 
   try {
     const { data: riderRow, error: riderErr } = await supabaseAdmin

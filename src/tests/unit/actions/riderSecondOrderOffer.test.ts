@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   verifyAdminSession: vi.fn(),
   requireRiderMembership: vi.fn(),
   getRiderPayoutConfig: vi.fn(),
+  isAutomaticBatchingEnabled: vi.fn(),
   revalidatePath: vi.fn(),
 }));
 
@@ -40,6 +41,9 @@ vi.mock('@/lib/validation', () => ({
 }));
 vi.mock('@/lib/riderPayoutConfig', () => ({
   getRiderPayoutConfig: mocks.getRiderPayoutConfig,
+}));
+vi.mock('@/lib/batchingConfig', () => ({
+  isAutomaticBatchingEnabled: mocks.isAutomaticBatchingEnabled,
 }));
 vi.mock('@/lib/rateLimit', () => ({
   rateLimit: vi.fn(() => ({ allowed: true, remaining: 9 })),
@@ -248,6 +252,7 @@ beforeEach(() => {
     membership: { id: 'm1', restaurantId: TENANT_A },
   });
   mocks.getRiderPayoutConfig.mockResolvedValue(PAYOUT_CONFIG);
+  mocks.isAutomaticBatchingEnabled.mockResolvedValue(true);
   mockRpc();
 });
 
@@ -264,6 +269,53 @@ describe('getOffersForRider automatic second-order offer', () => {
     expect(result.secondOrderOffer?.candidateOrderId).toBe(CANDIDATE_ID);
     expect(result.secondOrderOffer?.combinedPayout).toBeGreaterThan(0);
     expect(result.secondOrderOffer?.additionalEarning).toBeGreaterThan(0);
+    expect(mocks.isAutomaticBatchingEnabled).toHaveBeenCalledWith(TENANT_A);
+  });
+
+  it('withholds second-order offers when the tenant switch is off and re-reads it fresh on the next poll', async () => {
+    mocks.isAutomaticBatchingEnabled.mockResolvedValueOnce(false);
+    programDb(offerScript());
+
+    const offResult = await getOffersForRider('token');
+    expect(offResult.success).toBe(true);
+    expect(offResult.data).toEqual([]);
+    expect(offResult.secondOrderOffer).toBeNull();
+    expect(mocks.isAutomaticBatchingEnabled).toHaveBeenCalledWith(TENANT_A);
+
+    // Next poll after the owner switches batching back on must see the fresh value.
+    programDb(offerScript());
+    const onResult = await getOffersForRider('token');
+    expect(onResult.success).toBe(true);
+    expect(onResult.secondOrderOffer?.activeOrderId).toBe(ACTIVE_ID);
+    expect(mocks.isAutomaticBatchingEnabled).toHaveBeenCalledTimes(2);
+  });
+
+  it('still returns first-order solo offers when batching is off', async () => {
+    mocks.isAutomaticBatchingEnabled.mockResolvedValueOnce(false);
+    programDb({
+      riders: { data: riderRow(), error: null },
+      orders: [
+        { data: [], error: null },
+        {
+          data: [
+            orderRow({
+              prep_deadline: '2031-01-01T10:20:00.000Z',
+              created_at: '2031-01-01T09:50:00.000Z',
+            }),
+          ],
+          error: null,
+        },
+      ],
+      rider_offer_rejections: { data: [], error: null },
+    });
+
+    const result = await getOffersForRider('token');
+
+    expect(result.success).toBe(true);
+    expect(result.secondOrderOffer).toBeNull();
+    expect(result.data).toHaveLength(1);
+    expect(result.data?.[0]?.id).toBe(CANDIDATE_ID);
+    expect(mocks.isAutomaticBatchingEnabled).toHaveBeenCalledWith(TENANT_A);
   });
 
   it('excludes candidates from another tenant even if returned by the query', async () => {
@@ -419,6 +471,76 @@ describe('acceptSecondOrderOffer', () => {
       restaurants: { data: { latitude: RESTAURANT.lat, longitude: RESTAURANT.lng }, error: null },
     };
   }
+
+  it('fast-fails with batching_disabled before any write or RPC when the tenant switch is off', async () => {
+    const offer = validOffer();
+    mocks.isAutomaticBatchingEnabled.mockResolvedValueOnce(false);
+    programDb(acceptScript());
+
+    const result = await acceptSecondOrderOffer('token', RIDER_ID, offer);
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'STALE_OFFER',
+      reason: 'batching_disabled',
+      refresh: true,
+    });
+    expect(mocks.isAutomaticBatchingEnabled).toHaveBeenCalledWith(TENANT_A);
+    expect(mocks.mockRpc).not.toHaveBeenCalledWith('accept_second_order_batch_v2', expect.anything());
+  });
+
+  it('checks the switch for the rider membership tenant, not another tenant', async () => {
+    const offer = validOffer();
+    mocks.requireRiderMembership.mockResolvedValueOnce({
+      success: true,
+      membership: { id: 'm2', restaurantId: TENANT_B },
+    });
+    mocks.isAutomaticBatchingEnabled.mockResolvedValueOnce(false);
+    programDb(acceptScript());
+
+    const result = await acceptSecondOrderOffer('token', RIDER_ID, offer);
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'STALE_OFFER',
+      reason: 'batching_disabled',
+      refresh: true,
+    });
+    expect(mocks.isAutomaticBatchingEnabled).toHaveBeenCalledWith(TENANT_B);
+    expect(mocks.mockRpc).not.toHaveBeenCalledWith('accept_second_order_batch_v2', expect.anything());
+  });
+
+  it('maps an RPC batching_disabled refusal to a refreshable stale offer with reason batching_disabled', async () => {
+    const active = activeOrderRow();
+    const candidate = orderRow();
+    const offer = validOffer(active, candidate);
+    programDb(acceptScript(active, candidate));
+    mocks.mockRpc.mockImplementation(async (name: string) => {
+      if (name === 'db_now') return { data: NOW_ISO, error: null };
+      if (name === 'accept_second_order_batch_v2') {
+        return {
+          data: [{
+            accepted: false,
+            batch_id: null,
+            order_ids: [],
+            stop_order: [],
+            reason: 'batching_disabled',
+          }],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const result = await acceptSecondOrderOffer('token', RIDER_ID, offer);
+
+    expect(result).toMatchObject({
+      success: false,
+      code: 'STALE_OFFER',
+      reason: 'batching_disabled',
+      refresh: true,
+    });
+  });
 
   it('rejects invalid request payloads before touching the database', async () => {
     const result = await acceptSecondOrderOffer('token', RIDER_ID, {} as unknown as SecondOrderOffer);
