@@ -169,6 +169,8 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
       min_order_amount: 150,
       open_time: '09:00:00',
       close_time: '21:30:00',
+      batching_enabled: true,
+      batchingEnabled: true,
     });
   });
 
