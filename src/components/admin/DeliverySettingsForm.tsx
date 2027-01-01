@@ -8,6 +8,7 @@ import {
   updatePeakPaySettings,
   updateReturnPaySettings,
   updateRiderBaseRate,
+  updateBatchingEnabled,
 } from '@/app/actions/ownerActions';
 import {
   DEFAULT_DELIVERY_FEE_CONFIG,
@@ -31,6 +32,7 @@ export default function DeliverySettingsForm() {
   const { push } = useToast();
   const [customerConfig, setCustomerConfig] = useState<DeliveryFeeConfig>(DEFAULT_DELIVERY_FEE_CONFIG);
   const [riderConfig, setRiderConfig] = useState<RiderPayoutConfig>(DEFAULT_RIDER_PAYOUT);
+  const [batchingEnabled, setBatchingEnabled] = useState(true);
   const [openAt, setOpenAt] = useState('');
   const [closeAt, setCloseAt] = useState('');
   const [loading, setLoading] = useState(true);
@@ -81,6 +83,10 @@ export default function DeliverySettingsForm() {
           peakPayEnd,
           peakPayAmount,
         });
+        const rawBatchingEnabled = d.batchingEnabled ?? d.batching_enabled;
+        setBatchingEnabled(
+          typeof rawBatchingEnabled === 'boolean' ? rawBatchingEnabled : true,
+        );
         setOpenAt(typeof d.open_time === 'string' ? d.open_time.slice(0, 5) : '');
         setCloseAt(typeof d.close_time === 'string' ? d.close_time.slice(0, 5) : '');
         setLoading(false);
@@ -177,6 +183,8 @@ export default function DeliverySettingsForm() {
         amount: Number(riderConfig.peakPayAmount),
       });
       if (!peakRes.success) { setError(peakRes.error ?? 'Failed to save peak pay settings'); return; }
+      const batchingRes = await updateBatchingEnabled(batchingEnabled);
+      if (!batchingRes.success) { setError(batchingRes.error ?? 'Failed to save automatic batching setting'); return; }
       const hoursRes = await updateOperatingHours(openNorm || null, closeNorm || null);
       if (!hoursRes.success) { setError(hoursRes.error ?? 'Failed to save operating hours'); return; }
       push('Delivery settings saved.', 'success');
@@ -346,6 +354,35 @@ export default function DeliverySettingsForm() {
           </label>
         </div>
       </div>
+
+      <section
+        aria-labelledby="batching-mode-heading"
+        className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+      >
+        <h3
+          id="batching-mode-heading"
+          className="text-xs font-bold uppercase tracking-wider text-slate-700"
+        >
+          Batching mode
+        </h3>
+        <label className="flex cursor-pointer items-center justify-between gap-3">
+          <div>
+            <span className="block text-xs font-bold uppercase text-slate-700">Automatic batching</span>
+            <span className="block text-xs text-slate-500">
+              When off, riders take one order at a time. First-order dispatch is unchanged, and
+              trips already batched continue to completion.
+            </span>
+          </div>
+          <input
+            aria-label="Automatic batching"
+            type="checkbox"
+            checked={batchingEnabled}
+            onChange={(event) => setBatchingEnabled(event.target.checked)}
+            disabled={controlsDisabled}
+            className="h-5 w-5 rounded border-slate-300 text-primary focus:ring-primary"
+          />
+        </label>
+      </section>
 
       {previewValid && (
         <div

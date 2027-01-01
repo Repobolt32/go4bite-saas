@@ -107,7 +107,7 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateReturnPaySettings, updatePeakPaySettings, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateReturnPaySettings, updatePeakPaySettings, updateBatchingEnabled, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -2212,6 +2212,157 @@ describe('ownerActions', () => {
         peak_pay_end: '22:00',
         peak_pay_amount: 25,
       });
+    });
+
+    it('getRestaurantSettings selects and returns the per-tenant batching switch, defaulting on when absent', async () => {
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValueOnce({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+      });
+      mocks.mockSingle.mockResolvedValueOnce({ data: { id: 1 }, error: null });
+      tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
+        data: { delivery_rate_per_km: 18, batching_enabled: false },
+        error: null,
+      });
+
+      const offRes = await getRestaurantSettings();
+      expect(offRes.success).toBe(true);
+      expect(tenantMocks.mockTenantSelect).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.stringContaining('batching_enabled'),
+      );
+      expect(offRes.data).toMatchObject({ batching_enabled: false, batchingEnabled: false });
+
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValueOnce({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+      });
+      mocks.mockSingle.mockResolvedValueOnce({ data: { id: 1 }, error: null });
+      tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
+        data: { delivery_rate_per_km: 18 },
+        error: null,
+      });
+
+      const defaultRes = await getRestaurantSettings();
+      expect(defaultRes.success).toBe(true);
+      expect(defaultRes.data).toMatchObject({ batching_enabled: true, batchingEnabled: true });
+    });
+  });
+
+  describe('updateBatchingEnabled (#205)', () => {
+    it('rejects a non-admin session without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized',
+      });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-admin role without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: true, session: { role: 'staff' } });
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized',
+      });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('validates the boolean toggle server-side and rejects non-booleans before any write', async () => {
+      for (const bad of ['false', 0, 1, null, undefined, [], {}]) {
+        await expect(
+          updateBatchingEnabled(bad as unknown as boolean),
+        ).resolves.toMatchObject({ success: false });
+      }
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
+    });
+
+    it('writes batching_enabled to the path tenant restaurant_settings_v2 via tenantDb only', async () => {
+      for (const value of [false, true]) {
+        vi.clearAllMocks();
+        mocks.mockVerifyAdminSession.mockResolvedValue({
+          success: true,
+          session: { role: 'admin', tenantId: 'tenant-1' },
+        });
+        tenantMocks.mockRequireTenant.mockResolvedValue({
+          id: 'tenant-1',
+          slug: 'demo',
+          name: 'Demo',
+          status: 'active',
+          timezone: 'Asia/Kolkata',
+          currency: 'INR',
+        });
+        tenantMocks.mockTenantUpsert.mockResolvedValue({ error: null });
+
+        await expect(updateBatchingEnabled(value)).resolves.toEqual({
+          success: true,
+          data: { enabled: value },
+        });
+        expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+        expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+          'restaurant_settings_v2',
+          expect.objectContaining({
+            restaurant_id: 'tenant-1',
+            batching_enabled: value,
+            updated_at: expect.any(String),
+          }),
+          'restaurant_id',
+        );
+        expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+        expect(revalidatePath).toHaveBeenCalledWith('/admin/orders');
+      }
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ delivery_rate_per_km: expect.anything() }),
+        expect.anything(),
+      );
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+    });
+
+    it('writes only the resolved path tenant (A-vs-B isolation)', async () => {
+      tenantMocks.mockRequireTenant.mockResolvedValueOnce({
+        id: 'tenant-2',
+        slug: 'other',
+        name: 'Other',
+        status: 'active',
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+      });
+
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: true,
+        data: { enabled: false },
+      });
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-2');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ restaurant_id: 'tenant-2', batching_enabled: false }),
+        'restaurant_id',
+      );
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ restaurant_id: 'tenant-1' }),
+        expect.anything(),
+      );
+    });
+
+    it('fails closed when the path tenant cannot be resolved', async () => {
+      tenantMocks.mockRequireTenant.mockRejectedValueOnce(
+        new tenantMocks.TenantResolutionError('Unknown restaurant'),
+      );
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: false,
+        error: 'Unknown restaurant',
+      });
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
+    });
+
+    it('returns a save error without revalidating when the upsert fails', async () => {
+      tenantMocks.mockTenantUpsert.mockResolvedValueOnce({ error: { message: 'boom' } });
+      const res = await updateBatchingEnabled(false);
+      expect(res).toEqual({ success: false, error: 'Failed to save automatic batching setting' });
+      expect(revalidatePath).not.toHaveBeenCalled();
     });
   });
 

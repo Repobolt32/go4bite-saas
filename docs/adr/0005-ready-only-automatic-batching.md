@@ -11,8 +11,12 @@ record.
   this multi-tenant codebase.
 - **Related:** `src/lib/riderPayout.ts` (per-order frozen base/return/peak pay),
   `src/lib/automaticBatch.ts` (compatibility and offer pricing),
-  `src/lib/secondOrderOffer.ts` (eligibility and offer comparison), and
-  `supabase/migrations/20270101000010_automatic_batch_acceptance.sql`.
+  `src/lib/secondOrderOffer.ts` (eligibility and offer comparison),
+  `src/lib/batchingConfig.ts` (per-tenant batching switch), and
+  `supabase/migrations/20270101000010_automatic_batch_acceptance.sql`,
+  `20270101000200_batching_switch_settings.sql`,
+  `20270101000201_batching_switch_acceptance.sql`,
+  `20270101000202_batching_switch_cap.sql`.
 
 ## Context
 
@@ -47,8 +51,9 @@ of this feature is tenant-scoped:
   gate. There is no global `riders.outstanding_penalty_debt` column in saas;
   the tenant-keyed `rider_debt_balances` / settlement ledger added by #210 is
   not yet wired into offer/accept eligibility here.
-- The per-tenant batching on/off switch is deferred to the settings ticket
-  (#205); this core always evaluates ready-only offers.
+- Automatic batching has a per-tenant on/off switch stored on the tenant's
+  `restaurant_settings_v2` row (implemented by #205, see the D3 amendment
+  below). There is no global `app_settings` switch.
 
 ## Decision
 
@@ -77,7 +82,9 @@ or count toward the cap. An automatic batch contains at most two orders.
 Second-order offers are non-reserving. Ignoring an offer leaves the candidate
 available to other eligible riders. Declining suppresses that candidate for the
 rest of the rider's current active-order trip, using the existing
-`rider_offer_rejections` persistence; no new settings or tables are added.
+`rider_offer_rejections` persistence; no new tables are added. (Per-tenant
+batching switch storage was later added by #205 on the existing
+`restaurant_settings_v2` table; see the D3 amendment.)
 
 ### D3 — Route compatibility and fixed limits
 
@@ -115,6 +122,40 @@ The best eligible sequence is chosen deterministically (minimizing added delay
 and preserving deadline slack) and is used consistently for the offer, the
 accepted stop order, pricing, and navigation.
 
+#### D3 amendment (#205) — per-tenant batching switch
+
+This amendment adapts the upstream ADR 0005 D3 switch exception to saas
+multi-tenancy. Upstream stores a global batching switch on its singleton
+settings table; saas instead stores one boolean per tenant on the existing
+`restaurant_settings_v2` row as
+`batching_enabled BOOLEAN NOT NULL DEFAULT true` (additive migration
+`20270101000200_batching_switch_settings.sql`). No global `app_settings` row is
+created. A missing settings row or null value defaults to enabled in both SQL
+(`COALESCE(..., true)`) and application reads.
+
+The owner controls the switch for their own tenant through the tenant-scoped
+settings action (`updateBatchingEnabled`, boolean validated server-side and
+written through `tenantDb(tenantId)`) and the existing delivery settings form.
+The fresh switch value is read on every offer poll through
+`src/lib/batchingConfig.ts` (no module cache). When the switch is off:
+
+- no new second-order offers are generated (first-order dispatch is unchanged);
+- second-order acceptance is refused with `batching_disabled` before any write
+  in `accept_second_order_batch_v2`;
+- the active-order cap is 1 instead of 2.
+
+When the switch is on, the active-order cap is 2. Toggling the switch off never
+cancels or separates existing batches; already-batched pairs continue to
+completion. The acceptance RPC reads the switch inside its transaction under a
+`FOR SHARE` lock on the tenant's `restaurant_settings_v2` row (handling a
+missing row as enabled) so an owner toggle serializes with an in-flight
+acceptance and cannot race it. `enforce_rider_active_cap()` preserves the
+per-rider advisory lock and same-restaurant count, reads the same row under
+`FOR SHARE` (missing row = enabled), applies limit 1 or 2, and runs only on
+assignment transitions (`INSERT` with a non-null rider or `UPDATE` changing
+`rider_id` to non-null), so status-only updates and grandfathered pairs are not
+blocked by a later switch-off.
+
 ### D4 — Offer presentation and quoted payout
 
 The second-order offer appears as an inline, non-blocking card alongside the
@@ -139,14 +180,17 @@ recomputes compatibility and payout and compares them with the displayed offer.
 The app action verifies the rider session and active membership, then calls
 `tenantDb(tenantId).rpc('accept_second_order_batch_v2', ...)`, which requires
 `p_restaurant_id` and injects it. The transaction locks the two order rows,
-referenced batch rows, the rider row, the tenant settings row, and the per-rider
-advisory lock shared with the active-order cap trigger, then revalidates: the
-rider still holds the active order, the candidate is still ready, unassigned,
-uncollected, and not Rapido-booked, restaurant IDs match and are non-null, no
-parcel has started pickup, capacity per `(restaurant_id, rider_id)` is below
-two, rider eligibility holds, the candidate is not suppressed for the trip, and
-the quoted snapshot (route, deadlines, earnings, peak pay, rider location, and
-tenant payout config) still matches.
+referenced batch rows, the rider row, and the tenant settings row (`FOR SHARE`,
+also reading the per-tenant `batching_enabled` switch; missing row means
+enabled), and takes the per-rider advisory lock shared with the active-order cap
+trigger, then revalidates: the switch is still on (otherwise it returns
+`batching_disabled` before any write), the rider still holds the active order,
+the candidate is still ready, unassigned, uncollected, and not Rapido-booked,
+restaurant IDs match and are non-null, no parcel has started pickup, capacity
+per `(restaurant_id, rider_id)` is below two (one when the switch is off), rider
+eligibility holds, the candidate is not suppressed for the trip, and the quoted
+snapshot (route, deadlines, earnings, peak pay, rider location, and tenant
+payout config) still matches.
 
 On success the candidate is assigned, a tenant-keyed automatic batch is
 created, both orders receive batch membership and the chosen stop order, and
@@ -189,7 +233,9 @@ callable and untouched. There is no invalid-batch normalization or destructive
 retirement here; those are follow-up tickets. Migrations for this ticket use
 the allocated `20270101000000`–`20270101000099` prefix range (specifically
 `20270101000010`), are restaurant-neutral, and must not drop or rename live
-objects.
+objects. The #205 switch and cap follow-up uses the allocated
+`20270101000200`–`20270101000299` prefix range (additive column, acceptance
+RPC replacement, and trigger function replacement only).
 
 ## Temporary saas deviations from upstream ADR 0005
 
@@ -203,8 +249,13 @@ objects.
   pricing config is read from the tenant's `restaurant_settings_v2` row inside
   the acceptance transaction under `FOR SHARE`; a missing row uses the
   application defaults. There is no global `app_settings` payout config.
-- **Batching switch deferred:** #205 will add the per-tenant batching on/off
-  switch; #202 always evaluates ready-only offers.
+- **Batching switch (per-tenant adaptation):** upstream ADR 0005 D3's switch
+  exception is amended for saas by #205. Where upstream uses a global settings
+  switch, saas stores
+  `restaurant_settings_v2.batching_enabled` per tenant, defaults missing rows
+  to enabled, refuses acceptance with `batching_disabled` before writes, and
+  applies active-order cap 1 when off / 2 when on. Toggling off never cancels
+  existing batches. See the D3 amendment.
 - **Pickup-issue predicate omitted:** #203 adds `orders.pickup_issue_at`; #202
   omits the predicate while keeping the helper field optional.
 - **No destructive retirement:** #206 handles expand/contract retirement later.
