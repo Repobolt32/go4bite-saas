@@ -11,6 +11,7 @@ import {
   type OpenUnreachableReport,
 } from '@/app/actions/ownerActions';
 import { useToast } from '@/components/ui/ToastProvider';
+import CustomerUnavailableCasePanel from './CustomerUnavailableCasePanel';
 
 function deadlineLabel(iso: string | null): string {
   if (!iso) return 'No deadline (batch survivor first)';
@@ -164,6 +165,10 @@ export default function UnreachableReportsPanel() {
                   <XCircle size={14} /> Resolve manually
                 </button>
               </div>
+
+              {report.waitStartedAt && (
+                <CustomerUnavailableCasePanel orderId={report.orderId} />
+              )}
 
               <input
                 type="text"

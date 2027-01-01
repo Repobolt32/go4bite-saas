@@ -6,6 +6,7 @@ import type { CancelledOrder, CancelledReturn } from '@/lib/cancelledOrdersRead'
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import ReturnOtpPanel from './ReturnOtpPanel';
 import ReturnControl from './ReturnControl';
+import CustomerUnavailableCasePanel from './CustomerUnavailableCasePanel';
 import { DEFAULT_RETURN_FORCE_CLOSE_MINUTES } from '@/lib/returnPolicy';
 
 interface CancelledOrderCardProps {
@@ -264,6 +265,10 @@ export default function CancelledOrderCard({
             </div>
           )}
         </div>
+
+        {order.cancelled_by === 'customer_unreachable' && (
+          <CustomerUnavailableCasePanel orderId={order.id} />
+        )}
 
         {isCase1 && (
           <>

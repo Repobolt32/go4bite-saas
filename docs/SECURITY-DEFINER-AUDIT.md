@@ -77,6 +77,10 @@ Classification:
 | `record_customer_arrival` | tenant-parameterized | #214 `p_restaurant_id` required; locks the tenant order, asserts assigned rider + active membership, pickup proof, DB-clock 60s/0.2km arrival. |
 | `record_customer_call_attempt` | tenant-parameterized | #214 `p_restaurant_id` required; appends the per-order call-attempt ledger row and mirrors legacy report timestamps. |
 | `start_customer_unavailable_wait` | tenant-parameterized | #214 `p_restaurant_id` required; one idempotent 7-minute DB-clocked wait on `order_unreachable_reports` and exception-safe urgent alert enqueue. |
+| `attach_customer_unavailable_evidence` | tenant-parameterized | #216 `p_restaurant_id` required; locks the tenant order + latest wait case, asserts assigned rider/membership, DB-clock wait elapsed, content type/size and tenant/order/case-prefixed path before storing evidence metadata. |
+| `list_expired_customer_unavailable_evidence` | tenant-parameterized | #216 `p_restaurant_id` required; lists closed, resolved, undisputed evidence cases whose 7-day post-resolution (or post-dispute-close) DB clock has elapsed. |
+| `mark_customer_unavailable_evidence_purged` | tenant-parameterized | #216 `p_restaurant_id` required; clears the evidence path only when the case is still eligible (no open dispute, clock elapsed) and the path still matches. |
+| `set_customer_unavailable_dispute` | tenant-parameterized | #216 `p_restaurant_id` required; locks the latest wait case on the tenant order and opens/closes the owner dispute, resetting the retention clock on close. |
 
 Related non-`SECURITY DEFINER` guard: `enforce_rider_active_cap()` is a plain
 BEFORE trigger on `orders`. S4-09 scopes its count to

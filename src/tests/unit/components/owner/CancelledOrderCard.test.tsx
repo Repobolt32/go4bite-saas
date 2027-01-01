@@ -33,6 +33,12 @@ vi.mock('@/components/owner/ReturnOtpPanel', () => ({
   default: () => <div data-testid="mock-otp-panel" />,
 }));
 
+vi.mock('@/components/owner/CustomerUnavailableCasePanel', () => ({
+  default: (props: { orderId: string }) => (
+    <div data-testid="mock-cu-panel" data-order-id={props.orderId} />
+  ),
+}));
+
 afterEach(() => {
   cleanup();
 });
@@ -253,5 +259,19 @@ describe('CancelledOrderCard', () => {
     expect(screen.getByTestId('cancelled-refund-state').textContent).toBe('COD');
     expect(screen.queryByTestId('cancelled-refund-amount')).toBeNull();
     expect(screen.queryByTestId('cancelled-refund-method')).toBeNull();
+  });
+
+  it('mounts the customer-unavailable case panel only for customer_unreachable cancellations', () => {
+    const unreachable = makeCancelledOrder({
+      cancelled_by: 'customer_unreachable',
+      cancel_reason: 'customer_unavailable',
+    });
+    render(<CancelledOrderCard order={unreachable} />);
+    const panel = screen.getByTestId('mock-cu-panel');
+    expect(panel.getAttribute('data-order-id')).toBe(unreachable.id);
+    cleanup();
+
+    render(<CancelledOrderCard order={makeCancelledOrder({ cancelled_by: 'owner' })} />);
+    expect(screen.queryByTestId('mock-cu-panel')).toBeNull();
   });
 });

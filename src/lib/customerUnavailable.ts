@@ -68,6 +68,7 @@ export interface CustomerUnavailableCaseView {
   disputeClosedAt: string | null;
   attempts: CustomerUnavailableAttemptInfo[];
   alert: CustomerUnavailableAlertInfo;
+  evidence?: CustomerUnavailableEvidenceInfo;
 }
 
 export interface CustomerUnavailableTrackerSummary {
@@ -215,4 +216,161 @@ export function toTrackerSummary(
     waitExpiresAt: summary.wait_expires_at,
     alertState: summary.alert_state,
   };
+}
+
+export const CUSTOMER_UNAVAILABLE_EVIDENCE_SIGNED_URL_TTL_SECONDS = 60;
+
+export interface CustomerUnavailableEvidenceInfo {
+  available: boolean;
+  purged: boolean;
+  purged_at: string | null;
+  uploaded_at: string | null;
+  content_type: string | null;
+  size: number | null;
+  signed_url: string | null;
+  signed_url_expires_in: number | null;
+}
+
+export interface CustomerUnavailableTimelineEvent {
+  key: string;
+  label: string;
+  at: string | null;
+}
+
+export interface CustomerUnavailableFinancialOutcome {
+  totalAmount: number;
+  deliveryFee: number;
+  refundAmount: number;
+  paymentMethod: string | null;
+  paymentStatus: string | null;
+  refundStatus: string | null;
+  refundedAmount: number | null;
+  cancellationStage: number | null;
+  riderEarning: number | null;
+  riderBasePay: number | null;
+  riderReturnPay: number | null;
+  riderPeakPay: number | null;
+  returnStatus: string | null;
+  returnLegEarning: number | null;
+  returnCreatedAt: string | null;
+}
+
+export interface CustomerUnavailableCaseReview {
+  orderId: string;
+  caseId: string;
+  status: string;
+  outcome: string | null;
+  waitStartedAt: string;
+  waitExpiresAt: string;
+  declaredAt: string | null;
+  resolvedAt: string | null;
+  disputeStatus: string;
+  disputeOpenedAt: string | null;
+  disputeClosedAt: string | null;
+  attempts: CustomerUnavailableAttemptInfo[];
+  alert: CustomerUnavailableAlertInfo;
+  evidence: CustomerUnavailableEvidenceInfo;
+  timeline: CustomerUnavailableTimelineEvent[];
+  financial: CustomerUnavailableFinancialOutcome;
+}
+
+export interface CustomerUnavailableDisputeState {
+  disputeStatus: string;
+  disputeOpenedAt: string | null;
+  disputeClosedAt: string | null;
+}
+
+/** Tenant + order + case prefixed key prefix for private evidence objects. */
+export function evidencePathPrefix(tenantId: string, orderId: string, caseId: string): string {
+  return `${tenantId}/customer-unavailable/${orderId}/${caseId}/`;
+}
+
+/** True only for a well-formed evidence key belonging to this tenant/order/case. */
+export function isEvidencePathInCase(
+  tenantId: string,
+  orderId: string,
+  caseId: string,
+  path: string | null | undefined,
+): boolean {
+  if (!path || path.includes('..')) return false;
+  const prefix = evidencePathPrefix(tenantId, orderId, caseId);
+  if (!path.startsWith(prefix)) return false;
+  const rest = path.slice(prefix.length);
+  return /^evidence(?:-[A-Za-z0-9_-]+)?\.(?:jpg|jpeg|png|webp|avif)$/i.test(rest);
+}
+
+export interface CustomerUnavailableTimelineInput {
+  customerArrivalAt: string | null;
+  waitStartedAt: string;
+  waitExpiresAt: string;
+  declaredAt: string | null;
+  resolvedAt: string | null;
+  outcome: string | null;
+  evidenceUploadedAt: string | null;
+  evidencePurgedAt: string | null;
+  disputeOpenedAt: string | null;
+  disputeClosedAt: string | null;
+  attempts: CustomerUnavailableAttemptInfo[];
+}
+
+/** Ordered review timeline from persisted case events. */
+export function buildCustomerUnavailableTimeline(
+  input: CustomerUnavailableTimelineInput,
+): CustomerUnavailableTimelineEvent[] {
+  const events: CustomerUnavailableTimelineEvent[] = [];
+  if (input.customerArrivalAt) {
+    events.push({
+      key: 'arrival',
+      label: 'Arrived at customer location',
+      at: input.customerArrivalAt,
+    });
+  }
+  for (const attempt of input.attempts) {
+    events.push({
+      key: `call_attempt_${attempt.sequence}`,
+      label: `Call attempt ${attempt.sequence}`,
+      at: attempt.attempted_at,
+    });
+  }
+  events.push({ key: 'wait_started', label: 'Wait started', at: input.waitStartedAt });
+  events.push({ key: 'wait_expired', label: 'Wait elapsed', at: input.waitExpiresAt });
+  if (input.evidenceUploadedAt) {
+    events.push({
+      key: 'evidence_uploaded',
+      label: 'Evidence uploaded',
+      at: input.evidenceUploadedAt,
+    });
+  }
+  if (input.declaredAt) {
+    events.push({
+      key: 'declared',
+      label: 'Declared customer unavailable',
+      at: input.declaredAt,
+    });
+  }
+  if (input.resolvedAt && input.resolvedAt !== input.declaredAt) {
+    events.push({
+      key: 'resolved',
+      label:
+        input.outcome === 'delivered'
+          ? 'Order delivered — case resolved'
+          : 'Order cancelled — case resolved',
+      at: input.resolvedAt,
+    });
+  }
+  if (input.evidencePurgedAt) {
+    events.push({ key: 'evidence_purged', label: 'Evidence purged', at: input.evidencePurgedAt });
+  }
+  if (input.disputeOpenedAt) {
+    events.push({ key: 'dispute_opened', label: 'Dispute opened', at: input.disputeOpenedAt });
+  }
+  if (input.disputeClosedAt) {
+    events.push({ key: 'dispute_closed', label: 'Dispute closed', at: input.disputeClosedAt });
+  }
+  events.sort((a, b) => {
+    const aMs = a.at ? Date.parse(a.at) : Number.POSITIVE_INFINITY;
+    const bMs = b.at ? Date.parse(b.at) : Number.POSITIVE_INFINITY;
+    return aMs - bMs;
+  });
+  return events;
 }

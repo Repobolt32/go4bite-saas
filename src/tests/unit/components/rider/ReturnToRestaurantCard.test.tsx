@@ -7,6 +7,11 @@ vi.mock('@/app/actions/returnOtpActions', () => ({
   verifyReturnHandbackOtp: (...args: unknown[]) => mockVerify(...args),
 }));
 
+const mockGetCase = vi.fn();
+vi.mock('@/app/actions/riderActions', () => ({
+  getRiderCustomerUnavailableCase: (...args: unknown[]) => mockGetCase(...args),
+}));
+
 vi.mock('@/lib/navigation', () => ({
   buildGoogleMapsDirUrl: () => 'https://www.google.com/maps/dir/?api=1&destination=1,1&travelmode=driving',
 }));
@@ -77,5 +82,51 @@ describe('ReturnToRestaurantCard — handback OTP entry (R-2)', () => {
     fireEvent.click(btn);
     await waitFor(() => expect(mockVerify).toHaveBeenCalledWith(SESSION_TOKEN, ORDER_ID, '123456'));
     expect(await screen.findByText('Network error — try again')).toBeInTheDocument();
+  });
+
+  it('mounts the rider customer-unavailable case review for customer_unreachable returns', async () => {
+    mockGetCase.mockResolvedValue({
+      success: true,
+      data: {
+        orderId: ORDER_ID,
+        caseId: 'c1',
+        status: 'declared',
+        outcome: 'customer_unavailable',
+        waitStartedAt: '2027-01-01T10:02:00.000Z',
+        waitExpiresAt: '2027-01-01T10:09:00.000Z',
+        declaredAt: '2027-01-01T10:10:00.000Z',
+        resolvedAt: '2027-01-01T10:11:00.000Z',
+        disputeStatus: 'none',
+        disputeOpenedAt: null,
+        disputeClosedAt: null,
+        attempts: [],
+        alert: {
+          status: 'sent',
+          attempts: 1,
+          sent_at: null,
+          provider_message_id: null,
+          last_error: null,
+          state: 'sent',
+        },
+        evidence: {
+          available: true,
+          purged: false,
+          purged_at: null,
+          uploaded_at: null,
+          content_type: 'image/png',
+          size: 100,
+          signed_url: 'https://storage.example/signed',
+          signed_url_expires_in: 60,
+        },
+      },
+    });
+    renderCard({ cancelledBy: 'customer_unreachable' });
+    const card = await screen.findByTestId(`rider-cu-case-${ORDER_ID}`);
+    expect(card).toBeInTheDocument();
+    expect(mockGetCase).toHaveBeenCalledWith(SESSION_TOKEN, ORDER_ID);
+    expect(await screen.findByTestId(`rider-cu-evidence-link-${ORDER_ID}`)).toHaveAttribute(
+      'href',
+      'https://storage.example/signed',
+    );
   });
 });
