@@ -1,21 +1,51 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { ComponentProps } from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import QRCode from 'qrcode';
 import VisitingCardPreview from '@/components/admin/VisitingCardPreview';
+import { ToastProvider } from '@/components/ui/ToastProvider';
 
-const toastPush = vi.hoisted(() => vi.fn());
-const imageMocks = vi.hoisted(() => ({
-  svgToPngBlob: vi.fn(),
+function renderPreview(props: ComponentProps<typeof VisitingCardPreview>) {
+  return render(
+    <ToastProvider>
+      <VisitingCardPreview {...props} />
+    </ToastProvider>,
+  );
+}
+
+function previewUi(props: ComponentProps<typeof VisitingCardPreview>) {
+  return (
+    <ToastProvider>
+      <VisitingCardPreview {...props} />
+    </ToastProvider>
+  );
+}
+
+const scaleMock = vi.fn();
+const drawImageMock = vi.fn();
+const getContextMock = vi.fn(() => ({
+  scale: scaleMock,
+  drawImage: drawImageMock,
 }));
-
-vi.mock('@/components/ui/ToastProvider', () => ({
-  useToast: () => ({ push: toastPush }),
-}));
-
-vi.mock('@/lib/visitingCardImage', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/visitingCardImage')>();
-  return { ...actual, svgToPngBlob: imageMocks.svgToPngBlob };
+const toBlobMock = vi.fn((callback: BlobCallback) => {
+  callback(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }));
 });
+
+let failImageLoad = false;
+let imageSources: string[] = [];
+
+class FakeImage {
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  set src(value: string) {
+    imageSources.push(value);
+    queueMicrotask(() => {
+      if (failImageLoad) this.onerror?.();
+      else this.onload?.();
+    });
+  }
+}
 
 const baseProfile = {
   name: 'Spice Garden',
@@ -67,18 +97,25 @@ beforeEach(() => {
   ) {
     clickedLinks.push({ download: this.download, href: this.href });
   });
-  imageMocks.svgToPngBlob.mockResolvedValue(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }));
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    getContextMock as unknown as HTMLCanvasElement['getContext'],
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(toBlobMock);
+  vi.stubGlobal('Image', FakeImage);
+  failImageLoad = false;
+  imageSources = [];
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe('VisitingCardPreview', () => {
   it('renders business details and a QR whose payload links to the tenant storefront', () => {
-    render(<VisitingCardPreview profile={baseProfile} tenantSlug="spice-garden" />);
+    renderPreview({ profile: baseProfile, tenantSlug: 'spice-garden' });
 
     expect(screen.getByText('Spice Garden')).toBeInTheDocument();
     expect(screen.getByText('+91 91234 56780')).toBeInTheDocument();
@@ -98,7 +135,7 @@ describe('VisitingCardPreview', () => {
   });
 
   it('never encodes the bare apex URL when no valid tenant slug is passed', () => {
-    render(<VisitingCardPreview profile={baseProfile} />);
+    renderPreview({ profile: baseProfile });
 
     const qrSvg = screen.getByRole('img', { name: 'WhatsApp order QR' });
     const expectedMessage = "Hi Spice Garden, I'd like to order.";
@@ -107,15 +144,13 @@ describe('VisitingCardPreview', () => {
   });
 
   it('produces a different QR for another tenant slug', () => {
-    const { rerender } = render(
-      <VisitingCardPreview profile={baseProfile} tenantSlug="spice-garden" />,
-    );
+    const { rerender } = renderPreview({ profile: baseProfile, tenantSlug: 'spice-garden' });
     const pathA = screen
       .getByRole('img', { name: 'WhatsApp order QR' })
       .querySelector('path')
       ?.getAttribute('d');
 
-    rerender(<VisitingCardPreview profile={baseProfile} tenantSlug="other-kitchen" />);
+    rerender(previewUi({ profile: baseProfile, tenantSlug: 'other-kitchen' }));
     const pathB = screen
       .getByRole('img', { name: 'WhatsApp order QR' })
       .querySelector('path')
@@ -132,24 +167,22 @@ describe('VisitingCardPreview', () => {
   });
 
   it('updates live as profile fields change and shows the QR placeholder for an invalid phone', () => {
-    const { rerender } = render(
-      <VisitingCardPreview profile={baseProfile} tenantSlug="spice-garden" />,
-    );
+    const { rerender } = renderPreview({ profile: baseProfile, tenantSlug: 'spice-garden' });
 
     rerender(
-      <VisitingCardPreview
-        profile={{ ...baseProfile, name: 'New Name', visitingCardAddress: 'New Address' }}
-        tenantSlug="spice-garden"
-      />,
+      previewUi({
+        profile: { ...baseProfile, name: 'New Name', visitingCardAddress: 'New Address' },
+        tenantSlug: 'spice-garden',
+      }),
     );
     expect(screen.getByText('New Name')).toBeInTheDocument();
     expect(screen.getByText('New Address')).toBeInTheDocument();
 
     rerender(
-      <VisitingCardPreview
-        profile={{ ...baseProfile, phone: '123' }}
-        tenantSlug="spice-garden"
-      />,
+      previewUi({
+        profile: { ...baseProfile, phone: '123' },
+        tenantSlug: 'spice-garden',
+      }),
     );
     expect(screen.queryByRole('img', { name: 'WhatsApp order QR' })).not.toBeInTheDocument();
     expect(screen.getByText(/Enter a valid 10-digit phone number to preview QR/)).toBeInTheDocument();
@@ -159,22 +192,16 @@ describe('VisitingCardPreview', () => {
   });
 
   it('downloads the visiting card as a PNG rendered from a 1050x600 SVG containing the tenant QR', async () => {
-    render(<VisitingCardPreview profile={baseProfile} tenantSlug="spice-garden" />);
+    renderPreview({ profile: baseProfile, tenantSlug: 'spice-garden' });
 
     await act(async () => {
       screen.getByRole('button', { name: /Download card/i }).click();
     });
 
-    await waitFor(() => expect(imageMocks.svgToPngBlob).toHaveBeenCalledTimes(1));
-    const [svg, width, height, pixelRatio] = imageMocks.svgToPngBlob.mock.calls[0] as [
-      string,
-      number,
-      number,
-      number,
-    ];
-    expect(width).toBe(1050);
-    expect(height).toBe(600);
-    expect(pixelRatio).toBe(2);
+    await waitFor(() => expect(clickedLinks).toHaveLength(1));
+    const svgBlob = createdBlobs.find((blob) => blob.type.startsWith('image/svg+xml'));
+    expect(svgBlob).toBeDefined();
+    const svg = await svgBlob!.text();
     expect(svg).toContain('width="1050"');
     expect(svg).toContain('height="600"');
     expect(svg).toContain('Spice Garden');
@@ -185,14 +212,17 @@ describe('VisitingCardPreview', () => {
     const expectedUrl = `https://wa.me/919123456780?text=${encodeURIComponent(expectedMessage)}`;
     expect(svg).toContain(expectedQrPath(expectedUrl).slice(0, 80));
 
-    await waitFor(() => expect(clickedLinks).toHaveLength(1));
+    expect(imageSources).toHaveLength(1);
+    expect(imageSources[0]).toMatch(/^blob:/);
+    expect(scaleMock).toHaveBeenCalledWith(2, 2);
+    expect(drawImageMock).toHaveBeenCalledWith(expect.anything(), 0, 0, 1050, 600);
     expect(clickedLinks[0].download).toBe('spice-garden-visiting-card.png');
-    expect(createdBlobs[0].type).toBe('image/png');
-    expect(toastPush).not.toHaveBeenCalled();
+    expect(createdBlobs.some((blob) => blob.type === 'image/png')).toBe(true);
+    expect(screen.queryByText('Failed to render card SVG.')).not.toBeInTheDocument();
   });
 
   it('downloads the QR as PNG and SVG with matching filenames', async () => {
-    render(<VisitingCardPreview profile={baseProfile} tenantSlug="spice-garden" />);
+    renderPreview({ profile: baseProfile, tenantSlug: 'spice-garden' });
 
     await act(async () => {
       screen.getByRole('button', { name: /^Download QR$/i }).click();
@@ -217,16 +247,14 @@ describe('VisitingCardPreview', () => {
   });
 
   it('shows an error toast and does not download when card export fails', async () => {
-    imageMocks.svgToPngBlob.mockRejectedValueOnce(new Error('Canvas unavailable'));
-    render(<VisitingCardPreview profile={baseProfile} tenantSlug="spice-garden" />);
+    failImageLoad = true;
+    renderPreview({ profile: baseProfile, tenantSlug: 'spice-garden' });
 
     await act(async () => {
       screen.getByRole('button', { name: /Download card/i }).click();
     });
 
-    await waitFor(() =>
-      expect(toastPush).toHaveBeenCalledWith('Canvas unavailable', 'error'),
-    );
+    expect(await screen.findByText('Failed to render card SVG.')).toBeInTheDocument();
     expect(clickedLinks).toHaveLength(0);
   });
 });

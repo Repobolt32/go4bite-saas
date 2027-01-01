@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ReportsClient from '@/components/admin/ReportsClient';
 import AdminReportsPage from '@/app/admin/reports/page';
 import * as reportActions from '@/app/actions/reportActions';
@@ -98,6 +98,7 @@ describe('ReportsClient', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
 

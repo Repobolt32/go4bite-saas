@@ -6,11 +6,7 @@ const mocks = vi.hoisted(() => ({
   getRestaurantProfile: vi.fn(),
   saveRestaurantProfile: vi.fn(),
 }));
-const toastPush = vi.hoisted(() => vi.fn());
 vi.mock('@/app/actions/restaurantProfileActions', () => mocks);
-vi.mock('@/components/ui/ToastProvider', () => ({
-  useToast: () => ({ push: toastPush }),
-}));
 import RestaurantInfoForm from '@/components/admin/RestaurantInfoForm';
 
 const profileRow = {
@@ -48,7 +44,6 @@ function expectedQrPath(payload: string): string {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  toastPush.mockReset();
   mocks.getRestaurantProfile.mockResolvedValue(profileRow);
   mocks.saveRestaurantProfile.mockResolvedValue({ success: true });
 });
