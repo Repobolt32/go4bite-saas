@@ -2652,6 +2652,10 @@ export async function confirmFoodReturn(
       penalty = Math.min(requested, cap);
       patch.penalty_amount = penalty;
       patch.penalty_reason = penaltyReason;
+      // A new penalty must start unapplied so settlement applies it once
+      // (see settle_rider_week / ADR 0002).
+      patch.penalty_applied_at = null;
+      patch.penalty_applied_settlement_id = null;
     }
 
     const { data: updated, error: updateError } = await supabaseAdmin
@@ -2759,6 +2763,9 @@ export async function fileReturnPenalty(
         penalty_amount: penalty,
         penalty_reason: reason,
         evidence_url: evidenceUrl,
+        // A new penalty must start unapplied so settlement applies it once.
+        penalty_applied_at: null,
+        penalty_applied_settlement_id: null,
       })
       .eq('order_id', orderId)
       .eq('restaurant_id', tenantId)
@@ -2833,6 +2840,9 @@ export async function forceCloseReturn(
             : null,
         penalty_amount: penalty,
         penalty_reason: penalty > 0 ? `Force-closed without handback: ${reason}` : null,
+        // A new penalty must start unapplied so settlement applies it once.
+        penalty_applied_at: null,
+        penalty_applied_settlement_id: null,
       })
       .eq('order_id', orderId)
       .eq('restaurant_id', tenantId)

@@ -35,6 +35,8 @@ const TENANT_TABLES = [
   'orders',
   'payments',
   'restaurant_settings_v2',
+  // #210: per-(restaurant_id, rider_id) penalty debt balance (debt scope diverges from upstream global rider column).
+  'rider_debt_balances',
   // S2 rider membership: both tables carry restaurant_id.
   'rider_join_codes',
   'rider_memberships',

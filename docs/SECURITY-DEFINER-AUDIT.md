@@ -66,7 +66,7 @@ Classification:
 | `reject_rapido_rider_assign` | row-tenant | Trigger on `orders`; reads `NEW` only. |
 | `resolve_customer_unreachable` | tenant-parameterized | `p_restaurant_id` required; strips `rider_return_pay` and `rider_peak_pay` to 0 on stage-3 unreachable cancel while keeping `rider_base_pay` (or legacy `rider_earning`). |
 | `set_rider_location_updated_at` | row-tenant | Trigger on `riders`; reads `OLD`/`NEW` only. |
-| `settle_rider_week` | tenant-parameterized | Current 12-argument overload requires `p_restaurant_id` and persists `delivered_base_pay`, `delivered_return_pay`, `delivered_peak_pay`; the 9-argument overload is revoked/dropped and the 8-argument overload is revoked. |
+| `settle_rider_week` | tenant-parameterized | Current 12-argument overload requires `p_restaurant_id`; persists `delivered_base_pay`, `delivered_return_pay`, `delivered_peak_pay`; applies unapplied tenant penalties once across all weeks, marks `order_returns.penalty_applied_*`, floors cash paid at `max(0, net)`, and carries unabsorbed penalty in tenant-keyed `rider_debt_balances` (per `(restaurant_id, rider_id)`). The 9-argument overload is revoked/dropped and the 8-argument overload is revoked. |
 | `trigger_enqueue_whatsapp_confirmation` | row-tenant | Trigger on `orders`; enqueues for `NEW` only. |
 | `upsert_customer_from_order` | row-tenant | Trigger on `orders`; upserts the `(restaurant_id, phone)` customer of `NEW`. |
 | `verify_delivery_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |

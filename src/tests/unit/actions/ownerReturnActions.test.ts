@@ -210,6 +210,8 @@ describe('confirmFoodReturn (S2-07)', () => {
       confirmed_by: 'owner',
       penalty_amount: 590,
       penalty_reason: 'Rider damaged the packaging',
+      penalty_applied_at: null,
+      penalty_applied_settlement_id: null,
     }));
     const riderUpdate = captured[4];
     expect(updatePatch(riderUpdate)).toEqual({ penalty_count: 1 });
@@ -405,6 +407,8 @@ describe('fileReturnPenalty (S2-07)', () => {
       penalty_amount: 590,
       penalty_reason: 'Food never came back',
       evidence_url: 'https://example.com/photo.jpg',
+      penalty_applied_at: null,
+      penalty_applied_settlement_id: null,
     });
     expect(eqArgs(captured[2], 'restaurant_id')).toContainEqual(['restaurant_id', TENANT_A]);
     expect(eqArgs(captured[2], 'penalty_amount')).toContainEqual(['penalty_amount', 0]);
@@ -547,6 +551,8 @@ describe('forceCloseReturn (S2-07)', () => {
       force_close_reason: 'Rider never came',
       evidence_url: 'https://example.com/photo.jpg',
       penalty_amount: 0,
+      penalty_applied_at: null,
+      penalty_applied_settlement_id: null,
     }));
     expect(captured.some((q) => q.calls.some(([m]) => m === 'update'))).toBe(true);
     expect(mocks.from).not.toHaveBeenCalledWith('riders');
