@@ -249,9 +249,9 @@ RPC replacement, and trigger function replacement only).
   pricing config is read from the tenant's `restaurant_settings_v2` row inside
   the acceptance transaction under `FOR SHARE`; a missing row uses the
   application defaults. There is no global `app_settings` payout config.
-- **Batching switch (per-tenant adaptation):** upstream ADR 0005's switch
-  exception (upstream amendment, PR #248 / commit `d35aa65`) is implemented by
-  #205 for saas. Where upstream uses a global settings switch, saas stores
+- **Batching switch (per-tenant adaptation):** upstream ADR 0005 D3's switch
+  exception is amended for saas by #205. Where upstream uses a global settings
+  switch, saas stores
   `restaurant_settings_v2.batching_enabled` per tenant, defaults missing rows
   to enabled, refuses acceptance with `batching_disabled` before writes, and
   applies active-order cap 1 when off / 2 when on. Toggling off never cancels
