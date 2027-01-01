@@ -44,8 +44,9 @@ of this feature is tenant-scoped:
 - Payout configuration is per tenant in `restaurant_settings_v2`, not a global
   `app_settings` row.
 - Rider eligibility for this ticket uses the existing per-tenant pending-return
-  gate; there is no global `riders.outstanding_penalty_debt` or settlement
-  ledger yet.
+  gate. There is no global `riders.outstanding_penalty_debt` column in saas;
+  the tenant-keyed `rider_debt_balances` / settlement ledger added by #210 is
+  not yet wired into offer/accept eligibility here.
 - The per-tenant batching on/off switch is deferred to the settings ticket
   (#205); this core always evaluates ready-only offers.
 
@@ -192,10 +193,12 @@ objects.
 
 ## Temporary saas deviations from upstream ADR 0005
 
-- **Pending return instead of debt lock:** saas has no
-  `riders.outstanding_penalty_debt` or settlement ledger yet. Offer/accept
-  eligibility blocks a pending `order_returns` row at the active tenant
-  instead, and the RPC returns `rider_ineligible` for that case.
+- **Pending return instead of debt lock:** saas has no global
+  `riders.outstanding_penalty_debt` column (tenant-keyed penalty debt lives in
+  `rider_debt_balances` after #210, and debt eligibility is deferred to a
+  follow-up). Offer/accept eligibility blocks a pending `order_returns` row at
+  the active tenant instead, and the RPC returns `rider_ineligible` for that
+  case.
 - **Per-tenant settings:** compatibility constants are fixed in code, while
   pricing config is read from the tenant's `restaurant_settings_v2` row inside
   the acceptance transaction under `FOR SHARE`; a missing row uses the

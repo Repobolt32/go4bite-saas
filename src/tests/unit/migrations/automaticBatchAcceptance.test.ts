@@ -204,11 +204,6 @@ interface RpcArgs {
   expected?: Record<string, unknown>;
 }
 
-async function dbNowIso(client: Client): Promise<string> {
-  const { rows } = await client.query<{ now: Date }>('SELECT now() AS now');
-  return rows[0].now.toISOString();
-}
-
 async function buildArgs(client: Client, input: RpcArgs): Promise<unknown[]> {
   const { rows } = await client.query<Record<string, unknown>>(
     `SELECT o.id, o.order_status, o.distance_km, o.duration_seconds, o.lat, o.lng,

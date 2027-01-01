@@ -58,7 +58,6 @@ import {
 import {
   activeTripStartIso,
   toOrderSnapshot,
-  toRiderLocationSnapshot,
   type SecondOrderOrderRow,
 } from '@/lib/secondOrderOffer';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';

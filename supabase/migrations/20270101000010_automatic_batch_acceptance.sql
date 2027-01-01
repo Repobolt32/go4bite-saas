@@ -25,8 +25,9 @@
 --     preserving each order's frozen rider_peak_pay.
 --
 -- Temporary saas deviations from upstream (recorded in ADR 0005):
---   * No riders.outstanding_penalty_debt column yet; pending order_returns at
---     this tenant block acceptance instead (existing pending-return rule).
+--   * No global riders.outstanding_penalty_debt column; pending order_returns
+--     at this tenant block acceptance instead (existing pending-return rule).
+--     Tenant-keyed rider_debt_balances from #210 is not yet gated here.
 --   * Per-tenant batching on/off switch lands in #205; this ticket always
 --     enables ready-only automatic batching.
 --   * orders.pickup_issue_at lands in #203; the pickup_issue predicate is omitted.
