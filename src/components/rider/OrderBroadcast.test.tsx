@@ -1,7 +1,7 @@
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import OrderBroadcast from './OrderBroadcast';
-import { acceptOrder, getOffersForRider, rejectOffer } from '@/app/actions/riderActions';
+import { acceptOrder, acceptSecondOrderOffer, getOffersForRider, rejectOffer } from '@/app/actions/riderActions';
 import { emitRiderOfferRefresh } from '@/hooks/usePushRegistration';
 
 const mockPush = vi.fn();
@@ -38,6 +38,7 @@ if (typeof navigator !== 'undefined') {
 
 vi.mock('@/app/actions/riderActions', () => ({
   acceptOrder: vi.fn(() => Promise.resolve({ success: true })),
+  acceptSecondOrderOffer: vi.fn(() => Promise.resolve({ success: true })),
   getOffersForRider: vi.fn(() => Promise.resolve({ success: true, data: [] })),
   rejectOffer: vi.fn(() => Promise.resolve({ success: true })),
   getUnassignedOrders: vi.fn(() => Promise.resolve([])),
@@ -72,6 +73,7 @@ describe('OrderBroadcast', () => {
     vi.mocked(getOffersForRider).mockResolvedValue({ success: true, data: [] });
     vi.mocked(rejectOffer).mockResolvedValue({ success: true });
     vi.mocked(acceptOrder).mockResolvedValue({ success: true } as unknown as never);
+    vi.mocked(acceptSecondOrderOffer).mockResolvedValue({ success: true } as unknown as never);
   });
 
   it('should render nothing when there is no new order', async () => {
@@ -464,5 +466,268 @@ describe('OrderBroadcast', () => {
 
     expect(screen.getByText('₹67')).toBeInTheDocument();
     expect(screen.queryByText(/Base pay|Return pay|Peak pay/i)).not.toBeInTheDocument();
+  });
+
+  const secondOrderOffer = {
+    activeOrderId: 'active-order-1',
+    candidateOrderId: 'candidate-order-1',
+    stopOrder: ['candidate-order-1', 'active-order-1'],
+    firstOrderId: 'candidate-order-1',
+    secondOrderId: 'active-order-1',
+    combinedPayout: 84,
+    currentEarning: 52,
+    additionalEarning: 32,
+    firstStopPayout: { orderId: 'candidate-order-1', basePay: 20, returnPay: 0, peakPay: 6, total: 26 },
+    secondStopPayout: { orderId: 'active-order-1', basePay: 46, returnPay: 9, peakPay: 3, total: 58 },
+    route: {
+      riderLocation: { lat: 24.79, lng: 85.01, updatedAt: new Date().toISOString() },
+      restaurant: { lat: 24.79, lng: 85.01 },
+      legs: {
+        riderToRestaurant: { distanceKm: 0.5, durationSeconds: 120 },
+        restaurantToFirstStop: { distanceKm: 1, durationSeconds: 180 },
+        restaurantToSecondStop: { distanceKm: 2, durationSeconds: 360 },
+        firstStopToSecondStop: { distanceKm: 0.8, durationSeconds: 150 },
+      },
+    },
+    deadlines: {
+      firstOrder: { orderId: 'candidate-order-1', deadlineAtMs: 1, source: 'prep_deadline', soloTravelSeconds: 180, soloDistanceKm: 1 },
+      secondOrder: { orderId: 'active-order-1', deadlineAtMs: 2, source: 'prep_deadline', soloTravelSeconds: 360, soloDistanceKm: 2 },
+    },
+    version: 'abc123',
+  };
+
+  it('shows an inline non-blocking second-order offer card without audio or vibration', async () => {
+    const vibrateSpy = vi.spyOn(navigator, 'vibrate');
+    vibrateSpy.mockClear();
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} riderId="rider-1" sessionToken="token-123" hasActiveOrder={false} />);
+    });
+
+    const card = screen.getByTestId('second-order-offer');
+    expect(card).toHaveAttribute('data-order-id', 'candidate-order-1');
+    expect(card).toHaveTextContent('Combined trip payout: ₹84');
+    expect(card).toHaveTextContent('Additional earnings: ₹32 vs current assignment ₹52');
+    expect(screen.getByTestId('second-order-accept-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('second-order-decline-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('broadcast-offer')).not.toBeInTheDocument();
+    expect(screen.queryByText(/New Delivery/i)).not.toBeInTheDocument();
+    expect(audioPlayMock).not.toHaveBeenCalled();
+    expect(vibrateSpy).not.toHaveBeenCalled();
+  });
+
+  it('accepts a second-order offer through acceptSecondOrderOffer and notifies parent', async () => {
+    const onAccept = vi.fn();
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    await act(async () => {
+      render(
+        <OrderBroadcast
+          isOnline={true}
+          riderId="rider-1"
+          sessionToken="token-123"
+          hasActiveOrder={false}
+          onAccept={onAccept}
+        />,
+      );
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('second-order-accept-btn'));
+    });
+
+    await waitFor(() =>
+      expect(acceptSecondOrderOffer).toHaveBeenCalledWith('token-123', 'rider-1', secondOrderOffer),
+    );
+    expect(acceptOrder).not.toHaveBeenCalled();
+    expect(onAccept).toHaveBeenCalled();
+    expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
+  });
+
+  it('ignores duplicate second-order accept clicks while a request is in flight', async () => {
+    const onAccept = vi.fn();
+    let resolveAccept!: (value: { success: boolean }) => void;
+    vi.mocked(acceptSecondOrderOffer).mockReturnValue(
+      new Promise((resolve) => {
+        resolveAccept = resolve;
+      }) as unknown as ReturnType<typeof acceptSecondOrderOffer>,
+    );
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    await act(async () => {
+      render(
+        <OrderBroadcast
+          isOnline={true}
+          riderId="rider-1"
+          sessionToken="token-123"
+          hasActiveOrder={false}
+          onAccept={onAccept}
+        />,
+      );
+    });
+
+    const acceptBtn = screen.getByTestId('second-order-accept-btn') as HTMLButtonElement;
+    const declineBtn = screen.getByTestId('second-order-decline-btn') as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(acceptBtn);
+      fireEvent.click(acceptBtn);
+    });
+
+    expect(acceptSecondOrderOffer).toHaveBeenCalledTimes(1);
+    expect(acceptBtn.disabled).toBe(true);
+    expect(declineBtn.disabled).toBe(true);
+    expect(onAccept).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveAccept({ success: true });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(1));
+    expect(acceptSecondOrderOffer).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
+  });
+
+  it('ignores duplicate second-order decline clicks while a request is in flight', async () => {
+    let resolveDecline!: (value: { success: boolean }) => void;
+    vi.mocked(rejectOffer).mockReturnValue(
+      new Promise((resolve) => {
+        resolveDecline = resolve;
+      }),
+    );
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} riderId="rider-1" sessionToken="token-123" hasActiveOrder={false} />);
+    });
+
+    const declineBtn = screen.getByTestId('second-order-decline-btn') as HTMLButtonElement;
+    const acceptBtn = screen.getByTestId('second-order-accept-btn') as HTMLButtonElement;
+    await act(async () => {
+      fireEvent.click(declineBtn);
+      fireEvent.click(declineBtn);
+    });
+
+    expect(rejectOffer).toHaveBeenCalledTimes(1);
+    expect(declineBtn.disabled).toBe(true);
+    expect(acceptBtn.disabled).toBe(true);
+
+    await act(async () => {
+      resolveDecline({ success: true });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(rejectOffer).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
+  });
+
+  it('refreshes a stale second-order offer after a rejected acceptance and shows the new quote', async () => {
+    const refreshedOffer = {
+      ...secondOrderOffer,
+      combinedPayout: 90,
+      additionalEarning: 38,
+      version: 'def456',
+    };
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    vi.mocked(acceptSecondOrderOffer).mockResolvedValue({
+      success: false,
+      code: 'CHANGED_PAYOUT',
+      refresh: true,
+      error: 'The payout changed. Refreshing the latest offer.',
+    } as unknown as never);
+
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} riderId="rider-1" sessionToken="token-123" hasActiveOrder={false} />);
+    });
+    expect(screen.getByTestId('second-order-offer')).toHaveTextContent('Combined trip payout: ₹84');
+
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer: refreshedOffer,
+    } as unknown as never);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('second-order-accept-btn'));
+    });
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('The payout changed. Refreshing the latest offer.', 'error'));
+    await waitFor(() =>
+      expect(screen.getByTestId('second-order-offer')).toHaveTextContent('Combined trip payout: ₹90'),
+    );
+    expect(screen.getByTestId('second-order-offer')).toHaveTextContent('Additional earnings: ₹38 vs current assignment ₹52');
+  });
+
+  it('declines a second-order offer for the candidate order and clears the card', async () => {
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} riderId="rider-1" sessionToken="token-123" hasActiveOrder={false} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('second-order-decline-btn'));
+    });
+
+    await waitFor(() => expect(rejectOffer).toHaveBeenCalledWith('token-123', 'candidate-order-1'));
+    expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
+    expect(acceptSecondOrderOffer).not.toHaveBeenCalled();
+  });
+
+  it('keeps the second-order card and shows a toast when decline fails', async () => {
+    vi.mocked(getOffersForRider).mockResolvedValue({
+      success: true,
+      data: [],
+      secondOrderOffer,
+    } as unknown as never);
+    vi.mocked(rejectOffer).mockResolvedValue({ success: false, error: 'Network error' });
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} riderId="rider-1" sessionToken="token-123" hasActiveOrder={false} />);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('second-order-decline-btn'));
+    });
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('Could not dismiss offer: Network error', 'error'));
+    expect(screen.getByTestId('second-order-offer')).toBeInTheDocument();
+  });
+
+  it('clears a second-order offer when the next poll returns none', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getOffersForRider)
+      .mockResolvedValueOnce({ success: true, data: [], secondOrderOffer } as unknown as never)
+      .mockResolvedValue({ success: true, data: [], secondOrderOffer: null } as unknown as never);
+    await act(async () => {
+      render(<OrderBroadcast isOnline={true} riderId="rider-1" sessionToken="token-123" hasActiveOrder={false} />);
+    });
+    expect(screen.getByTestId('second-order-offer')).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(30000);
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('second-order-offer')).not.toBeInTheDocument();
+    vi.useRealTimers();
   });
 });

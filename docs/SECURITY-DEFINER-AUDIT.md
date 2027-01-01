@@ -71,6 +71,7 @@ Classification:
 | `upsert_customer_from_order` | row-tenant | Trigger on `orders`; upserts the `(restaurant_id, phone)` customer of `NEW`. |
 | `verify_delivery_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
 | `verify_pickup_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
+| `accept_second_order_batch_v2` | tenant-parameterized | Ticket #202: `p_restaurant_id` required first arg; every order, batch, rejection and payout-settings lookup carries `restaurant_id = p_restaurant_id`, rider must be an active member at the tenant, and capacity counts only `(restaurant_id, rider_id)`. Execute granted to `service_role` only. |
 
 Related non-`SECURITY DEFINER` guard: `enforce_rider_active_cap()` is a plain
 BEFORE trigger on `orders`. S4-09 scopes its count to

@@ -21,7 +21,7 @@ export const RIDER_NOT_MEMBER_ERROR = 'You are not an active rider at this resta
 
 /** Stable refusal when a rider already holds an order at this tenant. */
 export const RIDER_ACTIVE_ORDER_LIMIT_ERROR =
-  'You already have an active order. Only the restaurant can combine a second order.';
+  'You already have an active order. Accept a second-order offer or complete it first.';
 
 export interface ActiveRiderMembership {
   id: string;
