@@ -873,14 +873,14 @@ isOneToOne: true
                   ]
                 },"restaurant_profile": {
                   Row: {
-                    "address": string | null,"bill_footer": string | null,"city": string | null,"email": string | null,"fssai_license": string | null,"gst_rate": number,"gstin": string | null,"iso_license": string | null,"name": string | null,"order_prefix": string,"phone": string | null,"pincode": string | null,"restaurant_id": string,"state": string | null,"tax_enabled": boolean,"updated_at": string
+                    "address": string | null,"bill_footer": string | null,"city": string | null,"email": string | null,"fssai_license": string | null,"gst_rate": number,"gstin": string | null,"iso_license": string | null,"name": string | null,"order_prefix": string,"phone": string | null,"pincode": string | null,"restaurant_id": string,"state": string | null,"tax_enabled": boolean,"updated_at": string,"visiting_card_address": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"order_prefix"?: string,"phone"?: string | null,"pincode"?: string | null,"restaurant_id": string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string
+                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"order_prefix"?: string,"phone"?: string | null,"pincode"?: string | null,"restaurant_id": string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string,"visiting_card_address"?: string | null
                   }
                   Update: {
-                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"order_prefix"?: string,"phone"?: string | null,"pincode"?: string | null,"restaurant_id"?: string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string
+                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"order_prefix"?: string,"phone"?: string | null,"pincode"?: string | null,"restaurant_id"?: string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string,"visiting_card_address"?: string | null
                   }
                   Relationships: [
                     {

@@ -36,7 +36,11 @@ type RestaurantProfileData = {
   gstRate: number;
   billFooter: string;
   taxEnabled: boolean;
+  visiting_card_address: string;
 };
+
+const RESTAURANT_NOT_CONFIGURED_MESSAGE =
+  'Restaurant is not configured. Set NEXT_PUBLIC_RESTO_ID and run docs/clone-config.sql step 3.';
 
 const EMPTY_PROFILE: RestaurantProfileData = {
   name: '',
@@ -52,7 +56,40 @@ const EMPTY_PROFILE: RestaurantProfileData = {
   gstRate: 5,
   billFooter: '',
   taxEnabled: false,
+  visiting_card_address: '',
 };
+
+/**
+ * Resolve the tenant for profile reads/writes:
+ * - path tenant for slug-routed requests;
+ * - deployment bridge only for apex requests;
+ * - invalid slugs fail closed (never fall back to the deployment tenant).
+ */
+async function resolveProfileTenantId(): Promise<
+  { ok: true; tenantId: string } | { ok: false; error: string }
+> {
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { ok: false, error: requestTenant.error || 'Unknown restaurant' };
+  }
+  if (requestTenant.kind === 'path') {
+    return { ok: true, tenantId: requestTenant.tenant.id };
+  }
+
+  try {
+    const tenantId = await getDeploymentTenantId();
+    if (!tenantId) {
+      return { ok: false, error: RESTAURANT_NOT_CONFIGURED_MESSAGE };
+    }
+    return { ok: true, tenantId };
+  } catch (err) {
+    logger.error('restaurantProfile tenant resolution failed:', err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to resolve tenant',
+    };
+  }
+}
 
 function validateProfile(input: {
   name?: string;
@@ -68,6 +105,7 @@ function validateProfile(input: {
   gstRate?: number;
   billFooter?: string;
   taxEnabled?: boolean;
+  visiting_card_address?: string;
 }): { valid: true; normalized: RestaurantProfileData } | { valid: false; error: string } {
   const name = (input.name ?? '').trim();
   if (name.length < 2 || name.length > 120) {
@@ -138,6 +176,12 @@ function validateProfile(input: {
     return { valid: false, error: 'billFooter must be at most 120 characters' };
   }
 
+  // Outer whitespace is trimmed but internal newlines/layout are preserved.
+  const visitingCardAddress = (input.visiting_card_address ?? '').trim();
+  if (visitingCardAddress.length > 300) {
+    return { valid: false, error: 'visiting_card_address must be at most 300 characters' };
+  }
+
   return {
     valid: true,
     normalized: {
@@ -154,6 +198,7 @@ function validateProfile(input: {
       gstRate,
       billFooter,
       taxEnabled: input.taxEnabled === true,
+      visiting_card_address: visitingCardAddress,
     },
   };
 }
@@ -162,27 +207,17 @@ export async function getRestaurantProfile() {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  let tenantId: string | null;
-  try {
-    tenantId = await getDeploymentTenantId();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to resolve tenant';
-    logger.error('getRestaurantProfile tenant resolution failed:', err);
-    return { success: false, error: message };
-  }
-
-  if (!tenantId) {
-    return {
-      success: false,
-      error: 'Restaurant is not configured. Set NEXT_PUBLIC_RESTO_ID and run docs/clone-config.sql step 3.',
-    };
+  const resolved = await resolveProfileTenantId();
+  if (!resolved.ok) {
+    return { success: false, error: resolved.error };
   }
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from('restaurant_profile')
-      .select('name, email, phone, address, city, state, pincode, gstin, fssai_license, iso_license, tax_enabled, gst_rate, bill_footer')
-      .eq('restaurant_id', tenantId)
+    const { data, error } = await tenantDb(resolved.tenantId)
+      .select(
+        'restaurant_profile',
+        'name, email, phone, address, city, state, pincode, gstin, fssai_license, iso_license, tax_enabled, gst_rate, bill_footer, visiting_card_address',
+      )
       .maybeSingle();
 
     if (error) {
@@ -197,22 +232,40 @@ export async function getRestaurantProfile() {
       return { success: true, data: { ...EMPTY_PROFILE } };
     }
 
+    const row = data as {
+      name?: string | null;
+      email?: string | null;
+      phone?: string | null;
+      address?: string | null;
+      city?: string | null;
+      state?: string | null;
+      pincode?: string | null;
+      gstin?: string | null;
+      fssai_license?: string | null;
+      iso_license?: string | null;
+      tax_enabled?: boolean | null;
+      gst_rate?: number | string | null;
+      bill_footer?: string | null;
+      visiting_card_address?: string | null;
+    };
+
     return {
       success: true,
       data: {
-        name: data.name ?? '',
-        email: data.email ?? '',
-        phone: data.phone ?? '',
-        address: data.address ?? '',
-        city: data.city ?? '',
-        state: data.state ?? '',
-        pincode: data.pincode ?? '',
-        gstin: data.gstin ?? '',
-        fssai_license: data.fssai_license ?? '',
-        iso_license: data.iso_license ?? '',
-        gstRate: Number(data.gst_rate ?? 5),
-        billFooter: data.bill_footer ?? '',
-        taxEnabled: data.tax_enabled ?? false,
+        name: row.name ?? '',
+        email: row.email ?? '',
+        phone: row.phone ?? '',
+        address: row.address ?? '',
+        city: row.city ?? '',
+        state: row.state ?? '',
+        pincode: row.pincode ?? '',
+        gstin: row.gstin ?? '',
+        fssai_license: row.fssai_license ?? '',
+        iso_license: row.iso_license ?? '',
+        gstRate: Number(row.gst_rate ?? 5),
+        billFooter: row.bill_footer ?? '',
+        taxEnabled: row.tax_enabled ?? false,
+        visiting_card_address: row.visiting_card_address ?? '',
       },
     };
   } catch (err) {
@@ -282,6 +335,7 @@ export async function saveRestaurantProfile(input: {
   gstRate?: number;
   billFooter?: string;
   taxEnabled?: boolean;
+  visiting_card_address?: string;
 }) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
@@ -291,27 +345,17 @@ export async function saveRestaurantProfile(input: {
     return { success: false, error: validation.error };
   }
 
-  let tenantId: string | null;
-  try {
-    tenantId = await getDeploymentTenantId();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to resolve tenant';
-    logger.error('saveRestaurantProfile tenant resolution failed:', err);
-    return { success: false, error: message };
-  }
-
-  if (!tenantId) {
-    return {
-      success: false,
-      error: 'Restaurant is not configured. Set NEXT_PUBLIC_RESTO_ID and run docs/clone-config.sql step 3.',
-    };
+  const resolved = await resolveProfileTenantId();
+  if (!resolved.ok) {
+    return { success: false, error: resolved.error };
   }
 
   try {
     const f = validation.normalized;
-    const { error } = await supabaseAdmin.from('restaurant_profile').upsert(
+    const { error } = await tenantDb(resolved.tenantId).upsert(
+      'restaurant_profile',
       {
-        restaurant_id: tenantId,
+        restaurant_id: resolved.tenantId,
         name: f.name,
         email: f.email,
         phone: f.phone,
@@ -325,9 +369,11 @@ export async function saveRestaurantProfile(input: {
         gst_rate: f.gstRate,
         bill_footer: f.billFooter === '' ? null : f.billFooter,
         tax_enabled: input.taxEnabled === true,
+        visiting_card_address:
+          f.visiting_card_address === '' ? null : f.visiting_card_address,
         updated_at: new Date().toISOString(),
       },
-      { onConflict: 'restaurant_id' }
+      'restaurant_id',
     );
 
     if (error) {

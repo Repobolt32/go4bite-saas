@@ -1,133 +1,167 @@
 'use server';
 
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { verifyAdminSession } from '@/lib/auth';
+import { getDeploymentTenantId } from '@/lib/razorpayCredentials';
 import { getRequestTenant } from '@/lib/requestTenant';
+import {
+  enumerateReportDates,
+  getIstDayBoundsUtc,
+  getTodayIstDate,
+  resolveReportRange,
+} from '@/lib/reportRange';
+import { tenantDb } from '@/lib/tenantDb';
+
+export interface DailyReportDay {
+  date: string;
+  orderCount: number;
+  revenue: number;
+  riderPayout: number;
+  netMargin: number;
+}
 
 export interface DailyReport {
-  today: {
+  range: {
+    start: string;
+    end: string;
+  };
+  totals: {
     totalOrders: number;
     totalRevenue: number;
     ordersByStatus: Record<string, number>;
   };
-  weekly: Array<{
-    date: string;
-    orderCount: number;
-    revenue: number;
-    riderPayout: number;
-    netMargin: number;
-  }>;
+  days: DailyReportDay[];
+}
+
+interface OrderReportRow {
+  id: string;
+  order_status: string | null;
+  payment_status: string | null;
+  total_amount: number | null;
+  delivery_fee: number | null;
+  created_at: string | null;
+  rider_id: string | null;
+  rider_earning: number | null;
+}
+
+const PAGE_SIZE = 1000;
+const ORDER_REPORT_COLUMNS =
+  'id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning';
+const RESTAURANT_NOT_CONFIGURED_MESSAGE =
+  'Restaurant is not configured. Set NEXT_PUBLIC_RESTO_ID and run docs/clone-config.sql step 3.';
+
+/**
+ * Resolves the tenant whose orders this report may read.
+ * - slug request: the path tenant only;
+ * - invalid slug: fail closed (never borrow the deployment tenant);
+ * - apex request: deployment-tenant bridge only (never an unfiltered global scan).
+ */
+async function resolveReportTenantId(): Promise<
+  { ok: true; tenantId: string } | { ok: false; error: string }
+> {
+  const requestTenant = await getRequestTenant();
+  if (requestTenant.kind === 'invalid') {
+    return { ok: false, error: requestTenant.error || 'Unknown restaurant' };
+  }
+  if (requestTenant.kind === 'path') {
+    return { ok: true, tenantId: requestTenant.tenant.id };
+  }
+
+  try {
+    const tenantId = await getDeploymentTenantId();
+    if (!tenantId) return { ok: false, error: RESTAURANT_NOT_CONFIGURED_MESSAGE };
+    return { ok: true, tenantId };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to resolve tenant' };
+  }
 }
 
 /**
- * Returns today's summary + last 7 days of daily sales.
- * Revenue counts only orders with payment_status === 'paid'.
+ * Returns range-scoped daily report totals and zero-filled per-day metrics (IST).
+ * Defaults to the last 7 days (today - 6 through today, IST) when called with no arguments.
+ * Revenue counts only paid, non-cancelled orders (total_amount - delivery_fee).
+ * All order reads are tenant-scoped through tenantDb.
  */
-export async function getDailyReport(): Promise<{ success: boolean; data?: DailyReport; error?: string }> {
+export async function getDailyReport(
+  input?: { start?: string; end?: string },
+): Promise<{ success: boolean; data?: DailyReport; error?: string }> {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
 
-  const requestTenant = await getRequestTenant();
-  if (requestTenant.kind === 'invalid') {
-    return { success: false, error: 'Unknown restaurant' };
-  }
-  const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
+  const tenant = await resolveReportTenantId();
+  if (!tenant.ok) return { success: false, error: tenant.error };
 
   try {
-    const now = new Date();
-    // India is UTC + 5.5 hours
-    const indiaTimeNow = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
-    const yyyy = indiaTimeNow.getUTCFullYear();
-    const mm = String(indiaTimeNow.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(indiaTimeNow.getUTCDate()).padStart(2, '0');
+    const range = resolveReportRange(input);
+    const { startIso, endExclusiveIso } = getIstDayBoundsUtc(range.start, range.end);
 
-    // Midnight IST expressed as a UTC ISO string
-    const startOfToday = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`).toISOString();
-    const sevenDaysAgo = new Date(new Date(startOfToday).getTime() - 6 * 24 * 60 * 60 * 1000).toISOString();
+    const allOrders: OrderReportRow[] = [];
+    let offset = 0;
 
-    // Fetch today's orders and last 7 days orders concurrently after auth.
-    // Owner reports are per tenant: slug routes only ever read their tenant.
-    let todayQuery = supabaseAdmin
-      .from('orders')
-      .select('id, order_status, payment_status, total_amount, delivery_fee, created_at')
-      .gte('created_at', startOfToday)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false });
-    if (tenantId) todayQuery = todayQuery.eq('restaurant_id', tenantId);
+    while (true) {
+      const { data: pageOrders, error } = await tenantDb(tenant.tenantId)
+        .select('orders', ORDER_REPORT_COLUMNS)
+        .gte('created_at', startIso)
+        .lt('created_at', endExclusiveIso)
+        .is('deleted_at', null)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
 
-    let weekQuery = supabaseAdmin
-      .from('orders')
-      .select('id, order_status, payment_status, total_amount, delivery_fee, created_at, rider_id, rider_earning, batch_id, distance_km')
-      .gte('created_at', sevenDaysAgo)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false });
-    if (tenantId) weekQuery = weekQuery.eq('restaurant_id', tenantId);
-
-    const todayPromise = Promise.resolve(todayQuery);
-    const weekPromise = Promise.resolve(weekQuery);
-    // The week query is already in flight; swallow its rejection only if we
-    // return early on a today-query error so it never becomes unhandled.
-    weekPromise.catch(() => undefined);
-
-    const todayResult = await todayPromise;
-    const { data: todayOrders, error: todayError } = todayResult;
-    if (todayError) {
-      return { success: false, error: todayError.message };
-    }
-
-    const weekResult = await weekPromise;
-    const { data: weekOrders, error: weekError } = weekResult;
-    if (weekError) {
-      return { success: false, error: weekError.message };
-    }
-
-    // Process today's data
-    const ordersByStatus: Record<string, number> = {};
-    let totalRevenue = 0;
-
-    for (const order of todayOrders || []) {
-      const status = order.order_status || 'unknown';
-      ordersByStatus[status] = (ordersByStatus[status] || 0) + 1;
-      if (order.payment_status === 'paid' && order.order_status !== 'cancelled') {
-        const netRevenue = (order.total_amount || 0) - (order.delivery_fee || 0);
-        totalRevenue += netRevenue;
+      if (error) {
+        return { success: false, error: (error as { message: string }).message };
       }
+
+      const rows = (pageOrders ?? []) as OrderReportRow[];
+      allOrders.push(...rows);
+      if (rows.length < PAGE_SIZE) {
+        break;
+      }
+      offset += PAGE_SIZE;
     }
 
-    // Process weekly data - group by date
-    const dailyMap = new Map<string, { orderCount: number; revenue: number; grossRevenue: number; riderPayout: number }>();
+    const dailyMap = new Map<
+      string,
+      { orderCount: number; revenue: number; grossRevenue: number; riderPayout: number }
+    >();
 
-    // Initialize all 7 days with zero counts in India Timezone
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(new Date(startOfToday).getTime() - i * 24 * 60 * 60 * 1000);
-      const dIndia = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
-      const dateKey = dIndia.toISOString().split('T')[0];
+    for (const dateKey of enumerateReportDates(range.start, range.end)) {
       dailyMap.set(dateKey, { orderCount: 0, revenue: 0, grossRevenue: 0, riderPayout: 0 });
     }
 
-    for (const order of weekOrders || []) {
+    const ordersByStatus: Record<string, number> = {};
+    let totalOrders = 0;
+    let totalRevenue = 0;
+
+    for (const order of allOrders) {
       if (!order.created_at) continue;
       const orderDate = new Date(order.created_at);
-      const orderIndia = new Date(orderDate.getTime() + 5.5 * 60 * 60 * 1000);
-      const dateKey = orderIndia.toISOString().split('T')[0];
-      const existing = dailyMap.get(dateKey);
-      if (existing) {
-        existing.orderCount += 1;
-        if (order.payment_status === 'paid' && order.order_status !== 'cancelled') {
-          // Revenue calculation should exclude delivery fee since it goes to rider
-          const netRevenue = (order.total_amount || 0) - (order.delivery_fee || 0);
-          existing.revenue += netRevenue;
-          // BUG-043: gross revenue (fee included) is what the rider payout is
-          // deducted from — subtracting the fee here too double-counts it.
-          existing.grossRevenue += order.total_amount || 0;
-        }
-        if (order.rider_id && order.order_status === 'delivered') {
-          existing.riderPayout += order.rider_earning || 0;
-        }
+      if (Number.isNaN(orderDate.getTime())) continue;
+
+      const dateKey = getTodayIstDate(orderDate);
+      const dayStats = dailyMap.get(dateKey);
+      if (!dayStats) continue;
+
+      totalOrders += 1;
+      dayStats.orderCount += 1;
+
+      const status = order.order_status || 'unknown';
+      ordersByStatus[status] = (ordersByStatus[status] || 0) + 1;
+
+      if (order.payment_status === 'paid' && order.order_status !== 'cancelled') {
+        const netRevenue = (order.total_amount || 0) - (order.delivery_fee || 0);
+        totalRevenue += netRevenue;
+        dayStats.revenue += netRevenue;
+        // BUG-043: gross revenue (fee included) is what the rider payout is
+        // deducted from — subtracting the fee here too double-counts it.
+        dayStats.grossRevenue += order.total_amount || 0;
+      }
+
+      if (order.rider_id && order.order_status === 'delivered') {
+        dayStats.riderPayout += order.rider_earning || 0;
       }
     }
 
-    const weekly = Array.from(dailyMap.entries())
+    const days: DailyReportDay[] = Array.from(dailyMap.entries())
       .map(([date, stats]) => ({
         date,
         orderCount: stats.orderCount,
@@ -140,16 +174,16 @@ export async function getDailyReport(): Promise<{ success: boolean; data?: Daily
     return {
       success: true,
       data: {
-        today: {
-          totalOrders: (todayOrders || []).length,
+        range,
+        totals: {
+          totalOrders,
           totalRevenue,
           ordersByStatus,
         },
-        weekly,
+        days,
       },
     };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
-

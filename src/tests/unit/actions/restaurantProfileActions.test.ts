@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
+type QueryResult = { data?: unknown; error?: { message: string } | null };
+
 const db = vi.hoisted(() => ({ from: vi.fn() }));
 const authMocks = vi.hoisted(() => ({ verifyAdminSession: vi.fn() }));
+const tenantMocks = vi.hoisted(() => ({ getRequestTenant: vi.fn() }));
 const credsMocks = vi.hoisted(() => ({
   getDeploymentTenantId: vi.fn(),
   resolveRazorpayCredentials: vi.fn(),
@@ -10,6 +13,7 @@ const credsMocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: db.from } }));
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: authMocks.verifyAdminSession }));
+vi.mock('@/lib/requestTenant', () => ({ getRequestTenant: tenantMocks.getRequestTenant }));
 vi.mock('@/lib/razorpayCredentials', () => credsMocks);
 vi.mock('@/lib/razorpay', () => ({
   resetRazorpayClientCache: vi.fn(),
@@ -31,10 +35,100 @@ import {
 } from '@/app/actions/restaurantProfileActions';
 import { revalidatePath } from 'next/cache';
 
+const PATH_TENANT_A = {
+  kind: 'path' as const,
+  tenant: {
+    id: 'tenant-a-id',
+    slug: 'tenant-a',
+    name: 'Tenant A',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  },
+};
+
+const PATH_TENANT_B = {
+  kind: 'path' as const,
+  tenant: {
+    id: 'tenant-b-id',
+    slug: 'tenant-b',
+    name: 'Tenant B',
+    status: 'active',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+  },
+};
+
+interface RecordedProfileDb {
+  selectCalls: Array<{
+    table: string;
+    columns: string;
+    eqs: Array<[string, unknown]>;
+  }>;
+  upsertCalls: Array<{
+    table: string;
+    rows: Array<Record<string, unknown>>;
+    options: unknown;
+  }>;
+}
+
+function installProfileDb(options?: {
+  selects?: QueryResult[];
+  upserts?: QueryResult[];
+}): RecordedProfileDb {
+  const state: RecordedProfileDb = { selectCalls: [], upsertCalls: [] };
+  const selectQueue = [...(options?.selects ?? [])];
+  const upsertQueue = [...(options?.upserts ?? [])];
+
+  db.from.mockImplementation((table: string) => {
+    if (table !== 'restaurant_profile') {
+      throw new Error(`unexpected table ${table}`);
+    }
+    const builder: Record<string, unknown> = {
+      select(columns: string) {
+        const record = { table, columns, eqs: [] as Array<[string, unknown]> };
+        state.selectCalls.push(record);
+        const chain: Record<string, unknown> = {
+          eq(column: string, value: unknown) {
+            record.eqs.push([column, value]);
+            return chain;
+          },
+          maybeSingle: async () => {
+            const next = selectQueue.shift();
+            return next ?? { data: null, error: null };
+          },
+        };
+        return chain;
+      },
+      async upsert(rows: unknown, upsertOptions: unknown) {
+        const list = (Array.isArray(rows) ? rows : [rows]) as Array<Record<string, unknown>>;
+        state.upsertCalls.push({ table, rows: list, options: upsertOptions });
+        return upsertQueue.shift() ?? { error: null };
+      },
+    };
+    return builder;
+  });
+
+  return state;
+}
+
 const validPayload = {
   name: 'Go4Bite Kitchen',
   email: 'info@go4bite.local',
-  phone: '9876543210',
+  phone: '9123456780',
+  address: '123 MG Road',
+  city: 'Bengaluru',
+  state: 'Karnataka',
+  pincode: '560001',
+  gstin: '07ABCDE1234F1Z5',
+  fssai_license: '12345678901234',
+  iso_license: 'ISO 9001',
+};
+
+const validProfileRow = {
+  name: 'Go4Bite Kitchen',
+  email: 'info@go4bite.local',
+  phone: '9123456780',
   address: '123 MG Road',
   city: 'Bengaluru',
   state: 'Karnataka',
@@ -47,12 +141,15 @@ const validPayload = {
 beforeEach(() => {
   authMocks.verifyAdminSession.mockReset();
   authMocks.verifyAdminSession.mockResolvedValue({ success: true });
+  tenantMocks.getRequestTenant.mockReset();
+  tenantMocks.getRequestTenant.mockResolvedValue(PATH_TENANT_A);
   credsMocks.getDeploymentTenantId.mockReset();
-  credsMocks.getDeploymentTenantId.mockResolvedValue('tenant-1');
+  credsMocks.getDeploymentTenantId.mockResolvedValue('deployment-tenant-id');
   credsMocks.resolveRazorpayCredentials.mockReset();
   credsMocks.resetRazorpayTenantCache.mockReset();
   db.from.mockReset();
   vi.mocked(revalidatePath).mockReset();
+  installProfileDb();
 });
 
 afterEach(() => {
@@ -60,30 +157,108 @@ afterEach(() => {
 });
 
 describe('auth gate', () => {
-  it('returns Unauthorized and never touches db when session invalid', async () => {
+  it('returns Unauthorized and never touches tenant resolution or db when session invalid', async () => {
     authMocks.verifyAdminSession.mockResolvedValue({ success: false, error: 'Unauthorized' });
     expect(await getRestaurantProfile()).toEqual({ success: false, error: 'Unauthorized' });
     expect(await saveRestaurantProfile(validPayload)).toEqual({ success: false, error: 'Unauthorized' });
+    expect(tenantMocks.getRequestTenant).not.toHaveBeenCalled();
     expect(db.from).not.toHaveBeenCalled();
   });
 });
 
-describe('tenant resolution', () => {
-  it('returns error mentioning NEXT_PUBLIC_RESTO_ID / clone-config.sql when getDeploymentTenantId rejects', async () => {
-    credsMocks.getDeploymentTenantId.mockRejectedValue(
-      new Error('NEXT_PUBLIC_RESTO_ID missing - run clone-config.sql')
-    );
+describe('tenant resolution and isolation', () => {
+  it('reads the path tenant profile via tenantDb scoped to that tenant (A vs B)', async () => {
+    const dbA = installProfileDb({
+      selects: [{ data: { ...validProfileRow, name: 'Kitchen A' }, error: null }],
+    });
+    tenantMocks.getRequestTenant.mockResolvedValueOnce(PATH_TENANT_A);
+    const resA = await getRestaurantProfile();
+    expect(resA.success).toBe(true);
+    expect(resA.data?.name).toBe('Kitchen A');
+    expect(dbA.selectCalls).toHaveLength(1);
+    expect(dbA.selectCalls[0].table).toBe('restaurant_profile');
+    expect(dbA.selectCalls[0].eqs).toEqual([['restaurant_id', 'tenant-a-id']]);
+    expect(credsMocks.getDeploymentTenantId).not.toHaveBeenCalled();
+
+    const dbB = installProfileDb({
+      selects: [{ data: { ...validProfileRow, name: 'Kitchen B' }, error: null }],
+    });
+    tenantMocks.getRequestTenant.mockResolvedValueOnce(PATH_TENANT_B);
+    const resB = await getRestaurantProfile();
+    expect(resB.success).toBe(true);
+    expect(resB.data?.name).toBe('Kitchen B');
+    expect(dbB.selectCalls[0].eqs).toEqual([['restaurant_id', 'tenant-b-id']]);
+    expect(dbB.selectCalls[0].eqs).not.toContainEqual(['restaurant_id', 'tenant-a-id']);
+  });
+
+  it('writes each tenant profile with its own restaurant_id and never the deployment tenant', async () => {
+    const dbA = installProfileDb();
+    tenantMocks.getRequestTenant.mockResolvedValueOnce(PATH_TENANT_A);
+    expect((await saveRestaurantProfile(validPayload)).success).toBe(true);
+    expect(dbA.upsertCalls).toHaveLength(1);
+    expect(dbA.upsertCalls[0].rows[0].restaurant_id).toBe('tenant-a-id');
+    expect(dbA.upsertCalls[0].options).toEqual({ onConflict: 'restaurant_id' });
+
+    const dbB = installProfileDb();
+    tenantMocks.getRequestTenant.mockResolvedValueOnce(PATH_TENANT_B);
+    expect((await saveRestaurantProfile({ ...validPayload, name: 'Kitchen B' })).success).toBe(true);
+    expect(dbB.upsertCalls[0].rows[0].restaurant_id).toBe('tenant-b-id');
+    expect(dbB.upsertCalls[0].rows[0].restaurant_id).not.toBe('tenant-a-id');
+    expect(credsMocks.getDeploymentTenantId).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for an invalid slug on get and save without falling back to the deployment tenant', async () => {
+    tenantMocks.getRequestTenant.mockResolvedValue({
+      kind: 'invalid',
+      error: 'Restaurant not found',
+    });
+    installProfileDb();
+
+    expect(await getRestaurantProfile()).toEqual({
+      success: false,
+      error: 'Restaurant not found',
+    });
+    expect(await saveRestaurantProfile(validPayload)).toEqual({
+      success: false,
+      error: 'Restaurant not found',
+    });
+    expect(credsMocks.getDeploymentTenantId).not.toHaveBeenCalled();
+    expect(db.from).not.toHaveBeenCalled();
+  });
+
+  it('uses the deployment tenant bridge only for apex requests', async () => {
+    tenantMocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+    credsMocks.getDeploymentTenantId.mockResolvedValue('deployment-tenant-id');
+    const getDb = installProfileDb({ selects: [{ data: validProfileRow, error: null }] });
+
+    expect((await getRestaurantProfile()).success).toBe(true);
+    expect(getDb.selectCalls[0].eqs).toEqual([['restaurant_id', 'deployment-tenant-id']]);
+
+    const saveDb = installProfileDb();
+    expect((await saveRestaurantProfile(validPayload)).success).toBe(true);
+    expect(saveDb.upsertCalls[0].rows[0].restaurant_id).toBe('deployment-tenant-id');
+  });
+
+  it('fails closed on apex when the deployment tenant is unconfigured or throws', async () => {
+    tenantMocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+    credsMocks.getDeploymentTenantId.mockResolvedValue(null);
+    const dbState = installProfileDb();
+
     const getRes = await getRestaurantProfile();
     expect(getRes.success).toBe(false);
     expect(getRes.error).toMatch(/NEXT_PUBLIC_RESTO_ID|clone-config\.sql/);
-
-    credsMocks.getDeploymentTenantId.mockRejectedValue(
-      new Error('NEXT_PUBLIC_RESTO_ID missing - run clone-config.sql')
-    );
     const saveRes = await saveRestaurantProfile(validPayload);
     expect(saveRes.success).toBe(false);
     expect(saveRes.error).toMatch(/NEXT_PUBLIC_RESTO_ID|clone-config\.sql/);
-    expect(db.from).not.toHaveBeenCalled();
+    expect(dbState.selectCalls).toHaveLength(0);
+    expect(dbState.upsertCalls).toHaveLength(0);
+
+    credsMocks.getDeploymentTenantId.mockRejectedValue(
+      new Error('NEXT_PUBLIC_RESTO_ID missing - run clone-config.sql'),
+    );
+    const errorRes = await getRestaurantProfile();
+    expect(errorRes.success).toBe(false);
+    expect(errorRes.error).toMatch(/NEXT_PUBLIC_RESTO_ID|clone-config\.sql/);
   });
 });
 
@@ -119,11 +294,11 @@ describe('validation: phone', () => {
     expect(db.from).not.toHaveBeenCalled();
   });
   it('accepts phone with spaces', async () => {
-    const upsert = vi.fn(async () => ({ error: null }));
-    db.from.mockReturnValue({ upsert } as unknown as ReturnType<typeof db.from>);
-    const res = await saveRestaurantProfile({ ...validPayload, phone: '98765 43210' });
+    const state = installProfileDb();
+    const res = await saveRestaurantProfile({ ...validPayload, phone: '91234 56780' });
     expect(res.success).toBe(true);
-    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(state.upsertCalls).toHaveLength(1);
+    expect(state.upsertCalls[0].rows[0].phone).toBe('9123456780');
   });
 });
 
@@ -141,11 +316,10 @@ describe('validation: pincode', () => {
     expect(db.from).not.toHaveBeenCalled();
   });
   it('accepts valid 6-digit pincode', async () => {
-    const upsert = vi.fn(async () => ({ error: null }));
-    db.from.mockReturnValue({ upsert } as unknown as ReturnType<typeof db.from>);
+    const state = installProfileDb();
     const res = await saveRestaurantProfile({ ...validPayload, pincode: '110001' });
     expect(res.success).toBe(true);
-    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(state.upsertCalls).toHaveLength(1);
   });
 });
 
@@ -156,30 +330,20 @@ describe('validation: gstin', () => {
     expect(res.error).toMatch(/gstin/i);
     expect(db.from).not.toHaveBeenCalled();
   });
-  it('accepts valid 15-char gstin', async () => {
-    const upsert = vi.fn(async () => ({ error: null }));
-    db.from.mockReturnValue({ upsert } as unknown as ReturnType<typeof db.from>);
-    const res = await saveRestaurantProfile({ ...validPayload, gstin: '07ABCDE1234F1Z5' });
-    expect(res.success).toBe(true);
-    expect(upsert).toHaveBeenCalledTimes(1);
-  });
-  it('uppercases lowercase gstin consistently (accepts lowercase)', async () => {
-    const upsert = vi.fn(async () => ({ error: null }));
-    db.from.mockReturnValue({ upsert } as unknown as ReturnType<typeof db.from>);
+  it('accepts valid 15-char gstin and uppercases lowercase input', async () => {
+    const state = installProfileDb();
     const res = await saveRestaurantProfile({ ...validPayload, gstin: '07abcde1234f1z5' });
     expect(res.success).toBe(true);
-    const [row] = upsert.mock.calls[0] as [Record<string, unknown>, unknown];
-    expect(row.gstin).toBe('07ABCDE1234F1Z5');
+    expect(state.upsertCalls[0].rows[0].gstin).toBe('07ABCDE1234F1Z5');
   });
 });
 
 describe('validation: optional fields', () => {
   it('accepts empty optional fields', async () => {
-    const upsert = vi.fn(async () => ({ error: null }));
-    db.from.mockReturnValue({ upsert } as unknown as ReturnType<typeof db.from>);
+    const state = installProfileDb();
     const res = await saveRestaurantProfile({ ...validPayload, fssai_license: '', iso_license: '' });
     expect(res.success).toBe(true);
-    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(state.upsertCalls).toHaveLength(1);
   });
   it('rejects fssai_license with 3 digits', async () => {
     const res = await saveRestaurantProfile({ ...validPayload, fssai_license: '123' });
@@ -188,28 +352,82 @@ describe('validation: optional fields', () => {
     expect(db.from).not.toHaveBeenCalled();
   });
   it('rejects iso_license of 41 chars', async () => {
-    const longIso = 'a'.repeat(41);
-    const res = await saveRestaurantProfile({ ...validPayload, iso_license: longIso });
+    const res = await saveRestaurantProfile({ ...validPayload, iso_license: 'a'.repeat(41) });
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/iso/i);
     expect(db.from).not.toHaveBeenCalled();
   });
 });
 
+describe('visiting card address', () => {
+  it('trims outer whitespace and preserves internal newlines on save', async () => {
+    const state = installProfileDb();
+    const address = '  Ground Floor\nNear Clock Tower\nBengaluru 560001  ';
+    const res = await saveRestaurantProfile({ ...validPayload, visiting_card_address: address });
+
+    expect(res.success).toBe(true);
+    expect(state.upsertCalls[0].rows[0].visiting_card_address).toBe(
+      'Ground Floor\nNear Clock Tower\nBengaluru 560001',
+    );
+  });
+
+  it('stores blank or omitted visiting card address as null', async () => {
+    const state = installProfileDb();
+    expect((await saveRestaurantProfile({ ...validPayload, visiting_card_address: '   ' })).success).toBe(true);
+    expect(state.upsertCalls[0].rows[0].visiting_card_address).toBeNull();
+
+    expect((await saveRestaurantProfile(validPayload)).success).toBe(true);
+    expect(state.upsertCalls[1].rows[0].visiting_card_address).toBeNull();
+  });
+
+  it('accepts exactly 300 characters and rejects 301', async () => {
+    const state = installProfileDb();
+    const ok = await saveRestaurantProfile({
+      ...validPayload,
+      visiting_card_address: 'a'.repeat(300),
+    });
+    expect(ok.success).toBe(true);
+    expect(state.upsertCalls[0].rows[0].visiting_card_address).toHaveLength(300);
+
+    const tooLong = await saveRestaurantProfile({
+      ...validPayload,
+      visiting_card_address: 'a'.repeat(301),
+    });
+    expect(tooLong.success).toBe(false);
+    expect(tooLong.error).toBe('visiting_card_address must be at most 300 characters');
+    expect(state.upsertCalls).toHaveLength(1);
+  });
+
+  it('selects and maps visiting_card_address on get, defaulting to empty string when absent', async () => {
+    const withAddress = installProfileDb({
+      selects: [{ data: { ...validProfileRow, visiting_card_address: 'Line 1\nLine 2' }, error: null }],
+    });
+    const res = await getRestaurantProfile();
+    expect(res.success).toBe(true);
+    expect(res.data?.visiting_card_address).toBe('Line 1\nLine 2');
+    expect(withAddress.selectCalls[0].columns).toContain('visiting_card_address');
+
+    installProfileDb({ selects: [{ data: validProfileRow, error: null }] });
+    const without = await getRestaurantProfile();
+    expect(without.success).toBe(true);
+    expect(without.data?.visiting_card_address).toBe('');
+  });
+});
+
 describe('save: upsert', () => {
-  it('upserts with correct keys, stores optional empties as null, returns success and revalidates', async () => {
-    const upsert = vi.fn(async () => ({ error: null }));
-    db.from.mockReturnValue({ upsert } as unknown as ReturnType<typeof db.from>);
+  it('upserts scoped to tenant with correct keys, optional empties as null, returns success and revalidates', async () => {
+    const state = installProfileDb();
 
     const payload = { ...validPayload, fssai_license: '', iso_license: '' };
     const res = await saveRestaurantProfile(payload);
 
     expect(res).toEqual({ success: true });
     expect(db.from).toHaveBeenCalledWith('restaurant_profile');
-    expect(upsert).toHaveBeenCalledTimes(1);
-    const [row, opts] = upsert.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>];
-    expect(row.restaurant_id).toBe('tenant-1');
-    expect(opts).toEqual({ onConflict: 'restaurant_id' });
+    expect(state.upsertCalls).toHaveLength(1);
+    const { rows, options } = state.upsertCalls[0];
+    const row = rows[0];
+    expect(row.restaurant_id).toBe('tenant-a-id');
+    expect(options).toEqual({ onConflict: 'restaurant_id' });
     expect(row.fssai_license).toBeNull();
     expect(row.iso_license).toBeNull();
     expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
@@ -218,11 +436,9 @@ describe('save: upsert', () => {
 
 describe('save: missing table', () => {
   it('returns error matching /supabase db push/ when upsert reports missing table', async () => {
-    db.from.mockReturnValue({
-      upsert: vi.fn(async () => ({
-        error: { message: 'relation "public.restaurant_profile" does not exist' },
-      })),
-    } as unknown as ReturnType<typeof db.from>);
+    installProfileDb({
+      upserts: [{ error: { message: 'relation "public.restaurant_profile" does not exist' } }],
+    });
     const res = await saveRestaurantProfile(validPayload);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/supabase db push/);
@@ -230,14 +446,8 @@ describe('save: missing table', () => {
 });
 
 describe('get: no row', () => {
-  it('returns success with 10 empty-string fields when no row exists', async () => {
-    db.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => ({ data: null, error: null }),
-        }),
-      }),
-    } as unknown as ReturnType<typeof db.from>);
+  it('returns success with empty defaults when no row exists', async () => {
+    installProfileDb({ selects: [{ data: null, error: null }] });
     const res = await getRestaurantProfile();
     expect(res.success).toBe(true);
     expect(res.data).toEqual({
@@ -254,81 +464,53 @@ describe('get: no row', () => {
       gstRate: 5,
       billFooter: '',
       taxEnabled: false,
+      visiting_card_address: '',
     });
   });
 });
 
 describe('get: row returned', () => {
   it('maps db row through to response unchanged', async () => {
-    const row = {
-      name: 'My Shop',
-      email: 'shop@example.com',
-      phone: '9876543210',
-      address: 'Addr',
-      city: 'City',
-      state: 'State',
-      pincode: '110001',
-      gstin: '07ABCDE1234F1Z5',
-      fssai_license: '12345678901234',
-      iso_license: 'ISO',
-    };
-    db.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => ({ data: row, error: null }),
-        }),
-      }),
-    } as unknown as ReturnType<typeof db.from>);
+    installProfileDb({ selects: [{ data: validProfileRow, error: null }] });
     const res = await getRestaurantProfile();
     expect(res.success).toBe(true);
-    expect(res.data).toEqual({ ...row, taxEnabled: false, gstRate: 5, billFooter: '' });
+    expect(res.data).toEqual({
+      ...validProfileRow,
+      taxEnabled: false,
+      gstRate: 5,
+      billFooter: '',
+      visiting_card_address: '',
+    });
   });
 });
 
 describe('get: missing table', () => {
   it('returns error matching /supabase db push/ when select reports missing table', async () => {
-    db.from.mockReturnValue({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => ({
-            data: null,
-            error: { message: 'relation "public.restaurant_profile" does not exist' },
-          }),
-        }),
-      }),
-    } as unknown as ReturnType<typeof db.from>);
+    installProfileDb({
+      selects: [
+        {
+          data: null,
+          error: { message: 'relation "public.restaurant_profile" does not exist' },
+        },
+      ],
+    });
     const res = await getRestaurantProfile();
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/supabase db push/);
   });
 });
 
-const validProfileRow = {
-  name: 'Go4Bite Kitchen',
-  email: 'info@go4bite.local',
-  phone: '9876543210',
-  address: '123 MG Road',
-  city: 'Bengaluru',
-  state: 'Karnataka',
-  pincode: '560001',
-  gstin: '07ABCDE1234F1Z5',
-  fssai_license: '12345678901234',
-  iso_license: 'ISO 9001',
-};
-
 describe('tax_enabled', () => {
   it('getRestaurantProfile returns taxEnabled false when column absent from row', async () => {
-    db.from.mockReturnValueOnce({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...validProfileRow }, error: null }) }) }),
-    });
+    installProfileDb({ selects: [{ data: { ...validProfileRow }, error: null }] });
     const res = await getRestaurantProfile();
     expect(res.success).toBe(true);
     expect(res.data?.taxEnabled).toBe(false);
   });
 
   it('getRestaurantProfile returns taxEnabled true when set', async () => {
-    db.from.mockReturnValueOnce({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...validProfileRow, tax_enabled: true }, error: null }) }) }),
+    installProfileDb({
+      selects: [{ data: { ...validProfileRow, tax_enabled: true }, error: null }],
     });
     const res = await getRestaurantProfile();
     expect(res.success).toBe(true);
@@ -336,31 +518,23 @@ describe('tax_enabled', () => {
   });
 
   it('saveRestaurantProfile persists taxEnabled true in upsert payload', async () => {
-    let captured: Record<string, unknown> = {};
-    db.from.mockReturnValueOnce({
-      upsert: async (payload: Record<string, unknown>) => { captured = payload; return { error: null }; },
-    });
+    const state = installProfileDb();
     const res = await saveRestaurantProfile({ ...validPayload, taxEnabled: true });
     expect(res.success).toBe(true);
-    expect(captured.tax_enabled).toBe(true);
+    expect(state.upsertCalls[0].rows[0].tax_enabled).toBe(true);
   });
 
   it('saveRestaurantProfile defaults taxEnabled to false when omitted', async () => {
-    let captured: Record<string, unknown> = {};
-    db.from.mockReturnValueOnce({
-      upsert: async (payload: Record<string, unknown>) => { captured = payload; return { error: null }; },
-    });
+    const state = installProfileDb();
     const res = await saveRestaurantProfile(validPayload);
     expect(res.success).toBe(true);
-    expect(captured.tax_enabled).toBe(false);
+    expect(state.upsertCalls[0].rows[0].tax_enabled).toBe(false);
   });
 });
 
 describe('gst rate + bill footer', () => {
   it('defaults gstRate 5 and empty billFooter when columns absent', async () => {
-    db.from.mockReturnValueOnce({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...validProfileRow }, error: null }) }) }),
-    });
+    installProfileDb({ selects: [{ data: { ...validProfileRow }, error: null }] });
     const res = await getRestaurantProfile();
     expect(res.success).toBe(true);
     expect(res.data?.gstRate).toBe(5);
@@ -368,8 +542,8 @@ describe('gst rate + bill footer', () => {
   });
 
   it('maps stored gst_rate and bill_footer', async () => {
-    db.from.mockReturnValueOnce({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...validProfileRow, gst_rate: 12, bill_footer: 'Hi' }, error: null }) }) }),
+    installProfileDb({
+      selects: [{ data: { ...validProfileRow, gst_rate: 12, bill_footer: 'Hi' }, error: null }],
     });
     const res = await getRestaurantProfile();
     expect(res.data?.gstRate).toBe(12);
@@ -377,25 +551,19 @@ describe('gst rate + bill footer', () => {
   });
 
   it('persists gst_rate and bill_footer on save', async () => {
-    let captured: Record<string, unknown> = {};
-    db.from.mockReturnValueOnce({
-      upsert: async (payload: Record<string, unknown>) => { captured = payload; return { error: null }; },
-    });
+    const state = installProfileDb();
     const res = await saveRestaurantProfile({ ...validPayload, gstRate: 12, billFooter: 'Visit' });
     expect(res.success).toBe(true);
-    expect(captured.gst_rate).toBe(12);
-    expect(captured.bill_footer).toBe('Visit');
+    expect(state.upsertCalls[0].rows[0].gst_rate).toBe(12);
+    expect(state.upsertCalls[0].rows[0].bill_footer).toBe('Visit');
   });
 
   it('defaults gst_rate 5 and stores empty bill_footer as null when omitted', async () => {
-    let captured: Record<string, unknown> = {};
-    db.from.mockReturnValueOnce({
-      upsert: async (payload: Record<string, unknown>) => { captured = payload; return { error: null }; },
-    });
+    const state = installProfileDb();
     const res = await saveRestaurantProfile(validPayload);
     expect(res.success).toBe(true);
-    expect(captured.gst_rate).toBe(5);
-    expect(captured.bill_footer).toBeNull();
+    expect(state.upsertCalls[0].rows[0].gst_rate).toBe(5);
+    expect(state.upsertCalls[0].rows[0].bill_footer).toBeNull();
   });
 
   it('rejects a gst rate above 100', async () => {
@@ -407,35 +575,20 @@ describe('gst rate + bill footer', () => {
 });
 
 describe('getPublicCheckoutConfig (VC-6)', () => {
-  it('returns taxEnabled and gstRate from DB row', async () => {
-    db.from.mockReturnValueOnce({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => ({
-            data: { tax_enabled: true, gst_rate: 12 },
-            error: null,
-          }),
-        }),
-      }),
+  it('returns taxEnabled and gstRate from DB row scoped to the path tenant', async () => {
+    const state = installProfileDb({
+      selects: [{ data: { tax_enabled: true, gst_rate: 12 }, error: null }],
     });
     const res = await getPublicCheckoutConfig();
     expect(res).toEqual({
       success: true,
       data: { taxEnabled: true, gstRate: 12 },
     });
+    expect(state.selectCalls[0].eqs).toEqual([['restaurant_id', 'tenant-a-id']]);
   });
 
   it('falls back to safe defaults when profile row is absent', async () => {
-    db.from.mockReturnValueOnce({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => ({
-            data: null,
-            error: null,
-          }),
-        }),
-      }),
-    });
+    installProfileDb({ selects: [{ data: null, error: null }] });
     const res = await getPublicCheckoutConfig();
     expect(res).toEqual({
       success: true,
@@ -444,16 +597,7 @@ describe('getPublicCheckoutConfig (VC-6)', () => {
   });
 
   it('falls back to safe defaults when query errors', async () => {
-    db.from.mockReturnValueOnce({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => ({
-            data: null,
-            error: { message: 'db connection failed' },
-          }),
-        }),
-      }),
-    });
+    installProfileDb({ selects: [{ data: null, error: { message: 'db connection failed' } }] });
     const res = await getPublicCheckoutConfig();
     expect(res).toEqual({
       success: true,
@@ -462,12 +606,21 @@ describe('getPublicCheckoutConfig (VC-6)', () => {
   });
 
   it('falls back to safe defaults when tenantId resolution throws', async () => {
-    credsMocks.getDeploymentTenantId.mockRejectedValueOnce(new Error('no tenant'));
+    tenantMocks.getRequestTenant.mockRejectedValueOnce(new Error('no tenant'));
+    installProfileDb();
     const res = await getPublicCheckoutConfig();
     expect(res).toEqual({
       success: true,
       data: { taxEnabled: false, gstRate: 5 },
     });
+  });
+
+  it('fails closed for an invalid slug without querying the deployment tenant', async () => {
+    tenantMocks.getRequestTenant.mockResolvedValueOnce({ kind: 'invalid', error: 'Unknown' });
+    installProfileDb();
+    const res = await getPublicCheckoutConfig();
+    expect(res).toEqual({ success: true, data: { taxEnabled: false, gstRate: 5 } });
+    expect(db.from).not.toHaveBeenCalled();
   });
 });
 
@@ -487,6 +640,8 @@ describe('saveRestaurantLocation', () => {
   });
 
   it('upserts app_settings and syncs restaurants, then revalidates', async () => {
+    tenantMocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+    credsMocks.getDeploymentTenantId.mockResolvedValue('tenant-1');
     const appUpsert = vi.fn(async () => ({ error: null }));
     const updateEq = vi.fn(async () => ({ error: null }));
     const update = vi.fn(() => ({ eq: updateEq }));
@@ -503,7 +658,7 @@ describe('saveRestaurantLocation', () => {
     expect(appUpsert).toHaveBeenCalledWith({ id: '1', resto_lat: 12.9716, resto_lng: 77.5946 });
     expect(db.from).toHaveBeenCalledWith('restaurants');
     expect(update).toHaveBeenCalledWith(
-      expect.objectContaining({ latitude: 12.9716, longitude: 77.5946 })
+      expect.objectContaining({ latitude: 12.9716, longitude: 77.5946 }),
     );
     expect(updateEq).toHaveBeenCalledWith('restaurant_id', 'tenant-1');
     expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
@@ -512,6 +667,8 @@ describe('saveRestaurantLocation', () => {
   });
 
   it('returns the db error when the app_settings upsert fails', async () => {
+    tenantMocks.getRequestTenant.mockResolvedValue({ kind: 'apex' });
+    credsMocks.getDeploymentTenantId.mockResolvedValue('tenant-1');
     db.from.mockReturnValue({
       upsert: vi.fn(async () => ({ error: { message: 'write failed' } })),
     } as unknown as ReturnType<typeof db.from>);

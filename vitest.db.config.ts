@@ -18,6 +18,7 @@ export default defineConfig({
       'src/tests/unit/migrations/orderFriendlyId.test.ts',
       'src/tests/unit/migrations/penaltyCarryForward.test.ts',
       'src/tests/unit/migrations/dishRatingsTenancy.test.ts',
+      'src/tests/unit/migrations/visitingCardAddress.test.ts',
     ],
     exclude: [...configDefaults.exclude, '**/.worktrees/**', '**/release/**'],
   },

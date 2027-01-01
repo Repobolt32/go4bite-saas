@@ -1,4 +1,5 @@
 import { requireAdminSession } from '@/lib/adminGuard';
+import { resolveAuthTenant } from '@/lib/authTenant';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
 import SettingsTabForms, { type SettingsTab } from './SettingsTabForms';
 import Link from 'next/link';
@@ -12,6 +13,10 @@ export default async function AdminSettingsPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   await requireAdminSession();
+
+  const tenantResolved = await resolveAuthTenant();
+  const tenantSlug =
+    tenantResolved.ok && tenantResolved.tenant ? tenantResolved.tenant.slug : undefined;
 
   const coords = await getRestoCoordinatesFromDb().catch(() => null);
   const params = await searchParams;
@@ -139,6 +144,7 @@ export default async function AdminSettingsPage({
           activeTab={activeTab}
           coords={coords}
           mapsApiKey={process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY}
+          tenantSlug={tenantSlug}
         />
       )}
     </div>
