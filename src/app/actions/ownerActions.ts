@@ -15,7 +15,11 @@ import {
 import { randomUUID } from 'crypto';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { priceTrip } from '@/lib/batchPricing';
-import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
+import {
+  dissolveBatchForOrder,
+  isInvalidPrePickupBatch,
+  soloMetricsForInvalidPrePickupBatch,
+} from '@/lib/batchDissolution';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import { CONFIRMED_CANCEL_NOT_RELEASED_ERROR, RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, isReleasedForOwner, resolveCancelStage, type CancellationFeeType } from '@/lib/cancellation';
@@ -572,13 +576,9 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
   await closePickupCode(orderId, 'cancelled', 'owner', tenantId);
 
   if (updated.batch_id) {
-    const dissolution = await dissolveBatchOnPreDispatchCancel({
-      batchId: updated.batch_id,
-      cancelledOrderId: orderId,
-      restaurantId: tenantId,
-    });
+    const dissolution = await dissolveBatchForOrder(orderId, updated.batch_id, tenantId);
     if (!dissolution.success) {
-      logger.error(`[cancelOrderByOwner] Batch dissolution failed for order ${orderId}:`, dissolution.error);
+      logger.error(`[cancelOrderByOwner] Batch cleanup failed for order ${orderId}:`, dissolution.error);
       warnings.push('Order cancelled, but the paired batch could not be restored. Contact support.');
     }
   }
@@ -648,33 +648,46 @@ async function reconcileOwnerCancellationRefund(
 
 export async function markFoodReady(orderId: string) {
   const auth = await verifyAdminSession();
-  if (!auth.success) return { success: false, error: auth.error };
+  const tenantId = auth.session?.tenantId;
+  if (!auth.success || !tenantId) return { success: false, error: auth.error ?? 'Unauthorized' };
 
   if (!isValidUUID(orderId)) {
     return { success: false, error: 'Invalid order ID' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status')
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select('orders', 'id, order_status, food_ready_at')
     .eq('id', orderId)
-    .single();
+    .maybeSingle();
+  const order = orderData as unknown as {
+    id: string;
+    order_status: string;
+    food_ready_at: string | null;
+  } | null;
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
   if (order.order_status !== 'preparing') {
     return { success: false, error: 'Can only mark preparing orders as ready' };
   }
 
-  const { data: updated, error: updateError } = await supabaseAdmin
-    .from('orders')
-    .update({
+  // Food Is Ready also reconfirms a parcel reported with a pickup issue:
+  // clear the issue marker and preserve the original readiness timestamp.
+  const foodReadyAt = order.food_ready_at ?? new Date().toISOString();
+  const { data: updatedData, error: updateError } = await tenantDb(tenantId)
+    .update('orders', {
       order_status: 'ready',
-      food_ready_at: new Date().toISOString(),
+      pickup_issue_at: null,
+      food_ready_at: foodReadyAt,
     })
     .eq('id', orderId)
     .eq('order_status', 'preparing')
     .select()
     .single();
+  const updated = updatedData as unknown as {
+    id: string;
+    order_status: string;
+    food_ready_at: string | null;
+  } | null;
 
   if (updateError) return { success: false, error: updateError.message };
   if (!updated) {
@@ -710,11 +723,23 @@ export async function dispatchOrder(orderId: string) {
   if (!tenantRes) return { success: false, error: 'Unknown restaurant' };
   const tenantId = tenantRes.tenantId;
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, batch_id, restaurant_id, lat, lng, duration_seconds')
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select(
+      'orders',
+      'id, order_status, rider_id, batch_id, restaurant_id, lat, lng, duration_seconds',
+    )
     .eq('id', orderId)
-    .single();
+    .maybeSingle();
+  const order = orderData as unknown as {
+    id: string;
+    order_status: string;
+    rider_id: string | null;
+    batch_id: string | null;
+    restaurant_id: string | null;
+    lat: number | null;
+    lng: number | null;
+    duration_seconds: number | null;
+  } | null;
 
   // A cross-tenant id is indistinguishable from a missing one.
   if (fetchError || !order || order.restaurant_id !== tenantId) {
@@ -735,7 +760,9 @@ export async function dispatchOrder(orderId: string) {
     return { success: false, error: 'Can only dispatch ready orders' };
   }
 
-  let stopIds: string[] = [orderId];
+  // Per-parcel owner dispatch (#203): only an offline/inactive rider blocks the
+  // dispatch unless the batch is a legacy invalid pre-pickup pair that
+  // normalization will dissolve on dispatch.
   if (order.batch_id && order.rider_id) {
     const { data: rider } = await supabaseAdmin
       .from('riders')
@@ -744,60 +771,72 @@ export async function dispatchOrder(orderId: string) {
       .single();
 
     if (!rider || rider.is_online !== true || rider.is_active === false) {
-      return {
-        success: false,
-        error: 'Rider is offline or inactive — trip not dispatched',
-        code: 'RIDER_OFFLINE',
-        riderName: rider?.name || null,
-      };
-    }
-
-    const { data: sibling } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status, restaurant_id')
-      .eq('batch_id', order.batch_id)
-      .neq('id', orderId)
-      .single();
-
-    if (!sibling || sibling.order_status !== 'ready' || sibling.restaurant_id !== tenantId) {
-      return { success: false, error: 'Batch sibling is not ready — trip not dispatched' };
-    }
-    stopIds = [orderId, sibling.id];
-  }
-
-  // Ensure code row exists for all stops (pre-deploy orders)
-  for (const id of stopIds) {
-    const { data: existingCode } = await supabaseAdmin
-      .from('order_pickup_codes')
-      .select('order_id')
-      .eq('order_id', id)
-      .maybeSingle();
-
-    if (!existingCode) {
-      await mintPickupCode(id, tenantId);
+      const invalidPrePickupBatch = await isInvalidPrePickupBatch(order.batch_id, tenantId);
+      if (!invalidPrePickupBatch) {
+        return {
+          success: false,
+          error: 'Rider is offline or inactive — trip not dispatched',
+          code: 'RIDER_OFFLINE',
+          riderName: rider?.name || null,
+        };
+      }
     }
   }
 
-  const { data, error } = await supabaseAdmin.rpc('dispatch_pickup_order', {
-    p_restaurant_id: tenantId,
-    p_order_ids: stopIds,
-    p_dispatched_by: 'owner',
-  });
+  // Ensure the pickup code row exists for the selected parcel only (pre-deploy orders).
+  const { data: existingCodeData } = await tenantDb(tenantId)
+    .select('order_pickup_codes', 'order_id')
+    .eq('order_id', orderId)
+    .maybeSingle();
+
+  if (!existingCodeData) {
+    await mintPickupCode(orderId, tenantId);
+  }
+
+  const soloMetricsPayload = order.batch_id
+    ? await soloMetricsForInvalidPrePickupBatch(order.batch_id, tenantId)
+    : null;
+  const { data, error } = soloMetricsPayload
+    ? await tenantDb(tenantId).rpc('dispatch_order_pickup_v2', {
+        p_order_id: orderId,
+        p_dispatched_by: 'owner',
+        p_solo_metrics: soloMetricsPayload,
+      })
+    : await tenantDb(tenantId).rpc('dispatch_order_pickup', {
+        p_order_id: orderId,
+        p_dispatched_by: 'owner',
+      });
 
   if (error) {
-    logger.error('[dispatchOrder] dispatch_pickup_order RPC failed:', error);
+    logger.error('[dispatchOrder] dispatch_order_pickup RPC failed:', error);
     return { success: false, error: 'Could not dispatch order' };
   }
 
-  const rows = data ?? [];
-  if (rows.length !== stopIds.length || rows.some((r) => !r.dispatched)) {
+  const rows = (Array.isArray(data) ? data : data ? [data] : []) as unknown as {
+    order_id: string;
+    dispatched: boolean;
+    reason?: string;
+  }[];
+  const missed = rows.filter((r) => !r.dispatched);
+  if (rows.length === 0 || missed.length > 0) {
+    const refusalReason = missed[0]?.reason;
+    if (refusalReason === 'invalid_payout') {
+      return {
+        success: false,
+        error: 'Could not dispatch order — order details are incomplete. Please try again.',
+      };
+    }
+    if (refusalReason === 'stale_offer' || refusalReason === 'conflict') {
+      return { success: false, error: 'Order state changed. Please try again.' };
+    }
+    if (refusalReason === 'hold_active') {
+      return { success: false, error: 'This trip is waiting for the restaurant hold to finish.' };
+    }
     return { success: false, error: 'Order is not ready to dispatch' };
   }
 
-  for (const id of stopIds) {
-    revalidatePath(`/track/order/${id}`);
-    await ensureOrderRoutePolyline(id);
-  }
+  revalidatePath(`/track/order/${orderId}`);
+  await ensureOrderRoutePolyline(orderId);
 
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');

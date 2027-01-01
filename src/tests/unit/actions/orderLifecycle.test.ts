@@ -92,6 +92,14 @@ vi.mock('next/cache', () => ({
   unstable_cache: (fn: unknown) => fn,
 }));
 
+const batchMocks = vi.hoisted(() => ({
+  dissolveBatchForOrder: vi.fn(),
+  isInvalidPrePickupBatch: vi.fn(),
+  soloMetricsForInvalidPrePickupBatch: vi.fn(),
+}));
+
+vi.mock('@/lib/batchDissolution', () => batchMocks);
+
 vi.mock('@/lib/validation', () => ({
   getRestoCoordinates: vi.fn().mockReturnValue({ lat: 24.79, lng: 85.01 }),
   isValidUUID: (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
@@ -179,12 +187,18 @@ describe('Order Lifecycle State Machine Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.mockRpc.mockReset();
+    batchMocks.dissolveBatchForOrder.mockReset();
+    batchMocks.dissolveBatchForOrder.mockResolvedValue({ success: true });
+    batchMocks.isInvalidPrePickupBatch.mockReset();
+    batchMocks.isInvalidPrePickupBatch.mockResolvedValue(false);
+    batchMocks.soloMetricsForInvalidPrePickupBatch.mockReset();
+    batchMocks.soloMetricsForInvalidPrePickupBatch.mockResolvedValue(null);
     refundMocks.executeRefund.mockResolvedValue({ success: true, data: { status: 'refunded' } });
     distanceMocks.fetchRoutePolyline.mockReset();
     distanceMocks.fetchRoutePolyline.mockResolvedValue(null);
 
     // Default admin session is valid
-    mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
+    mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin', tenantId: '11111111-1111-4111-8111-111111111111' } });
     mocks.mockVerifyCustomerSession.mockResolvedValue({ success: true, session: { phone: CUSTOMER_PHONE, orderIds: [VALID_ORDER_ID] } });
     mocks.mockVerifyRiderSession.mockResolvedValue({
       success: true,
@@ -647,20 +661,19 @@ describe('Order Lifecycle State Machine Tests', () => {
       const result = await cancelOrder(VALID_ORDER_ID, 'Changed my mind');
 
       expect(result.success).toBe(true);
-      expect(mocks.mockUpdate).toHaveBeenCalledWith({
-        batch_id: null,
-        batch_index: null,
-        rider_earning: 36,
-        duration_seconds: 480,
-        eta_minutes: 12,
-      });
-      expect(mocks.mockDelete).toHaveBeenCalledWith();
+      // #203: batch-safe cancellation is delegated to the tenant-scoped
+      // database RPC, which separates and reprices the survivor atomically.
+      expect(batchMocks.dissolveBatchForOrder).toHaveBeenCalledWith(
+        VALID_ORDER_ID,
+        'batch-1',
+        TENANT_ID,
+      );
       // The stage-2 cancel itself pays the rider nothing.
       expect(mocks.mockUpdate.mock.calls[0][0]).toHaveProperty('rider_earning', 0);
       expect(mocks.mockInsert).not.toHaveBeenCalled();
     });
 
-    it('S2-10: a post-dispatch (stage-3) cancel is a no-op for the batch survivor', async () => {
+    it('S2-10: a post-dispatch (stage-3) cancel also asks the batch-safe cleanup to separate the survivor', async () => {
       mocks.mockSingle
         .mockResolvedValueOnce({
           data: {
@@ -691,10 +704,13 @@ describe('Order Lifecycle State Machine Tests', () => {
       const result = await cancelOrder(VALID_ORDER_ID, 'Rider too far');
 
       expect(result.success).toBe(true);
-      // No survivor lookup/update and no batch delete on a committed trip.
-      expect(mocks.mockDelete).not.toHaveBeenCalled();
-      expect(mocks.mockNeq).not.toHaveBeenCalled();
-      expect(mocks.mockUpdate).toHaveBeenCalledTimes(1);
+      // #203: post-pickup separation is handled atomically in the DB RPC; the
+      // action no longer edits the survivor row directly.
+      expect(batchMocks.dissolveBatchForOrder).toHaveBeenCalledWith(
+        VALID_ORDER_ID,
+        'batch-1',
+        TENANT_ID,
+      );
       expect(mocks.mockUpdate.mock.calls[0][0]).not.toHaveProperty('batch_id', null);
     });
 
@@ -1264,9 +1280,14 @@ describe('Order Lifecycle State Machine Tests', () => {
   // ─── 3. markFoodReady transitions ──────────────────────────────────
   describe('markFoodReady', () => {
     it('should transition preparing → ready', async () => {
-      mocks.mockSingle
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'preparing' }, error: null })
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready' }, error: null });
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER_ID, order_status: 'preparing', food_ready_at: null },
+        error: null,
+      });
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER_ID, order_status: 'ready', food_ready_at: '2027-01-01T10:00:00.000Z', pickup_issue_at: null },
+        error: null,
+      });
 
       const result = await markFoodReady(VALID_ORDER_ID);
       expect(result.success).toBe(true);
@@ -1274,7 +1295,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     });
 
     it('should reject if not preparing', async () => {
-      mocks.mockSingle.mockResolvedValueOnce({
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
         data: { id: VALID_ORDER_ID, order_status: 'confirmed' },
         error: null,
       });
@@ -1285,7 +1306,7 @@ describe('Order Lifecycle State Machine Tests', () => {
     });
 
     it('should reject if order not found', async () => {
-      mocks.mockSingle.mockResolvedValueOnce({ data: null, error: { message: 'Not found' } });
+      mocks.mockMaybeSingle.mockResolvedValueOnce({ data: null, error: { message: 'Not found' } });
 
       const result = await markFoodReady(VALID_ORDER_ID);
       expect(result.success).toBe(false);
@@ -1299,56 +1320,145 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(result.success).toBe(false);
       expect(result.error).toBe('Unauthorized');
     });
+
+    it('reconfirms readiness: clears pickup_issue_at and preserves an existing food_ready_at', async () => {
+      const originalReadyAt = '2026-12-20T10:00:00.000Z';
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER_ID, order_status: 'preparing', food_ready_at: originalReadyAt },
+        error: null,
+      });
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: {
+          id: VALID_ORDER_ID,
+          order_status: 'ready',
+          food_ready_at: originalReadyAt,
+          pickup_issue_at: null,
+        },
+        error: null,
+      });
+
+      const result = await markFoodReady(VALID_ORDER_ID);
+      expect(result.success).toBe(true);
+      expect(mocks.mockUpdate).toHaveBeenCalledWith({
+        order_status: 'ready',
+        pickup_issue_at: null,
+        food_ready_at: originalReadyAt,
+      });
+    });
+
+    it('sets food_ready_at when absent and clears pickup_issue_at', async () => {
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: { id: VALID_ORDER_ID, order_status: 'preparing', food_ready_at: null },
+        error: null,
+      });
+      mocks.mockSingle.mockResolvedValueOnce({
+        data: {
+          id: VALID_ORDER_ID,
+          order_status: 'ready',
+          food_ready_at: '2027-01-01T10:00:00.000Z',
+          pickup_issue_at: null,
+        },
+        error: null,
+      });
+
+      const result = await markFoodReady(VALID_ORDER_ID);
+      expect(result.success).toBe(true);
+      const updatePayload = mocks.mockUpdate.mock.calls[0][0] as Record<string, unknown>;
+      expect(updatePayload.order_status).toBe('ready');
+      expect(updatePayload.pickup_issue_at).toBeNull();
+      expect(typeof updatePayload.food_ready_at).toBe('string');
+      expect(updatePayload.food_ready_at).toBeTruthy();
+    });
+
+    it('rejects a repeated reconfirmation once ready without changing timestamps', async () => {
+      mocks.mockMaybeSingle.mockResolvedValueOnce({
+        data: {
+          id: VALID_ORDER_ID,
+          order_status: 'ready',
+          food_ready_at: '2026-12-20T10:00:00.000Z',
+          pickup_issue_at: null,
+        },
+        error: null,
+      });
+
+      const result = await markFoodReady(VALID_ORDER_ID);
+      expect(result.success).toBe(false);
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+    });
   });
 
   // ─── 4. dispatchOrder transitions ──────────────────────────────────
   describe('dispatchOrder', () => {
-    it('should set manual_dispatch to true and order_status to out_for_delivery when ready', async () => {
+    function orderChain(data: unknown, error: unknown = null) {
+      return {
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: () => Promise.resolve({ data, error }),
+            }),
+          }),
+        }),
+      } as unknown as ReturnType<typeof mocks.mockFrom>;
+    }
+    function codeChain(data: unknown, error: unknown = null) {
+      return {
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: () => Promise.resolve({ data, error }),
+            }),
+          }),
+        }),
+      } as unknown as ReturnType<typeof mocks.mockFrom>;
+    }
+    function riderPresenceChain(data: unknown) {
+      return {
+        select: () => ({
+          eq: () => ({ single: () => Promise.resolve({ data, error: null }) }),
+        }),
+      } as unknown as ReturnType<typeof mocks.mockFrom>;
+    }
+    function installDispatchDb(opts: {
+      order: unknown;
+      orderError?: unknown;
+      rider?: unknown;
+      code?: unknown;
+    }) {
       mocks.mockFrom.mockImplementation((table: string) => {
-        if (table === 'orders') {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: () => Promise.resolve({
-                  data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: null, restaurant_id: '11111111-1111-4111-8111-111111111111' },
-                  error: null,
-                }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        if (table === 'order_pickup_codes') {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: () => Promise.resolve({ data: { order_id: VALID_ORDER_ID }, error: null }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
+        if (table === 'orders') return orderChain(opts.order, opts.orderError ?? null);
+        if (table === 'riders') return riderPresenceChain(opts.rider ?? { is_online: true, is_active: true });
+        if (table === 'order_pickup_codes') return codeChain(opts.code ?? { order_id: VALID_ORDER_ID });
+        return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
       });
+    }
 
+    const readyOrder = {
+      id: VALID_ORDER_ID,
+      order_status: 'ready',
+      rider_id: VALID_RIDER_ID,
+      batch_id: null,
+      restaurant_id: TENANT_ID,
+    };
+
+    it('should dispatch the selected ready parcel via dispatch_order_pickup', async () => {
+      installDispatchDb({ order: readyOrder });
       mocks.mockRpc.mockResolvedValueOnce({
-        data: [{ order_id: VALID_ORDER_ID, dispatched: true }],
+        data: [{ order_id: VALID_ORDER_ID, dispatched: true, reason: 'dispatched' }],
         error: null,
       });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('rider');
-      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
-        p_restaurant_id: '11111111-1111-4111-8111-111111111111',
-        p_order_ids: [VALID_ORDER_ID],
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_restaurant_id: TENANT_ID,
+        p_order_id: VALID_ORDER_ID,
         p_dispatched_by: 'owner',
       });
     });
 
     it('should reject if not ready', async () => {
-      mocks.mockSingle.mockResolvedValueOnce({
-        data: { id: VALID_ORDER_ID, order_status: 'preparing', rider_id: VALID_RIDER_ID, restaurant_id: '11111111-1111-4111-8111-111111111111' },
-        error: null,
-      });
+      installDispatchDb({ order: { ...readyOrder, order_status: 'preparing' } });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(false);
@@ -1356,43 +1466,24 @@ describe('Order Lifecycle State Machine Tests', () => {
     });
 
     it('should dispatch riderless ready order via owner branch', async () => {
-      mocks.mockFrom.mockImplementation((table: string) => {
-        if (table === 'orders') {
-          return {
-            select: () => ({
-              eq: () => ({
-                single: () => Promise.resolve({
-                  data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: '11111111-1111-4111-8111-111111111111' },
-                  error: null,
-                }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        if (table === 'order_pickup_codes') {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: () => Promise.resolve({ data: { order_id: VALID_ORDER_ID }, error: null }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-      });
-
+      installDispatchDb({ order: { ...readyOrder, rider_id: null } });
       mocks.mockRpc.mockResolvedValueOnce({
-        data: [{ order_id: VALID_ORDER_ID, dispatched: true }],
+        data: [{ order_id: VALID_ORDER_ID, dispatched: true, reason: 'dispatched' }],
         error: null,
       });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('owner');
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_restaurant_id: TENANT_ID,
+        p_order_id: VALID_ORDER_ID,
+        p_dispatched_by: 'owner',
+      });
     });
 
     it('should reject if order not found', async () => {
-      mocks.mockSingle.mockResolvedValueOnce({ data: null, error: { message: 'Not found' } });
+      installDispatchDb({ order: null, orderError: { message: 'Not found' } });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(false);
@@ -1407,80 +1498,26 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(result.error).toBe('Unauthorized');
     });
 
-    it('should dispatch both stops together when the order is batched', async () => {
-      const SIBLING_ID = '33333333-4444-5555-6666-777777777777';
-      let ordersCall = 0;
-      mocks.mockFrom.mockImplementation((table: string) => {
-        if (table === 'riders') {
-          return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        if (table === 'orders') {
-          ordersCall++;
-          if (ordersCall === 1) {
-            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-          }
-          if (ordersCall === 2) {
-            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIBLING_ID, order_status: 'ready', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-          }
-        }
-        if (table === 'order_pickup_codes') {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: () => Promise.resolve({ data: { order_id: VALID_ORDER_ID }, error: null }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-      });
-
+    it('dispatches only the selected parcel when the order is batched', async () => {
+      installDispatchDb({ order: { ...readyOrder, batch_id: 'batch-1' } });
       mocks.mockRpc.mockResolvedValueOnce({
-        data: [
-          { order_id: VALID_ORDER_ID, dispatched: true },
-          { order_id: SIBLING_ID, dispatched: true },
-        ],
+        data: [{ order_id: VALID_ORDER_ID, dispatched: true, reason: 'dispatched' }],
         error: null,
       });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('rider');
-      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
-        p_restaurant_id: '11111111-1111-4111-8111-111111111111',
-        p_order_ids: [VALID_ORDER_ID, SIBLING_ID],
+      expect(mocks.mockRpc).toHaveBeenCalledTimes(1);
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_restaurant_id: TENANT_ID,
+        p_order_id: VALID_ORDER_ID,
         p_dispatched_by: 'owner',
       });
     });
 
-    it('BUG-015: fails dispatch when the dispatch_pickup_order RPC fails', async () => {
-      const SIB_ID = '22222222-3333-4444-5555-666666666666';
-      let ordersCall = 0;
-      mocks.mockFrom.mockImplementation((table: string) => {
-        if (table === 'riders') {
-          return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        if (table === 'orders') {
-          ordersCall++;
-          if (ordersCall === 1) {
-            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-          }
-          if (ordersCall === 2) {
-            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIB_ID, order_status: 'ready', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-          }
-        }
-        if (table === 'order_pickup_codes') {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: () => Promise.resolve({ data: { order_id: VALID_ORDER_ID }, error: null }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-      });
-
+    it('BUG-015: fails dispatch when the dispatch_order_pickup RPC fails', async () => {
+      installDispatchDb({ order: { ...readyOrder, batch_id: 'batch-1' } });
       mocks.mockRpc.mockResolvedValueOnce({
         data: null,
         error: { message: 'RPC failure' },
@@ -1491,39 +1528,10 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(result.error).toBe('Could not dispatch order');
     });
 
-    it('BUG-015: fails dispatch when the sibling stop is not ready to dispatch in RPC', async () => {
-      const SIB_ID = '22222222-3333-4444-5555-666666666666';
-      let ordersCall = 0;
-      mocks.mockFrom.mockImplementation((table: string) => {
-        if (table === 'riders') {
-          return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { is_online: true, is_active: true }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        if (table === 'orders') {
-          ordersCall++;
-          if (ordersCall === 1) {
-            return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-          }
-          if (ordersCall === 2) {
-            return { select: () => ({ eq: () => ({ neq: () => ({ single: () => Promise.resolve({ data: { id: SIB_ID, order_status: 'ready', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null }) }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-          }
-        }
-        if (table === 'order_pickup_codes') {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: () => Promise.resolve({ data: { order_id: VALID_ORDER_ID }, error: null }),
-              }),
-            }),
-          } as unknown as ReturnType<typeof mocks.mockFrom>;
-        }
-        return { select: () => ({ eq: () => ({ single: () => Promise.resolve({ data: null, error: null }) }) }) } as unknown as ReturnType<typeof mocks.mockFrom>;
-      });
-
+    it('returns refusal when the RPC reports the selected parcel not dispatched', async () => {
+      installDispatchDb({ order: { ...readyOrder, batch_id: 'batch-1' } });
       mocks.mockRpc.mockResolvedValueOnce({
-        data: [
-          { order_id: VALID_ORDER_ID, dispatched: true },
-          { order_id: SIB_ID, dispatched: false },
-        ],
+        data: [{ order_id: VALID_ORDER_ID, dispatched: false, reason: 'invalid_state' }],
         error: null,
       });
 
@@ -1532,27 +1540,38 @@ describe('Order Lifecycle State Machine Tests', () => {
       expect(result.error).toBe('Order is not ready to dispatch');
     });
 
-    it('should block batch dispatch when the sibling stop is not ready', async () => {
-      mocks.mockSingle
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null })
-        .mockResolvedValueOnce({ data: { is_online: true, is_active: true }, error: null })
-        .mockResolvedValueOnce({ data: { id: 'sibling', order_status: 'preparing', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null });
-
-      const result = await dispatchOrder(VALID_ORDER_ID);
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Batch sibling is not ready — trip not dispatched');
-      expect(mocks.mockUpdate).not.toHaveBeenCalled();
-    });
-
-    it('should block batch dispatch when the rider is offline', async () => {
-      mocks.mockSingle
-        .mockResolvedValueOnce({ data: { id: VALID_ORDER_ID, order_status: 'ready', rider_id: VALID_RIDER_ID, batch_id: 'batch-1', restaurant_id: '11111111-1111-4111-8111-111111111111' }, error: null })
-        .mockResolvedValueOnce({ data: { is_online: false, is_active: true }, error: null });
+    it('should block dispatch when the assigned rider is offline and the batch is valid', async () => {
+      batchMocks.isInvalidPrePickupBatch.mockResolvedValueOnce(false);
+      installDispatchDb({
+        order: { ...readyOrder, batch_id: 'batch-1' },
+        rider: { name: 'Rider X', is_online: false, is_active: true },
+      });
 
       const result = await dispatchOrder(VALID_ORDER_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Rider is offline or inactive — trip not dispatched');
-      expect(mocks.mockUpdate).not.toHaveBeenCalled();
+      expect((result as { code?: string }).code).toBe('RIDER_OFFLINE');
+      expect(mocks.mockRpc).not.toHaveBeenCalled();
+    });
+
+    it('allows dispatch of a stale invalid batch with an offline rider so normalization dissolves it', async () => {
+      batchMocks.isInvalidPrePickupBatch.mockResolvedValueOnce(true);
+      installDispatchDb({
+        order: { ...readyOrder, batch_id: 'batch-1' },
+        rider: { name: 'Rider X', is_online: false, is_active: true },
+      });
+      mocks.mockRpc.mockResolvedValueOnce({
+        data: [{ order_id: VALID_ORDER_ID, dispatched: true, reason: 'dispatched' }],
+        error: null,
+      });
+
+      const result = await dispatchOrder(VALID_ORDER_ID);
+      expect(result.success).toBe(true);
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
+        p_restaurant_id: TENANT_ID,
+        p_order_id: VALID_ORDER_ID,
+        p_dispatched_by: 'owner',
+      });
     });
   });
 
@@ -1574,9 +1593,11 @@ describe('Order Lifecycle State Machine Tests', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
-                    eq: () => ({
-                      select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                  is: () => ({
+                    in: () => ({
+                      eq: () => ({
+                        select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
+                      }),
                     }),
                   }),
                 }),

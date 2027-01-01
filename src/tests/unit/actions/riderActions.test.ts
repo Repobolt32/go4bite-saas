@@ -628,10 +628,12 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
+                                    is: () => ({
+in: () => ({
                     eq: () => ({
                       select: () => Promise.resolve({ data: null, error: { message: `Rider ${VALID_RIDER_ID} already has 2 active orders` } }),
                     }),
+                  }),
                   }),
                 }),
               }),
@@ -694,10 +696,12 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
+                                    is: () => ({
+in: () => ({
                     eq: () => ({
                       select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
                     }),
+                  }),
                   }),
                 }),
               }),
@@ -728,7 +732,7 @@ describe('riderActions', () => {
           update: (payload: Record<string, unknown>) => {
             capturedUpdate = payload;
             return {
-              eq: () => ({ is: () => ({ is: () => ({ in: () => ({ eq: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }),
+              eq: () => ({ is: () => ({ is: () => ({ is: () => ({ in: () => ({ eq: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }) }),
             };
           },
         });
@@ -775,7 +779,7 @@ describe('riderActions', () => {
           .mockReturnValueOnce({ select: () => ({ eq: () => ({ eq: () => ({ not: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }) }) })
           .mockReturnValueOnce({
             update: () => ({
-              eq: () => ({ is: () => ({ is: () => ({ in: () => ({ eq: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }),
+              eq: () => ({ is: () => ({ is: () => ({ is: () => ({ in: () => ({ eq: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }) }),
             }),
           });
 
@@ -805,10 +809,12 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
+                                    is: () => ({
+in: () => ({
                     eq: () => ({
                       select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
                     }),
+                  }),
                   }),
                 }),
               }),
@@ -859,7 +865,7 @@ describe('riderActions', () => {
           update: (payload: Record<string, unknown>) => {
             capturedUpdate = payload;
             return {
-              eq: () => ({ is: () => ({ is: () => ({ in: () => ({ eq: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }),
+              eq: () => ({ is: () => ({ is: () => ({ is: () => ({ in: () => ({ eq: () => ({ select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }) }) }) }) }) }) }),
             };
           },
         });
@@ -890,10 +896,12 @@ describe('riderActions', () => {
               eq: () => ({
                 is: () => ({
                   is: () => ({
-                    in: () => ({
+                                        is: () => ({
+in: () => ({
                       eq: () => ({
                         select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
                       }),
+                    }),
                     }),
                   }),
                 }),
@@ -924,10 +932,12 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
+                                    is: () => ({
+in: () => ({
                     eq: () => ({
                       select: () => Promise.resolve({ data: [], error: null }),
                     }),
+                  }),
                   }),
                 }),
               }),
@@ -967,10 +977,12 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
+                                    is: () => ({
+in: () => ({
                     eq: () => ({
                       select: () => Promise.resolve({ data: null, error: { message: 'DB failure' } }),
                     }),
+                  }),
                   }),
                 }),
               }),
@@ -990,8 +1002,10 @@ describe('riderActions', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
+                            is: () => ({
+in: () => ({
                 select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
+              }),
               }),
             }),
           }),
@@ -1018,10 +1032,12 @@ describe('riderActions', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
+                            is: () => ({
+in: () => ({
                 eq: () => ({
                   select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
                 }),
+              }),
               }),
             }),
           }),
@@ -1058,10 +1074,12 @@ describe('riderActions', () => {
         eq: () => ({
           is: () => ({
             is: () => ({
-              in: () => ({
+                            is: () => ({
+in: () => ({
                 eq: () => ({
                   select: () => Promise.resolve({ data: [{ id: VALID_ORDER_ID }], error: null }),
                 }),
+              }),
               }),
             }),
           }),
@@ -1103,10 +1121,12 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
+                                    is: () => ({
+in: () => ({
                     eq: () => ({
                       select: () => Promise.resolve({ data: [], error: null }),
                     }),
+                  }),
                   }),
                 }),
               }),
@@ -1140,10 +1160,12 @@ describe('riderActions', () => {
               eq: () => ({
                 is: () => ({
                   is: () => ({
-                    in: () => ({
+                                        is: () => ({
+in: () => ({
                       eq: () => ({
                         select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
                       }),
+                    }),
                     }),
                   }),
                 }),
@@ -1229,10 +1251,12 @@ describe('riderActions', () => {
             eq: () => ({
               is: () => ({
                 is: () => ({
-                  in: () => ({
+                                    is: () => ({
+in: () => ({
                     eq: () => ({
                       select: () => Promise.resolve({ data: mockUpdatedRows, error: null }),
                     }),
+                  }),
                   }),
                 }),
               }),
@@ -1323,7 +1347,8 @@ describe('riderActions', () => {
       const selectMock = vi.fn().mockResolvedValue({ data: mockUpdatedRows, error: null });
       const restaurantEq = vi.fn().mockReturnValue({ select: selectMock });
       const inMock = vi.fn().mockReturnValue({ eq: restaurantEq });
-      const rapidoIs = vi.fn().mockReturnValue({ in: inMock });
+      const issueIs = vi.fn().mockReturnValue({ in: inMock });
+      const rapidoIs = vi.fn().mockReturnValue({ is: issueIs });
       const riderIs = vi.fn().mockReturnValue({ is: rapidoIs });
 
       const finalUpdateChain = {
@@ -1345,8 +1370,35 @@ describe('riderActions', () => {
       await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
 
       expect(rapidoIs).toHaveBeenCalledWith('rapido_booked_at', null);
+      expect(issueIs).toHaveBeenCalledWith('pickup_issue_at', null);
       // S2-03: the conditional write itself asserts the membership tenant.
       expect(restaurantEq).toHaveBeenCalledWith('restaurant_id', TENANT_A);
+    });
+
+    it('refuses an order awaiting restaurant readiness after a pickup issue', async () => {
+      mocks.mockFrom
+        .mockReturnValueOnce(mockRiderQuery) // verifyRiderExists
+        .mockReturnValueOnce({
+          select: () => ({
+            eq: () => ({
+              single: () => Promise.resolve({
+                data: {
+                  rider_id: null,
+                  rapido_booked_at: null,
+                  restaurant_id: TENANT_A,
+                  pickup_issue_at: '2027-01-01T10:00:00.000Z',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        });
+
+      const result = await acceptOrder('valid_token', VALID_ORDER_ID, VALID_RIDER_ID);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Order has a pickup issue and is awaiting restaurant readiness confirmation');
+      expect(mocks.mockUpdate).not.toHaveBeenCalled();
     });
   });
 

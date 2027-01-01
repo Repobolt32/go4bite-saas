@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   mockIn: vi.fn(),
   mockUpdate: vi.fn(),
   mockSingle: vi.fn(),
+  mockMaybeSingle: vi.fn(),
   mockLimit: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -144,7 +145,10 @@ describe('ownerActions', () => {
     // used before, but injects restaurant_id / p_restaurant_id like the real gatekeeper.
     tenantMocks.mockTenantDb.mockImplementation((tenantId: string) => ({
       select: (table: string, columns: string) =>
-        table === 'orders' || table === 'rider_settlements' || table === 'order_returns'
+        table === 'orders' ||
+        table === 'rider_settlements' ||
+        table === 'order_returns' ||
+        table === 'order_pickup_codes'
           ? mocks.mockFrom(table).select(columns).eq('restaurant_id', tenantId)
           : tenantMocks.mockTenantSelect(table, columns),
       upsert: tenantMocks.mockTenantUpsert,
@@ -169,6 +173,7 @@ describe('ownerActions', () => {
       in: mocks.mockIn,
       update: mocks.mockUpdate,
       single: mocks.mockSingle,
+      maybeSingle: mocks.mockMaybeSingle,
       limit: mocks.mockLimit,
     };
 
@@ -196,6 +201,7 @@ describe('ownerActions', () => {
     mocks.mockIn.mockReturnValue(chain);
     mocks.mockUpdate.mockReturnValue(chain);
     mocks.mockSingle.mockReturnValue(chain);
+    mocks.mockMaybeSingle.mockReturnValue(chain);
     mocks.mockLimit.mockReturnValue(chain);
   });
 
@@ -2793,17 +2799,21 @@ describe('ownerActions', () => {
   describe('dispatchOrder riderless branch', () => {
     const ORDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
-    function makeFetchChain(order: unknown, err: unknown = null) {
-      const single = vi.fn().mockResolvedValue({ data: order, error: err });
-      const eqChain: Record<string, unknown> = { single };
-      const selectChain = { eq: vi.fn().mockReturnValue(eqChain) };
+    // tenantDb injects .eq('restaurant_id', tenantId); the action then adds
+    // .eq('id' | 'order_id') before the terminal maybeSingle().
+    function makeOrderChain(order: unknown, err: unknown = null) {
+      const maybeSingle = vi.fn().mockResolvedValue({ data: order, error: err });
+      const secondEq = { maybeSingle };
+      const firstEq = { eq: vi.fn().mockReturnValue(secondEq) };
+      const selectChain = { eq: vi.fn().mockReturnValue(firstEq) };
       return { select: vi.fn().mockReturnValue(selectChain) };
     }
 
-    function makeMaybeSingleChain(data: unknown, err: unknown = null) {
+    function makeCodeChain(data: unknown, err: unknown = null) {
       const maybeSingle = vi.fn().mockResolvedValue({ data, error: err });
-      const eqChain = { maybeSingle };
-      const selectChain = { eq: vi.fn().mockReturnValue(eqChain) };
+      const secondEq = { maybeSingle };
+      const firstEq = { eq: vi.fn().mockReturnValue(secondEq) };
+      const selectChain = { eq: vi.fn().mockReturnValue(firstEq) };
       return { select: vi.fn().mockReturnValue(selectChain) };
     }
 
@@ -2815,7 +2825,7 @@ describe('ownerActions', () => {
     });
 
     it('should return Order not found when fetch fails', async () => {
-      mocks.mockFrom.mockReturnValueOnce(makeFetchChain(null, { message: 'not found' }) as unknown as ReturnType<typeof mocks.mockFrom>);
+      mocks.mockFrom.mockReturnValueOnce(makeOrderChain(null, { message: 'not found' }) as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Order not found');
@@ -2823,17 +2833,17 @@ describe('ownerActions', () => {
 
     it('should reject when order status is not ready', async () => {
       const order = { id: ORDER_ID, order_status: 'preparing', rider_id: null, restaurant_id: 'tenant-1' };
-      mocks.mockFrom.mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>);
+      mocks.mockFrom.mockReturnValueOnce(makeOrderChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Can only dispatch ready orders');
     });
 
     it('should dispatch riderless ready order with dispatchedVia owner', async () => {
-      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: 'tenant-1' };
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'tenant-1' };
       mocks.mockFrom
-        .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
-        .mockReturnValueOnce(makeMaybeSingleChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
+        .mockReturnValueOnce(makeOrderChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
+        .mockReturnValueOnce(makeCodeChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
       mocks.mockRpc.mockResolvedValueOnce({
         data: [{ order_id: ORDER_ID, dispatched: true }],
         error: null,
@@ -2841,9 +2851,9 @@ describe('ownerActions', () => {
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('owner');
-      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
         p_restaurant_id: 'tenant-1',
-        p_order_ids: [ORDER_ID],
+        p_order_id: ORDER_ID,
         p_dispatched_by: 'owner',
       });
       // Manual dispatch must ensure the road-route polyline (straight-line + frozen-ETA fix)
@@ -2851,10 +2861,10 @@ describe('ownerActions', () => {
     });
 
     it('should fail when guarded riderless update returns zero rows', async () => {
-      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: 'tenant-1' };
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'tenant-1' };
       mocks.mockFrom
-        .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
-        .mockReturnValueOnce(makeMaybeSingleChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
+        .mockReturnValueOnce(makeOrderChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
+        .mockReturnValueOnce(makeCodeChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
       mocks.mockRpc.mockResolvedValueOnce({
         data: [{ order_id: ORDER_ID, dispatched: false }],
         error: null,

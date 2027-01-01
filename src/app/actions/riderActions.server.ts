@@ -31,7 +31,7 @@ import { isOrderStale } from '@/lib/orderStaleness';
 import { recordRiderLocation } from '@/lib/riderLocationWrite';
 import { tenantDb } from '@/lib/tenantDb';
 import { resolveOrderTenant } from '@/lib/requestTenant';
-import { pickupOtpMatches, hashPickupOtp } from '@/lib/pickupOtp';
+import { pickupOtpMatches } from '@/lib/pickupOtp';
 import { hashDeliveryCode, isDeliveryCodeFormat } from '@/lib/deliveryCode';
 import {
   canUseLeaveAtDoor,
@@ -73,6 +73,13 @@ import {
   type SecondOrderOrderRow,
 } from '@/lib/secondOrderOffer';
 import { readDbNowMsOrAppClock } from '@/lib/dbClock';
+import {
+  payoutSnapshotArgs,
+  soloMetrics,
+  soloMetricsForInvalidPrePickupBatch,
+  survivorSnapshotArgs,
+  type BatchMember,
+} from '@/lib/batchDissolution';
 import { readRider24HHistory } from '@/lib/riderHistoryRead';
 import {
   readRiderEarningsHistory,
@@ -580,7 +587,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
   // is indistinguishable from a missing one.
   const { data: existingOrder, error: existingError } = await supabaseAdmin
     .from('orders')
-    .select('rider_id, rapido_booked_at, restaurant_id')
+    .select('rider_id, rapido_booked_at, restaurant_id, pickup_issue_at')
     .eq('id', orderId)
     .single();
 
@@ -596,6 +603,12 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     (existingOrder as { rapido_booked_at?: string | null }).rapido_booked_at != null
   ) {
     return { success: false, error: 'Order already taken or no longer available' };
+  }
+  if ((existingOrder as { pickup_issue_at?: string | null }).pickup_issue_at != null) {
+    return {
+      success: false,
+      error: 'Order has a pickup issue and is awaiting restaurant readiness confirmation',
+    };
   }
 
   let distanceKm: number | null = null;
@@ -719,6 +732,7 @@ export async function acceptOrder(sessionToken: string, orderId: string, riderId
     .eq('id', orderId)
     .is('rider_id', null)
     .is('rapido_booked_at', null)
+    .is('pickup_issue_at', null)
     .in('order_status', ['preparing', 'ready'])
     .eq('restaurant_id', tenantId)
     .select();
@@ -768,6 +782,270 @@ export async function startRiding(sessionToken: string, orderId: string, riderId
   };
 }
 
+export interface PickupIssueReportResult {
+  success: boolean;
+  data?: {
+    releasedOrderId: string;
+    survivorOrderId: string | null;
+    batchDeleted: boolean;
+    reason: string;
+  };
+  error?: string;
+  refresh?: boolean;
+}
+
+interface ReportPickupIssueRpcRow {
+  ok: boolean;
+  reason: string;
+  released_order_id: string | null;
+  survivor_order_id: string | null;
+  batch_deleted: boolean;
+}
+
+interface PickupIssueOrderRow {
+  id: string;
+  rider_id: string | null;
+  order_status: string;
+  batch_id: string | null;
+  pickup_issue_at: string | null;
+  pickup_otp_verified_at: string | null;
+  rider_started_at: string | null;
+}
+
+interface PickupIssueBatchMember extends BatchMember {
+  pickup_otp_verified_at?: string | null;
+  rider_started_at?: string | null;
+}
+
+const PICKUP_ISSUE_REFUSAL_MESSAGES: Record<string, string> = {
+  not_found: 'Order not found. Refresh for the latest state.',
+  not_assigned: 'This order is no longer assigned to you. Refresh for the latest state.',
+  already_collected: 'This order is already collected or out for delivery. Refresh for the latest state.',
+  pickup_started: 'Pickup has already started for this trip. Refresh for the latest state.',
+  invalid_state: 'This order is not ready to report a pickup issue. Refresh for the latest state.',
+  conflict: 'The trip state changed. Refresh for the latest state.',
+  stale_offer: 'Trip pricing or state changed. Refresh for the latest state.',
+  invalid_payout: 'Could not restore the other stop payout. Refresh and try again.',
+  invalid_request: 'Invalid pickup issue request.',
+};
+
+export async function reportPickupIssue(
+  sessionToken: string,
+  orderId: string,
+  riderId: string,
+): Promise<PickupIssueReportResult> {
+  if (!isValidUUID(orderId) || !isValidUUID(riderId)) {
+    return { success: false, error: 'Invalid order or rider ID' };
+  }
+
+  const session = await verifyRiderToken(sessionToken);
+  if (!session.success) {
+    return { success: false, error: session.error ?? 'Unauthorized' };
+  }
+  if (!session.session || session.session.id !== riderId) {
+    return { success: false, error: 'Unauthorized: rider session does not match' };
+  }
+
+  // Tenant comes from the rider's active membership, never from the request.
+  const riderCheck = await verifyRiderExists(riderId, sessionToken);
+  if (!riderCheck.success) {
+    return { success: false, error: riderCheck.error ?? 'Unauthorized' };
+  }
+  const membership = riderCheck.membership;
+  if (!membership) {
+    return { success: false, error: RIDER_NOT_MEMBER_ERROR };
+  }
+  const tenantId = membership.restaurantId;
+
+  const orderLimit = rateLimit(`pickup_issue_order_${orderId}`, 10);
+  const riderLimit = rateLimit(`pickup_issue_rider_${riderId}`, 10);
+  if (!orderLimit.allowed || !riderLimit.allowed) {
+    return { success: false, error: 'Too many attempts. Try again shortly.' };
+  }
+
+  try {
+    const { data: orderData, error: orderErr } = await tenantDb(tenantId)
+      .select(
+        'orders',
+        'id, rider_id, order_status, batch_id, pickup_issue_at, pickup_otp_verified_at, rider_started_at',
+      )
+      .eq('id', orderId)
+      .maybeSingle();
+
+    const order = orderData as unknown as PickupIssueOrderRow | null;
+    if (orderErr) {
+      logger.error('[reportPickupIssue] order fetch failed:', orderErr);
+      return {
+        success: false,
+        error: 'Could not report pickup issue. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+    if (!order) {
+      return {
+        success: false,
+        error: 'Order not found. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+    if (order.rider_id !== riderId) {
+      return {
+        success: false,
+        error: 'This order is no longer assigned to you. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+
+    const heldReadyUncollected =
+      order.order_status === 'ready' &&
+      order.pickup_otp_verified_at == null &&
+      order.rider_started_at == null &&
+      order.pickup_issue_at == null;
+
+    let survivorSolo: Awaited<ReturnType<typeof soloMetrics>> | null = null;
+    let survivorSnapshot = survivorSnapshotArgs(null);
+    let payoutSnapshot = payoutSnapshotArgs(null);
+    if (order.batch_id && heldReadyUncollected) {
+      const { data: memberData, error: memberErr } = await tenantDb(tenantId)
+        .select(
+          'orders',
+          'id, order_status, distance_km, duration_seconds, lat, lng, prep_deadline, eta_minutes, rider_earning, rider_base_pay, rider_return_pay, rider_peak_pay, pickup_otp_verified_at, rider_started_at',
+        )
+        .eq('batch_id', order.batch_id);
+
+      if (memberErr) {
+        logger.error('[reportPickupIssue] batch member fetch failed:', memberErr);
+        return {
+          success: false,
+          error: 'Could not verify the trip. Refresh for the latest state.',
+          refresh: true,
+        };
+      }
+
+      const members = (Array.isArray(memberData) ? memberData : []) as unknown as PickupIssueBatchMember[];
+      const isCollectedMember = (m: PickupIssueBatchMember) =>
+        m.order_status === 'out_for_delivery' && m.pickup_otp_verified_at != null;
+      const activeMembers = members.filter((m) => m.order_status !== 'cancelled');
+      const siblings = activeMembers.filter((m) => m.id !== orderId);
+      const collectedSiblings = siblings.filter(isCollectedMember);
+      const nonCollectedActive = activeMembers.filter((m) => !isCollectedMember(m));
+      const hasUncertainProgress = nonCollectedActive.some(
+        (m) =>
+          m.order_status === 'out_for_delivery' ||
+          m.order_status === 'delivered' ||
+          m.pickup_otp_verified_at != null ||
+          m.rider_started_at != null,
+      );
+
+      let candidateSurvivor: PickupIssueBatchMember | null = null;
+      if (!hasUncertainProgress) {
+        if (collectedSiblings.length === 1 && siblings.length === 1) {
+          // Post-pickup separation: the collected parcel survives as solo.
+          candidateSurvivor = collectedSiblings[0];
+        } else if (collectedSiblings.length === 0) {
+          // Pre-pickup separation: the available sibling survives as solo.
+          candidateSurvivor =
+            siblings.find((m) => m.order_status !== 'out_for_delivery' && m.order_status !== 'delivered') ??
+            null;
+        }
+      }
+
+      if (candidateSurvivor) {
+        const { data: codeData, error: codeErr } = await tenantDb(tenantId)
+          .select('order_pickup_codes', 'order_id, closed_at')
+          .in('order_id', nonCollectedActive.map((m) => m.id));
+        if (codeErr) {
+          logger.error('[reportPickupIssue] pickup code fetch failed:', codeErr);
+          return {
+            success: false,
+            error: 'Could not verify pickup state. Refresh for the latest state.',
+            refresh: true,
+          };
+        }
+        const anyClosedCode = (Array.isArray(codeData) ? codeData : []).some(
+          (row) => (row as { closed_at?: string | null }).closed_at != null,
+        );
+        // A closed pickup code on a non-collected parcel means pickup progress
+        // is uncertain/in progress; let the atomic RPC refuse without paying
+        // for a fresh solo route. A collected survivor's closed code is expected.
+        if (!anyClosedCode) {
+          const payoutConfig = await getRiderPayoutConfig(tenantId);
+          survivorSolo = await soloMetrics(candidateSurvivor, tenantId, payoutConfig);
+          survivorSnapshot = survivorSnapshotArgs(candidateSurvivor);
+          payoutSnapshot = payoutSnapshotArgs(payoutConfig);
+        }
+      }
+    }
+
+    const { data: rpcData, error: rpcError } = await tenantDb(tenantId).rpc('report_pickup_issue_v2', {
+      p_order_id: orderId,
+      p_rider_id: riderId,
+      p_survivor_earning: survivorSolo?.earning ?? null,
+      p_survivor_base_pay: survivorSolo?.basePay ?? null,
+      p_survivor_return_pay: survivorSolo?.returnPay ?? null,
+      p_survivor_duration_seconds: survivorSolo?.durationSeconds ?? null,
+      p_survivor_eta_minutes: survivorSolo?.etaMinutes ?? null,
+      ...survivorSnapshot,
+      ...payoutSnapshot,
+    });
+
+    if (rpcError) {
+      logger.error('[reportPickupIssue] RPC failed:', rpcError);
+      return {
+        success: false,
+        error: 'Could not report pickup issue. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+
+    const rows = (
+      Array.isArray(rpcData) ? rpcData : rpcData ? [rpcData] : []
+    ) as unknown as ReportPickupIssueRpcRow[];
+    const row = rows[0];
+    if (!row) {
+      return {
+        success: false,
+        error: 'Could not report pickup issue. Please try again.',
+        refresh: true,
+      };
+    }
+    if (!row.ok) {
+      return {
+        success: false,
+        error:
+          PICKUP_ISSUE_REFUSAL_MESSAGES[row.reason] ??
+          'This order can no longer be reported. Refresh for the latest state.',
+        refresh: true,
+      };
+    }
+
+    revalidatePath('/rider/dashboard');
+    revalidatePath('/admin/orders');
+    revalidatePath('/admin/reports');
+    revalidatePath(`/track/order/${orderId}`);
+    if (row.survivor_order_id) {
+      revalidatePath(`/track/order/${row.survivor_order_id}`);
+    }
+
+    return {
+      success: true,
+      data: {
+        releasedOrderId: row.released_order_id ?? orderId,
+        survivorOrderId: row.survivor_order_id,
+        batchDeleted: row.batch_deleted,
+        reason: row.reason,
+      },
+    };
+  } catch (err) {
+    logger.error('[reportPickupIssue] unexpected error:', err);
+    return {
+      success: false,
+      error: 'Could not report pickup issue. Refresh for the latest state.',
+      refresh: true,
+    };
+  }
+}
+
 export async function verifyRiderPickupCode(
   sessionToken: string,
   orderId: string,
@@ -811,32 +1089,44 @@ export async function verifyRiderPickupCode(
   try {
     // Both reads are independent: issue them together so confirming a pickup
     // does not pay two sequential DB latencies.
-    const [{ data: order, error: orderErr }, { data: codeRow, error: codeErr }] =
-      await Promise.all([
-        supabaseAdmin
-          .from('orders')
-          .select('id, rider_id, order_status, pickup_otp_verified_at, restaurant_id, route_polyline')
-          .eq('id', orderId)
-          .single(),
-        supabaseAdmin
-          .from('order_pickup_codes')
-          .select('code_hash, closed_at, attempts, locked_until')
-          .eq('order_id', orderId)
-          .maybeSingle(),
-      ]);
+    const [orderRes, codeRes] = await Promise.all([
+      tenantDb(tenantId)
+        .select(
+          'orders',
+          'id, rider_id, order_status, batch_id, pickup_otp_verified_at, route_polyline',
+        )
+        .eq('id', orderId)
+        .maybeSingle(),
+      tenantDb(tenantId)
+        .select('order_pickup_codes', 'code_hash, closed_at, attempts, locked_until')
+        .eq('order_id', orderId)
+        .maybeSingle(),
+    ]);
+    const orderErr = orderRes.error;
+    const codeErr = codeRes.error;
+    const order = orderRes.data as unknown as {
+      id: string;
+      rider_id: string | null;
+      order_status: string;
+      batch_id: string | null;
+      pickup_otp_verified_at: string | null;
+      route_polyline: string | null;
+    } | null;
+    const codeRow = codeRes.data as unknown as {
+      code_hash: string;
+      closed_at: string | null;
+      attempts: number | null;
+      locked_until: string | null;
+    } | null;
 
     // A cross-tenant id is indistinguishable from a missing one.
-    if (
-      orderErr ||
-      !order ||
-      (order as { restaurant_id?: string | null }).restaurant_id !== tenantId
-    ) {
+    if (orderErr || !order) {
       return { success: false, error: 'Order not found' };
     }
     if (order.rider_id !== riderId) return { success: false, error: 'Not your order' };
 
     if (order.order_status === 'out_for_delivery' && order.pickup_otp_verified_at) {
-      // Idempotent retry: the first verification already dispatched the batch.
+      // Idempotent retry: this parcel was already collected.
       // The UI only needs success; the entry order id is enough here.
       return { success: true, data: { orderIds: [orderId], alreadyDispatched: true } };
     }
@@ -859,10 +1149,9 @@ export async function verifyRiderPickupCode(
     }
 
     if (!pickupOtpMatches(normalized, codeRow.code_hash, orderId)) {
-      const { data: failure, error: failErr } = await supabaseAdmin.rpc(
+      const { data: failure, error: failErr } = await tenantDb(tenantId).rpc(
         'record_pickup_code_failure',
         {
-          p_restaurant_id: tenantId,
           p_order_id: orderId,
           p_max_attempts: PICKUP_CODE_MAX_ATTEMPTS,
           p_lockout_seconds: PICKUP_CODE_LOCKOUT_SECONDS,
@@ -874,7 +1163,11 @@ export async function verifyRiderPickupCode(
         return { success: false, error: 'Incorrect pickup code' };
       }
 
-      const attemptRow = Array.isArray(failure) ? failure[0] : failure;
+      const rawAttemptRow = Array.isArray(failure) ? failure[0] : failure;
+      const attemptRow = rawAttemptRow as unknown as {
+        locked_until?: string | null;
+        attempts?: number | null;
+      } | null;
       if (attemptRow?.locked_until) {
         return { success: false, error: 'Too many wrong attempts. Try again in a few minutes.' };
       }
@@ -887,26 +1180,41 @@ export async function verifyRiderPickupCode(
       };
     }
 
-    // The hash is verified again inside the RPC, in the same transaction that
-    // moves the order and closes the code. Never send the plaintext code.
-    const submittedHash = hashPickupOtp(normalized, orderId);
-    const { data: dispatched, error: verifyErr } = await supabaseAdmin.rpc(
-      'verify_pickup_code',
-      {
-        p_restaurant_id: tenantId,
-        p_order_id: orderId,
-        p_rider_id: riderId,
-        p_code_hash: submittedHash,
-      },
-    );
+    const soloMetricsPayload = order.batch_id
+      ? await soloMetricsForInvalidPrePickupBatch(order.batch_id, tenantId)
+      : null;
+    const { data: dispatched, error: dispatchErr } = soloMetricsPayload
+      ? await tenantDb(tenantId).rpc('verify_order_pickup_code_v2', {
+          p_order_id: orderId,
+          p_rider_id: riderId,
+          p_solo_metrics: soloMetricsPayload,
+        })
+      : await tenantDb(tenantId).rpc('verify_order_pickup_code', {
+          p_order_id: orderId,
+          p_rider_id: riderId,
+        });
 
-    if (verifyErr) {
-      logger.error('[verifyRiderPickupCode] verify RPC failed:', verifyErr);
+    if (dispatchErr) {
+      logger.error('[verifyRiderPickupCode] per-parcel verify RPC failed:', dispatchErr);
       return { success: false, error: 'Could not confirm pickup' };
     }
 
-    const rows = (dispatched ?? []) as { order_id: string; dispatched: boolean }[];
+    const rows = (Array.isArray(dispatched) ? dispatched : dispatched ? [dispatched] : []) as unknown as {
+      order_id: string;
+      dispatched: boolean;
+      reason?: string;
+    }[];
     if (rows.length === 0 || rows.some((row) => !row.dispatched)) {
+      const reason = rows.find((row) => !row.dispatched)?.reason;
+      if (reason === 'invalid_payout') {
+        return {
+          success: false,
+          error: 'Could not confirm pickup — order details are incomplete. Please try again.',
+        };
+      }
+      if (reason === 'stale_offer' || reason === 'conflict') {
+        return { success: false, error: 'Order state changed. Please try again.' };
+      }
       return { success: false, error: 'Order is not ready to dispatch' };
     }
 
@@ -1828,7 +2136,7 @@ export async function getOffersForRider(
     // toward this tenant's offer pairing or cap.
     const { data: activeOrders, error: activeErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .eq('rider_id', riderId)
       .eq('restaurant_id', tenantId)
       .not('order_status', 'in', '("delivered","cancelled")')
@@ -1867,10 +2175,11 @@ export async function getOffersForRider(
 
     const { data: candidatesRaw, error: candErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .eq('restaurant_id', tenantId)
       .is('rider_id', null)
       .is('rapido_booked_at', null)
+      .is('pickup_issue_at', null)
       .in('order_status', ['preparing', 'ready'])
       .order('created_at', { ascending: true });
 
@@ -2272,7 +2581,7 @@ export async function acceptSecondOrderOffer(
 
     const { data: activeRows, error: activeErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .eq('rider_id', riderId)
       .eq('restaurant_id', tenantId)
       .not('order_status', 'in', '("delivered","cancelled")')
@@ -2302,7 +2611,7 @@ export async function acceptSecondOrderOffer(
     // Cross-tenant candidate ids are indistinguishable from missing ids.
     const { data: candidateData, error: candidateErr } = await supabaseAdmin
       .from('orders')
-      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, food_ready_at')
+      .select('id, order_status, rider_id, restaurant_id, batch_id, lat, lng, distance_km, duration_seconds, prep_deadline, accepted_at, rider_accepted_at, created_at, eta_minutes, rider_earning, rider_peak_pay, rapido_booked_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at, food_ready_at')
       .eq('id', offeredOffer.candidateOrderId)
       .eq('restaurant_id', tenantId)
       .single();

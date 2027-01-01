@@ -140,6 +140,11 @@ async function main() {
   'supabase/migrations/20261227000003_return_pay_and_peak_pay.sql',
   'supabase/migrations/20270101000001_daily_order_friendly_id.sql',
   'supabase/migrations/20270101000010_automatic_batch_acceptance.sql',
+  'supabase/migrations/20270101000100_batch_pickup_issue_column.sql',
+  'supabase/migrations/20270101000110_legacy_invalid_batch_normalization.sql',
+  'supabase/migrations/20270101000120_per_parcel_pickup_dispatch.sql',
+  'supabase/migrations/20270101000130_pickup_issue_and_separation.sql',
+  'supabase/migrations/20270101000140_batch_safe_cancellation.sql',
   'supabase/migrations/20270101000700_penalty_carry_forward.sql',
   'supabase/migrations/20270101001800_dish_ratings_tenancy.sql',
 ];

@@ -49,9 +49,12 @@ import { verifyAdminSession } from '@/lib/auth';
 function installFromMock() {
   mocks.from.mockImplementation((table: string) => {
     if (table === 'orders') {
-      return {
-        select: () => ({ eq: () => ({ single: mocks.ordersSingle }) }),
-      } as never;
+      const chain = {
+        eq: () => chain,
+        single: mocks.ordersSingle,
+        maybeSingle: mocks.ordersSingle,
+      };
+      return { select: () => chain } as never;
     }
     if (table === 'riders') {
       const single = vi.fn().mockResolvedValue({
@@ -76,7 +79,12 @@ function installFromMock() {
       return {
         select: (_cols: string, opts?: { head?: boolean }) => {
           if (opts?.head) return countChain;
-          return { eq: () => ({ maybeSingle: mocks.codeRowSingle }) };
+          const codeChain = {
+            eq: () => codeChain,
+            maybeSingle: mocks.codeRowSingle,
+            single: mocks.codeRowSingle,
+          };
+          return codeChain;
         },
         upsert: (row: unknown) => mocks.upsert(row),
       } as never;

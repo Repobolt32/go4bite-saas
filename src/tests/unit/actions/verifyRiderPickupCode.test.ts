@@ -47,6 +47,7 @@ function orderChain(row: unknown) {
   const chain: Record<string, unknown> = {};
   chain.select = vi.fn().mockReturnValue(chain);
   chain.eq = vi.fn().mockReturnValue(chain);
+  chain.maybeSingle = vi.fn().mockResolvedValue({ data: row, error: null });
   chain.single = vi.fn().mockResolvedValue({ data: row, error: null });
   return chain;
 }
@@ -107,16 +108,10 @@ describe('verifyRiderPickupCode', () => {
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
-  it('rejects an order that belongs to another tenant as not found', async () => {
-    installDb(
-      {
-        rider_id: RIDER,
-        restaurant_id: '44444444-4444-4444-8444-444444444444',
-        order_status: 'ready',
-        pickup_otp_verified_at: null,
-      },
-      null,
-    );
+  it('rejects an order outside the rider tenant as not found', async () => {
+    // tenantDb scopes every order read by restaurant_id, so an id from another
+    // tenant is indistinguishable from a missing row.
+    installDb(null, null);
     const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/not found/i);
@@ -172,7 +167,7 @@ describe('verifyRiderPickupCode', () => {
       p_max_attempts: 5,
       p_lockout_seconds: 120,
     });
-    expect(mocks.rpc).not.toHaveBeenCalledWith('verify_pickup_code', expect.anything());
+    expect(mocks.rpc).not.toHaveBeenCalledWith('verify_order_pickup_code', expect.anything());
   });
 
   it('refuses a correct code while the row is locked', async () => {
@@ -201,11 +196,10 @@ describe('verifyRiderPickupCode', () => {
     const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
     expect(res.success).toBe(true);
     expect(res.data?.orderIds).toEqual([ORDER]);
-    expect(mocks.rpc).toHaveBeenCalledWith('verify_pickup_code', {
+    expect(mocks.rpc).toHaveBeenCalledWith('verify_order_pickup_code', {
       p_restaurant_id: TENANT,
       p_order_id: ORDER,
       p_rider_id: RIDER,
-      p_code_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
   });
 
@@ -234,6 +228,36 @@ describe('verifyRiderPickupCode', () => {
 
     const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
     expect(JSON.stringify(res)).not.toContain(CODE);
+  });
+
+  it('fails when the per-parcel RPC refuses the selected parcel', async () => {
+    installDb(
+      { rider_id: RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null },
+      { code_hash: hashPickupOtp(CODE, ORDER), closed_at: null, attempts: 0, locked_until: null },
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ order_id: ORDER, dispatched: false, reason: 'invalid_state' }],
+      error: null,
+    });
+
+    const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Order is not ready to dispatch');
+  });
+
+  it('accepts an already_collected RPC race result as idempotent success', async () => {
+    installDb(
+      { rider_id: RIDER, restaurant_id: TENANT, order_status: 'ready', pickup_otp_verified_at: null },
+      { code_hash: hashPickupOtp(CODE, ORDER), closed_at: null, attempts: 0, locked_until: null },
+    );
+    mocks.rpc.mockResolvedValueOnce({
+      data: [{ order_id: ORDER, dispatched: true, reason: 'already_collected' }],
+      error: null,
+    });
+
+    const res = await verifyRiderPickupCode('rider-tok', ORDER, RIDER, CODE);
+    expect(res.success).toBe(true);
+    expect(res.data?.orderIds).toEqual([ORDER]);
   });
 
   it('skips polyline rebuild for the confirmed order when it already has one', async () => {
@@ -315,7 +339,7 @@ describe('verifyRiderPickupCode', () => {
     };
     mocks.from.mockImplementation((table: string) => {
       if (table === 'riders') return riderChain([{ id: 'm', restaurant_id: TENANT, status: 'active' }]);
-      if (table === 'orders') return chainFor('single', orderPromise);
+      if (table === 'orders') return chainFor('maybeSingle', orderPromise);
       if (table === 'order_pickup_codes') return chainFor('maybeSingle', codePromise);
       throw new Error(`unexpected table: ${table}`);
     });

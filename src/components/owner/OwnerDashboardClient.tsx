@@ -683,7 +683,24 @@ export default function OwnerDashboardClient({
     setUpdating(orderId);
     try {
       const result = await markFoodReady(orderId);
-      if (!result.success) push('Failed: ' + result.error, 'error');
+      if (!result.success) {
+        push('Failed: ' + result.error, 'error');
+      } else {
+        const updatedRow = 'data' in result ? result.data : undefined;
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? ({
+                  ...o,
+                  order_status: updatedRow?.order_status ?? 'ready',
+                  food_ready_at:
+                    updatedRow?.food_ready_at ?? o.food_ready_at ?? new Date().toISOString(),
+                  pickup_issue_at: null,
+                } as OrderRecord)
+              : o,
+          ),
+        );
+      }
     } finally {
       invalidateInflightOrdersPoll();
       pendingOrderIdsRef.current.delete(orderId);
@@ -754,22 +771,20 @@ export default function OwnerDashboardClient({
       if (!result.success) {
         setDispatchErrors((prev) => new Map(prev).set(orderId, `Dispatch failed: ${result.error}`));
       } else {
-        setOrders((prev) => {
-          const target = prev.find((o) => o.id === orderId);
-          const batchId = target?.batch_id ?? null;
-          return prev.map((o) => {
-            const inSameBatch = batchId != null && o.batch_id === batchId;
-            if (o.id !== orderId && !inSameBatch) return o;
-            return {
-              ...o,
-              order_status: 'out_for_delivery',
-              manual_dispatch: true,
-              pickup_otp_verified_at: o.pickup_otp_verified_at ?? new Date().toISOString(),
-              rider_started_at:
-                o.rider_started_at ?? (o.rider_id ? new Date().toISOString() : null),
-            } as OrderRecord;
-          });
-        });
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? ({
+                  ...o,
+                  order_status: 'out_for_delivery',
+                  manual_dispatch: true,
+                  pickup_otp_verified_at: o.pickup_otp_verified_at ?? new Date().toISOString(),
+                  rider_started_at:
+                    o.rider_started_at ?? (o.rider_id ? new Date().toISOString() : null),
+                } as OrderRecord)
+              : o,
+          ),
+        );
         push(
           result.dispatchedVia === 'owner'
             ? 'Manual dispatch recorded - no rider assigned'

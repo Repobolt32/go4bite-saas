@@ -7,6 +7,7 @@ import type { OrderRow } from '@/types/orders';
 const mocks = vi.hoisted(() => ({
   fetchMock: vi.fn(),
   dispatchOrder: vi.fn(),
+  markFoodReady: vi.fn(),
   toastPush: vi.fn(),
   searchParams: new URLSearchParams(),
 }));
@@ -28,7 +29,7 @@ vi.mock('framer-motion', () => ({
 
 vi.mock('@/app/actions/ownerActions', () => ({
   acceptOrder: vi.fn(),
-  markFoodReady: vi.fn(),
+  markFoodReady: mocks.markFoodReady,
   dispatchOrder: mocks.dispatchOrder,
   markDeliveredByOwner: vi.fn(),
   ownerConfirmDelivery: vi.fn(),
@@ -96,6 +97,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
     snapshotOrders = [];
     mocks.searchParams = new URLSearchParams();
     mocks.dispatchOrder.mockReset();
+    mocks.markFoodReady.mockReset();
     mocks.fetchMock.mockReset();
     mocks.fetchMock.mockImplementation((url: string) => {
       const u = String(url);
@@ -635,5 +637,77 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
 
     expect(screen.getByText('Manual dispatch')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Manual dispatch/i })).not.toBeInTheDocument();
+  });
+
+  it('optimistically dispatches only the selected parcel in a batch', async () => {
+    const stopOne = {
+      ...staleOrderRow,
+      id: '00000000-0000-0000-0000-000000000021',
+      friendly_id: '#1021',
+      customer_name: 'Parcel One',
+      order_status: 'ready',
+      batch_id: 'batch-1',
+      batch_index: 1,
+      rider_id: null,
+    } as unknown as OrderRow;
+    const stopTwo = {
+      ...staleOrderRow,
+      id: '00000000-0000-0000-0000-000000000022',
+      friendly_id: '#1022',
+      customer_name: 'Parcel Two',
+      order_status: 'ready',
+      batch_id: 'batch-1',
+      batch_index: 2,
+      rider_id: null,
+    } as unknown as OrderRow;
+    mocks.dispatchOrder.mockResolvedValueOnce({ success: true, dispatchedVia: 'owner' });
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[toOrderRecord(stopOne), toOrderRecord(stopTwo)]}
+        initialOnlineStatus={true}
+      />,
+    );
+
+    expect(screen.getAllByRole('button', { name: /Manual dispatch/i })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button', { name: /Manual dispatch/i })[0]);
+
+    await waitFor(() => expect(mocks.dispatchOrder).toHaveBeenCalledWith(stopOne.id));
+    await waitFor(() =>
+      expect(screen.queryAllByRole('button', { name: /Manual dispatch/i })).toHaveLength(1)
+    );
+    // The sibling stays ready while the dispatched parcel shows Manual dispatch state.
+    expect(screen.getAllByText('Manual dispatch').length).toBeGreaterThan(0);
+  });
+
+  it('clears the pickup issue label when readiness is reconfirmed', async () => {
+    const issueOrder = {
+      ...staleOrderRow,
+      id: '00000000-0000-0000-0000-000000000031',
+      friendly_id: '#1031',
+      customer_name: 'Pickup Issue Customer',
+      order_status: 'preparing',
+      pickup_issue_at: '2027-01-01T10:00:00.000Z',
+    } as unknown as OrderRow;
+    mocks.markFoodReady.mockResolvedValueOnce({
+      success: true,
+      data: { order_status: 'ready', food_ready_at: '2027-01-01T10:05:00.000Z' },
+    });
+
+    render(
+      <OwnerDashboardClient
+        initialOrders={[toOrderRecord(issueOrder)]}
+        initialOnlineStatus={true}
+      />,
+    );
+
+    expect(screen.getByTestId('pickup-issue-label')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Food Ready/i }));
+
+    await waitFor(() => expect(mocks.markFoodReady).toHaveBeenCalledWith(issueOrder.id));
+    await waitFor(() =>
+      expect(screen.queryByTestId('pickup-issue-label')).not.toBeInTheDocument()
+    );
+    expect(screen.getByRole('button', { name: /Manual dispatch/i })).toBeInTheDocument();
   });
 });

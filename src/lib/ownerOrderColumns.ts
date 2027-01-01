@@ -35,6 +35,7 @@ export const OWNER_ORDER_COLUMN_LIST = [
   'rapido_booked_at',
   'manual_dispatch',
   'pickup_otp_verified_at',
+  'pickup_issue_at',
   'lat',
   'lng',
   'delivered_at',

@@ -636,3 +636,37 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     expect(badge.textContent).not.toContain(reason);
   });
 });
+
+describe('OrderCard pickup issue readiness label', () => {
+  it('shows the pickup issue label for a preparing order awaiting readiness confirmation', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'preparing',
+        pickup_issue_at: '2027-01-01T10:00:00.000Z',
+      })
+    );
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.getByTestId('pickup-issue-label')).toHaveTextContent(
+      /Pickup issue — confirm readiness/i
+    );
+  });
+
+  it('hides the pickup issue label once readiness is reconfirmed', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({ order_status: 'preparing', pickup_issue_at: null })
+    );
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.queryByTestId('pickup-issue-label')).not.toBeInTheDocument();
+  });
+
+  it('hides the pickup issue label outside the preparing state', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'ready',
+        pickup_issue_at: '2027-01-01T10:00:00.000Z',
+      })
+    );
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.queryByTestId('pickup-issue-label')).not.toBeInTheDocument();
+  });
+});

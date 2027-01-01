@@ -195,7 +195,7 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
 }
 
 export const RIDER_ACTIVE_ORDER_COLUMNS =
-  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method, created_at';
+  'id, friendly_id, order_status, customer_name, customer_phone, delivery_address, distance_km, rider_earning, lat, lng, manual_dispatch, batch_id, batch_index, rider_accepted_at, rider_id, delivery_code_required, payment_method, created_at, pickup_otp_verified_at, rider_started_at, pickup_issue_at';
 
 const RIDER_ACTIVE_ORDER_KEYS = [
   'id',
@@ -216,6 +216,9 @@ const RIDER_ACTIVE_ORDER_KEYS = [
   'delivery_code_required',
   'payment_method',
   'created_at',
+  'pickup_otp_verified_at',
+  'rider_started_at',
+  'pickup_issue_at',
   'unreachable_report',
   'leave_at_door_enabled',
 ] as const;
