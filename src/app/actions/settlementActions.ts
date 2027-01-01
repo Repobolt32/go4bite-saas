@@ -202,28 +202,35 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
     .gte('updated_at', weekStartIso)
     .lte('updated_at', weekEndIso);
 
-  const { data: returnRows, error: returnsError } = await db
-    .select('order_returns', 'id, status, penalty_amount')
+  // ADR 0002: penalties are not week-scoped. Every unapplied tenant penalty
+  // is applied in this rider's next settlement, however old it is. The
+  // authoritative selection/apply happens atomically inside settle_rider_week;
+  // this read only decides whether a penalty-only week has payable activity.
+  const { data: unappliedPenaltyRows, error: penaltiesError } = await db
+    .select('order_returns', 'id, penalty_amount')
     .eq('rider_id', riderId)
-    .in('status', ['returned', 'force_closed'])
-    .gte('confirmed_at', weekStartIso)
-    .lte('confirmed_at', weekEndIso);
+    .gt('penalty_amount', 0)
+    .is('penalty_applied_at', null)
+    .is('penalty_applied_settlement_id', null);
 
   if (cancelledError) {
     logger.error('[SettlementActions] cancelled earnings read failed', cancelledError);
     return { success: false, error: 'Failed to validate settlement inputs' };
   }
-  if (returnsError) {
-    logger.error('[SettlementActions] return penalty read failed', returnsError);
+  if (penaltiesError) {
+    logger.error('[SettlementActions] unapplied penalty read failed', penaltiesError);
     return { success: false, error: 'Failed to validate settlement inputs' };
   }
 
   const cancelled = ((cancelledRows ?? []) as unknown as SettlementCancelledRow[]).filter(
     isSettlementPayableCancellation,
   );
-  const returns = (returnRows ?? []) as unknown as SettlementReturnRow[];
+  const unappliedPenalties = (unappliedPenaltyRows ?? []) as unknown as Array<{
+    id?: string;
+    penalty_amount?: number | null;
+  }>;
 
-  if (!hasSettlementActivity(deliveredRows, cancelled, returns)) {
+  if (!hasSettlementActivity(deliveredRows, cancelled, [], unappliedPenalties)) {
     return {
       success: false,
       error: 'No payable activity found for this rider in the specified week',
@@ -234,14 +241,16 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
   const breakdown = computeSettlementBreakdown(
     deliveredRows,
     cancelled,
-    returns,
+    [],
     payoutConfig,
   );
-  const totalEarnings = breakdown.netTotal;
+  // Gross weekly earnings; penalties and carried debt are applied atomically
+  // inside settle_rider_week so cash paid is floored at max(0, net), each
+  // penalty is marked applied exactly once, and unabsorbed penalty becomes
+  // tenant-scoped outstanding debt.
+  const totalEarnings = breakdown.deliveredEarnings + breakdown.cancelledLegEarnings;
   const totalBonus = 0;
   const totalDeliveries = deliveredRows.length;
-
-  const calculatedTotalAmount = totalEarnings;
 
   // Fetch existing notes only — the ledger delta is computed atomically
   // inside settle_rider_week, so this read cannot race the balance.
@@ -257,12 +266,12 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
   }
   const existingNotes = (existingSettlement as unknown as { notes: string | null } | null)?.notes;
 
-  // HUNT-008/S2-09: one atomic authority — the settlement-row upsert AND the
-  // ledger delta happen in a single tenant-aware settle_rider_week RPC call
-  // (advisory xact lock on tenant+rider+week, previous total read FOR UPDATE,
-  // delta applied in the same transaction). tenantDb injects p_restaurant_id.
-  // No second roundtrip, so concurrent settles cannot double-credit
-  // riders.total_settled.
+  // HUNT-008/S2-09 + ADR 0002: one atomic authority — the settlement-row
+  // upsert, penalty markers, tenant debt balance and ledger delta all move in
+  // a single tenant-aware settle_rider_week RPC call (advisory lock on
+  // tenant+rider, balance/settlement/penalty rows FOR UPDATE). tenantDb
+  // injects p_restaurant_id. p_total_amount is retained for signature
+  // compatibility and ignored: the RPC computes cash paid = max(0, net).
   const { error: rpcError } = await tenantDb(tenantId).rpc('settle_rider_week', {
     p_rider_id: riderId,
     p_week_start: weekStart,
@@ -270,7 +279,7 @@ async function executeSettlement(payload: SettlePayload, tenantId: string) {
     p_total_deliveries: totalDeliveries,
     p_total_earnings: totalEarnings,
     p_total_bonus: totalBonus,
-    p_total_amount: calculatedTotalAmount,
+    p_total_amount: 0,
     p_notes: notes || existingNotes || null,
     p_delivered_base_pay: breakdown.deliveredBasePay,
     p_delivered_return_pay: breakdown.deliveredReturnPay,

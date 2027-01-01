@@ -12,6 +12,7 @@ import {
   calculateRiderPayout,
   calculateTripPayout,
   computeSettlementBreakdown,
+  computeSettlementCarryForward,
   hasSettlementActivity,
   isInPeakWindow,
   payoutConfigFromRow,
@@ -550,7 +551,7 @@ describe('hasSettlementActivity', () => {
     expect(hasSettlementActivity([], [{ rider_earning: 49, cancellation_stage: 0 }], [])).toBe(false);
   });
 
-  it('is false when only return rows exist (a return leg never pays)', () => {
+  it('ignores return rows with no unapplied penalty (a return leg never pays)', () => {
     expect(hasSettlementActivity([], [], [
       { status: 'returned', penalty_amount: 0 },
     ])).toBe(false);
@@ -559,8 +560,59 @@ describe('hasSettlementActivity', () => {
     ])).toBe(false);
   });
 
+  it('is true for a penalty-only week with an unapplied penalty', () => {
+    expect(
+      hasSettlementActivity([], [], [], [{ penalty_amount: 100 }]),
+    ).toBe(true);
+    expect(
+      hasSettlementActivity([], [], [], [{ penalty_amount: 0 }]),
+    ).toBe(false);
+  });
+
   it('is false when there are no rows at all', () => {
     expect(hasSettlementActivity([], [], [])).toBe(false);
+    expect(hasSettlementActivity([], [], [], [])).toBe(false);
+  });
+});
+
+describe('computeSettlementCarryForward (ADR 0002)', () => {
+  it('floors cash paid at zero and carries the shortfall as positive debt', () => {
+    // ₹216 earned against a ₹410 penalty: net -₹194, cash 0, debt ₹194.
+    expect(
+      computeSettlementCarryForward({ grossEarnings: 216, appliedPenalties: 410, carriedDebt: 0 }),
+    ).toEqual({
+      grossEarnings: 216,
+      appliedPenalties: 410,
+      carriedDebt: 0,
+      net: -194,
+      cashPaid: 0,
+      outstandingDebt: 194,
+    });
+  });
+
+  it('settles a penalty-only week as zero cash and positive debt', () => {
+    expect(
+      computeSettlementCarryForward({ grossEarnings: 0, appliedPenalties: 100, carriedDebt: 0 }),
+    ).toMatchObject({ net: -100, cashPaid: 0, outstandingDebt: 100 });
+  });
+
+  it('absorbs prior debt from later earnings before paying cash', () => {
+    // Next week: ₹300 earned, ₹194 debt carried -> cash ₹106, debt ₹0.
+    expect(
+      computeSettlementCarryForward({ grossEarnings: 300, appliedPenalties: 0, carriedDebt: 194 }),
+    ).toMatchObject({ net: 106, cashPaid: 106, outstandingDebt: 0 });
+  });
+
+  it('adds new penalties to carried debt when earnings cannot absorb both', () => {
+    expect(
+      computeSettlementCarryForward({ grossEarnings: 100, appliedPenalties: 50, carriedDebt: 194 }),
+    ).toMatchObject({ net: -144, cashPaid: 0, outstandingDebt: 144 });
+  });
+
+  it('never produces negative cash or negative debt', () => {
+    const r = computeSettlementCarryForward({ grossEarnings: 500, appliedPenalties: 0, carriedDebt: 0 });
+    expect(r.cashPaid).toBe(500);
+    expect(r.outstandingDebt).toBe(0);
   });
 });
 
