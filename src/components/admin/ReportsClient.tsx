@@ -2,9 +2,12 @@
 
 import { BarChart3, ShoppingBag, IndianRupee, TrendingUp, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
-import { useState, useEffect } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DailyReport } from '@/app/actions/reportActions';
 import { getDailyReport } from '@/app/actions/reportActions';
+import ReportRangePicker from '@/components/admin/ReportRangePicker';
+import { formatReportRangeHeading } from '@/lib/reportRange';
 import { formatReportDate } from '@/lib/weekRange';
 
 interface ReportsClientProps {
@@ -59,23 +62,109 @@ function SkeletonTable() {
 }
 
 export default function ReportsClient({ initialData, error }: ReportsClientProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  const urlStart = searchParams?.get('start') ?? undefined;
+  const urlEnd = searchParams?.get('end') ?? undefined;
+  const searchKey = `${urlStart ?? ''}|${urlEnd ?? ''}`;
+
   const [data, setData] = useState<DailyReport | undefined>(initialData);
   const [loading, setLoading] = useState(!initialData && !error);
+  const [updating, setUpdating] = useState(false);
   const [errorMsg, setErrorMsg] = useState(error);
 
-  useEffect(() => {
-    if (initialData) return;
+  const requestIdRef = useRef(0);
+  const prevInitialRef = useRef({ initialData, error });
+  const prevSearchKeyRef = useRef(searchKey);
+  const lastPushedKeyRef = useRef<string | null>(null);
 
-    setLoading(true);
-    getDailyReport().then((result) => {
+  const fetchRange = useCallback(async (input?: { start?: string; end?: string }) => {
+    const reqId = ++requestIdRef.current;
+    setUpdating(true);
+    try {
+      const result = await getDailyReport(input);
+      if (requestIdRef.current !== reqId) return;
       if (result.success) {
         setData(result.data);
+        setErrorMsg(undefined);
       } else {
         setErrorMsg(result.error);
       }
-      setLoading(false);
-    });
-  }, [initialData]);
+    } catch (err) {
+      if (requestIdRef.current !== reqId) return;
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load reports');
+    } finally {
+      if (requestIdRef.current === reqId) {
+        setUpdating(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialData || error) return;
+
+    const reqId = ++requestIdRef.current;
+    setLoading(true);
+    const input = urlStart || urlEnd ? { start: urlStart, end: urlEnd } : undefined;
+    getDailyReport(input)
+      .then((result) => {
+        if (requestIdRef.current !== reqId) return;
+        if (result.success) {
+          setData(result.data);
+        } else {
+          setErrorMsg(result.error);
+        }
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (requestIdRef.current !== reqId) return;
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load reports');
+        setLoading(false);
+      });
+    // Initial load only; subsequent URL changes are handled by the searchKey effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (
+      prevInitialRef.current.initialData === initialData &&
+      prevInitialRef.current.error === error
+    ) {
+      return;
+    }
+    prevInitialRef.current = { initialData, error };
+    prevSearchKeyRef.current = searchKey;
+    lastPushedKeyRef.current = null;
+    requestIdRef.current += 1;
+    setData(initialData);
+    setErrorMsg(error);
+    setLoading(false);
+    setUpdating(false);
+  }, [initialData, error, searchKey]);
+
+  useEffect(() => {
+    if (prevSearchKeyRef.current === searchKey) return;
+    prevSearchKeyRef.current = searchKey;
+    if (lastPushedKeyRef.current === searchKey) {
+      lastPushedKeyRef.current = null;
+      return;
+    }
+    void fetchRange(urlStart || urlEnd ? { start: urlStart, end: urlEnd } : undefined);
+  }, [searchKey, urlStart, urlEnd, fetchRange]);
+
+  const handleRangeSelect = (range: { start: string; end: string }) => {
+    const params = new URLSearchParams(searchParams?.toString() ?? '');
+    params.set('start', range.start);
+    params.set('end', range.end);
+    const nextKey = `${range.start}|${range.end}`;
+    lastPushedKeyRef.current = nextKey;
+    prevSearchKeyRef.current = nextKey;
+    const basePath = pathname || '/admin/reports';
+    router.push(`${basePath}?${params.toString()}`, { scroll: false });
+    void fetchRange(range);
+  };
 
   if (loading) {
     return (
@@ -112,11 +201,12 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
     );
   }
 
-  const today = data?.today;
-  const weekly = data?.weekly || [];
+  const totals = data?.totals;
+  const days = data?.days || [];
+  const rangeLabel = data?.range ? formatReportRangeHeading(data.range.start, data.range.end) : '';
 
-  const activeStatuses = today?.ordersByStatus
-    ? Object.entries(today.ordersByStatus)
+  const activeStatuses = totals?.ordersByStatus
+    ? Object.entries(totals.ordersByStatus)
         .filter(([, count]) => count > 0)
         .sort((a, b) => b[1] - a[1])
     : [];
@@ -128,19 +218,28 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
         <div>
           <h1 className="font-heading text-3xl font-bold tracking-tight text-slate-900">Reports</h1>
           <p className="text-sm text-slate-400 font-bold mt-1">
-            Daily sales overview and order statistics
+            {rangeLabel
+              ? `Sales overview and order statistics for ${rangeLabel}`
+              : 'Sales overview and order statistics'}
           </p>
         </div>
-        <Link
-          href="/admin/orders"
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-all border border-slate-100 min-h-[44px]"
-        >
-          <ArrowLeft size={18} /> Back to Orders
-        </Link>
+        <div className="flex items-center flex-wrap gap-3">
+          <ReportRangePicker
+            start={data?.range?.start}
+            end={data?.range?.end}
+            onRangeSelect={handleRangeSelect}
+          />
+          <Link
+            href="/admin/orders"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition-all border border-slate-100 min-h-[44px]"
+          >
+            <ArrowLeft size={18} /> Back to Orders
+          </Link>
+        </div>
       </div>
 
       {/* Summary Cards - Hick's Law: 4 max, progressive disclosure */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 transition-opacity ${updating ? 'opacity-60' : ''}`}>
         {/* Revenue - Von Restorff: largest, most prominent */}
         <div className="glass-card p-6 border-l-4 border-l-primary">
           <div className="flex items-center gap-3 mb-3">
@@ -150,9 +249,11 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
             <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Revenue</span>
           </div>
           <p className="text-3xl font-semibold text-slate-900 tracking-tight">
-            {formatCurrency(today?.totalRevenue || 0)}
+            {formatCurrency(totals?.totalRevenue || 0)}
           </p>
-          <p className="text-xs text-slate-400 font-bold mt-1">Today (excl. cancelled)</p>
+          <p className="text-xs text-slate-400 font-bold mt-1">
+            {rangeLabel ? `${rangeLabel} (excl. cancelled)` : 'Selected range (excl. cancelled)'}
+          </p>
         </div>
 
         {/* Total Orders */}
@@ -164,9 +265,11 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
             <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Orders</span>
           </div>
           <p className="text-3xl font-semibold text-slate-900 tracking-tight">
-            {today?.totalOrders || 0}
+            {totals?.totalOrders || 0}
           </p>
-          <p className="text-xs text-slate-400 font-bold mt-1">Total today</p>
+          <p className="text-xs text-slate-400 font-bold mt-1">
+            {rangeLabel ? `Total (${rangeLabel})` : 'Total in range'}
+          </p>
         </div>
 
         {/* Delivered */}
@@ -178,9 +281,11 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
             <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivered</span>
           </div>
           <p className="text-3xl font-semibold text-green-600 tracking-tight">
-            {today?.ordersByStatus?.delivered || 0}
+            {totals?.ordersByStatus?.delivered || 0}
           </p>
-          <p className="text-xs text-slate-400 font-bold mt-1">Completed orders</p>
+          <p className="text-xs text-slate-400 font-bold mt-1">
+            {rangeLabel ? `Completed (${rangeLabel})` : 'Completed orders'}
+          </p>
         </div>
 
         {/* Cancelled */}
@@ -192,9 +297,11 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
             <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Cancelled</span>
           </div>
           <p className="text-3xl font-semibold text-red-500 tracking-tight">
-            {today?.ordersByStatus?.cancelled || 0}
+            {totals?.ordersByStatus?.cancelled || 0}
           </p>
-          <p className="text-xs text-slate-400 font-bold mt-1">Cancelled orders</p>
+          <p className="text-xs text-slate-400 font-bold mt-1">
+            {rangeLabel ? `Cancelled (${rangeLabel})` : 'Cancelled orders'}
+          </p>
         </div>
       </div>
 
@@ -202,7 +309,7 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
       {activeStatuses.length > 0 && (
         <div className="glass-card p-6">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-400 mb-4">
-            Orders by Status
+            {rangeLabel ? `Orders by Status — ${rangeLabel}` : 'Orders by Status'}
           </h2>
           <div className="flex flex-wrap gap-3">
             {activeStatuses.map(([status, count]) => (
@@ -217,11 +324,11 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
         </div>
       )}
 
-      {/* Weekly Table - Jakob's Law: standard data table pattern */}
+      {/* Daily Table - Jakob's Law: standard data table pattern */}
       <div className="glass-card overflow-hidden">
         <div className="p-6 border-b border-slate-100">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-400">
-            Last 7 Days
+            {rangeLabel ? `Daily Breakdown — ${rangeLabel}` : 'Daily Breakdown'}
           </h2>
         </div>
         <div className="overflow-x-auto">
@@ -246,7 +353,7 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
               </tr>
             </thead>
             <tbody>
-              {weekly.map((day, idx) => (
+              {days.map((day, idx) => (
                 <tr
                   key={day.date}
                   className={`border-b border-slate-50 last:border-0 ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/50'} hover:bg-primary/5 transition-colors`}
@@ -268,7 +375,7 @@ export default function ReportsClient({ initialData, error }: ReportsClientProps
                   </td>
                 </tr>
               ))}
-              {weekly.length === 0 && (
+              {days.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-6 py-10 text-center text-sm text-slate-400 font-bold">
                     No data available

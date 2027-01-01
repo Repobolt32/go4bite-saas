@@ -36,7 +36,7 @@ function delayResult<T>(value: T): Promise<T> {
 
 function delayedQuery(result: QueryResult) {
   const builder: Record<string, unknown> = {};
-  for (const method of ['select', 'eq', 'gte', 'is', 'or', 'order', 'limit', 'single']) {
+  for (const method of ['select', 'eq', 'gte', 'lt', 'is', 'or', 'order', 'limit', 'range', 'single']) {
     builder[method] = () => builder;
   }
   builder.then = (
@@ -105,6 +105,17 @@ describe('high-RTT page streaming measurement harness', () => {
   });
 
   it(`daily report streams in 2 round trips (${HIGH_RTT_MS * 2}ms) instead of serial 3 (${HIGH_RTT_MS * 3}ms)`, async () => {
+    mocks.getRequestTenant.mockResolvedValue({
+      kind: 'path',
+      tenant: {
+        id: '11111111-1111-4111-8111-111111111111',
+        slug: 'spice-garden',
+        name: 'Spice Garden',
+        status: 'active',
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+      },
+    });
     const elapsed = await measureStreamingTime(() => getDailyReport());
 
     expect(elapsed).toBeLessThan(HIGH_RTT_MS * 3);
