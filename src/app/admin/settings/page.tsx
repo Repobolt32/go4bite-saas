@@ -2,6 +2,7 @@ import { requireAdminSession } from '@/lib/adminGuard';
 import { resolveAuthTenant } from '@/lib/authTenant';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
 import SettingsTabForms, { type SettingsTab } from './SettingsTabForms';
+import { resolveSettingsTenantSlug } from './tenantSlug';
 import Link from 'next/link';
 import { Info, CreditCard, Lock, Printer, Timer, IndianRupee, Truck, Shield } from 'lucide-react';
 
@@ -14,9 +15,7 @@ export default async function AdminSettingsPage({
 }) {
   await requireAdminSession();
 
-  const tenantResolved = await resolveAuthTenant();
-  const tenantSlug =
-    tenantResolved.ok && tenantResolved.tenant ? tenantResolved.tenant.slug : undefined;
+  const tenantSlug = resolveSettingsTenantSlug(await resolveAuthTenant());
 
   const coords = await getRestoCoordinatesFromDb().catch(() => null);
   const params = await searchParams;

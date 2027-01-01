@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   loaded: [] as string[],
+  restaurantInfoProps: [] as Array<Record<string, unknown>>,
+  resolveAuthTenant: vi.fn().mockResolvedValue({ ok: true, tenant: null }),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -17,9 +19,18 @@ vi.mock('@/lib/restoLocation', () => ({
   getRestoCoordinatesFromDb: vi.fn().mockResolvedValue({ lat: 24.8, lng: 85.0 }),
 }));
 
+vi.mock('@/lib/authTenant', () => ({
+  resolveAuthTenant: mocks.resolveAuthTenant,
+}));
+
 vi.mock('@/components/admin/RestaurantInfoForm', () => {
   mocks.loaded.push('RestaurantInfoForm');
-  return { default: () => <div data-testid="restaurant-info-form" /> };
+  return {
+    default: (props: Record<string, unknown>) => {
+      mocks.restaurantInfoProps.push(props);
+      return <div data-testid="restaurant-info-form" />;
+    },
+  };
 });
 vi.mock('@/components/admin/LocationSettingsForm', () => {
   mocks.loaded.push('LocationSettingsForm');
@@ -53,6 +64,15 @@ vi.mock('@/components/admin/TotpSettings', () => {
 import AdminSettingsPage from '@/app/admin/settings/page';
 
 describe('AdminSettingsPage lazy tab forms', () => {
+  beforeEach(() => {
+    mocks.loaded.length = 0;
+    mocks.restaurantInfoProps.length = 0;
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
   it('downloads only the active tab forms on first render and loads each newly selected tab on demand', async () => {
     expect(mocks.loaded).toEqual([]);
 
@@ -104,5 +124,46 @@ describe('AdminSettingsPage lazy tab forms', () => {
       'TotpSettings',
     ]);
     expect(screen.queryByTestId('totp-settings')).not.toBeInTheDocument();
+  });
+
+  it('passes the resolved request tenant slug to the settings forms', async () => {
+    mocks.resolveAuthTenant.mockResolvedValueOnce({
+      ok: true,
+      tenant: {
+        id: 'tenant-a',
+        slug: 'spice-garden',
+        name: 'Spice Garden',
+        status: 'active',
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+      },
+    });
+
+    const ui = await AdminSettingsPage({ searchParams: Promise.resolve({}) });
+    render(ui);
+
+    expect(await screen.findByTestId('restaurant-info-form')).toBeInTheDocument();
+    expect(mocks.resolveAuthTenant).toHaveBeenCalledTimes(1);
+    expect(mocks.restaurantInfoProps[0]?.tenantSlug).toBe('spice-garden');
+  });
+
+  it('omits tenantSlug when the request tenant is invalid or unresolved (never apex)', async () => {
+    mocks.resolveAuthTenant.mockResolvedValueOnce({ ok: false, error: 'Unknown restaurant' });
+
+    const ui = await AdminSettingsPage({ searchParams: Promise.resolve({}) });
+    render(ui);
+
+    expect(await screen.findByTestId('restaurant-info-form')).toBeInTheDocument();
+    expect(mocks.restaurantInfoProps[0]?.tenantSlug).toBeUndefined();
+  });
+
+  it('omits tenantSlug on apex requests with no bridged tenant', async () => {
+    mocks.resolveAuthTenant.mockResolvedValueOnce({ ok: true, tenant: null });
+
+    const ui = await AdminSettingsPage({ searchParams: Promise.resolve({}) });
+    render(ui);
+
+    expect(await screen.findByTestId('restaurant-info-form')).toBeInTheDocument();
+    expect(mocks.restaurantInfoProps[0]?.tenantSlug).toBeUndefined();
   });
 });
