@@ -111,7 +111,7 @@ export async function getDailyReport(
         return { success: false, error: (error as { message: string }).message };
       }
 
-      const rows = (pageOrders ?? []) as OrderReportRow[];
+      const rows = (pageOrders ?? []) as unknown as OrderReportRow[];
       allOrders.push(...rows);
       if (rows.length < PAGE_SIZE) {
         break;
