@@ -92,6 +92,11 @@ const DASHBOARD_REQUEST_TIMEOUT_MS = 10_000;
 const DASHBOARD_MAX_BACKOFF_MS = 60_000;
 const HISTORY_REQUEST_TIMEOUT_MS = 8_000;
 const HISTORY_TTL_MS = 30_000;
+// S2 (issue #7): a Deliver tap skips the GPS acquisition + upload round trips
+// when the background uploader's last fix is younger than this — the server's
+// 0.2 km gate already judges that position. 12 s sits in the ticket's 10–15 s
+// band and matches the uploader's 10 s upload cadence.
+const DELIVER_GPS_FRESHNESS_MS = 12_000;
 
 interface DashboardApiResponse {
   success: boolean;
@@ -184,6 +189,7 @@ export default function RiderDashboardPage() {
     setGeoError,
     lastLat,
     lastLng,
+    lastFixAt,
     getCurrentPosition,
   } = useBackgroundLocation(
     rider?.id ?? '',
@@ -666,24 +672,32 @@ export default function RiderDashboardPage() {
     try {
       // Best-effort fresh fix so the server's 0.2 km gate judges the CURRENT
       // position, not the last background write. Server stays fail-closed.
-      try {
-        const coords = await getCurrentPosition();
+      // S2 (issue #7): when the background uploader's fix is already fresh, the
+      // acquisition + upload round trips are skipped — the server is judging
+      // that same position, so re-sending it buys nothing.
+      const fixIsFresh =
+        lastFixAt != null && Date.now() - lastFixAt < DELIVER_GPS_FRESHNESS_MS;
+      if (!fixIsFresh) {
         try {
-          const res = await updateLocation(rider.token, rider.id, coords.latitude, coords.longitude);
-          if (!res.success) {
-            logger.warn('[RiderDashboard] Deliver-tap GPS upload rejected; using last stored fix:', res.error);
+          const coords = await getCurrentPosition();
+          try {
+            const res = await updateLocation(rider.token, rider.id, coords.latitude, coords.longitude);
+            if (!res.success) {
+              logger.warn('[RiderDashboard] Deliver-tap GPS upload rejected; using last stored fix:', res.error);
+            }
+          } catch (uploadErr) {
+            logger.warn('[RiderDashboard] Deliver-tap GPS upload failed; using last stored fix:', uploadErr);
           }
-        } catch (uploadErr) {
-          logger.warn('[RiderDashboard] Deliver-tap GPS upload failed; using last stored fix:', uploadErr);
+        } catch (gpsErr) {
+          logger.warn('[RiderDashboard] Deliver-tap GPS refresh failed; using last known fix:', gpsErr);
         }
-      } catch (gpsErr) {
-        logger.warn('[RiderDashboard] Deliver-tap GPS refresh failed; using last known fix:', gpsErr);
       }
       const result = await markOrderAsDeliveredRider(rider.token, orderId, rider.id, deliveryCode);
+      // S2 (issue #7): the spinner covers only acquisition + upload + delivery
+      // write. The stats refresh runs afterward in the background so the tap
+      // returns (and the confirmation modal closes) immediately.
       if (result.success) {
-        try { await refreshData({ force: true }); } catch (e) {
-          logger.error('[RiderDashboard] refreshData after delivery failed (delivery succeeded):', e);
-        }
+        void refreshData({ force: true });
       }
       return result;
     } catch (err) {

@@ -87,6 +87,12 @@ vi.mock('@/lib/riderPayoutConfig', () => ({
   }),
 }));
 
+vi.mock('@/lib/batchingConfig', () => ({
+  isAutomaticBatchingEnabled: vi.fn().mockResolvedValue(true),
+  batchingEnabledFromRow: vi.fn().mockReturnValue(true),
+  DEFAULT_BATCHING_ENABLED: true,
+}));
+
 vi.mock('@/lib/supabaseAdmin', () => ({
   supabaseAdmin: {
     from: mocks.mockFrom,
