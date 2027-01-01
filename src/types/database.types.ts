@@ -229,14 +229,14 @@ isOneToOne: false
                   ]
                 },"dish_ratings": {
                   Row: {
-                    "comment": string | null,"created_at": string,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number
+                    "comment": string | null,"created_at": string,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number,"restaurant_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number,"restaurant_id"?: string | null
                   }
                   Update: {
-                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number,"restaurant_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -262,6 +262,12 @@ isOneToOne: false
       columns: ["order_id"]
 isOneToOne: false
       referencedRelation: "orders_tracking"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "dish_ratings_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
       referencedColumns: ["id"]
     }
                   ]
@@ -525,14 +531,14 @@ isOneToOne: true
                   ]
                 },"order_returns": {
                   Row: {
-                    "batch_id": string | null,"clock_started_at": string | null,"confirmed_at": string | null,"confirmed_by": string | null,"created_at": string,"evidence_url": string | null,"force_close_reason": string | null,"force_closed_at": string | null,"handed_back_at": string | null,"id": string,"notes": string | null,"order_id": string,"penalty_amount": number,"penalty_reason": string | null,"restaurant_id": string | null,"return_leg_earning": number,"rider_id": string,"status": string
+                    "batch_id": string | null,"clock_started_at": string | null,"confirmed_at": string | null,"confirmed_by": string | null,"created_at": string,"evidence_url": string | null,"force_close_reason": string | null,"force_closed_at": string | null,"handed_back_at": string | null,"id": string,"notes": string | null,"order_id": string,"penalty_applied_at": string | null,"penalty_applied_settlement_id": string | null,"penalty_amount": number,"penalty_reason": string | null,"restaurant_id": string | null,"return_leg_earning": number,"rider_id": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id": string,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id": string,"status"?: string
+                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id": string,"penalty_applied_at"?: string | null,"penalty_applied_settlement_id"?: string | null,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id": string,"status"?: string
                   }
                   Update: {
-                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id"?: string,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id"?: string,"status"?: string
+                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id"?: string,"penalty_applied_at"?: string | null,"penalty_applied_settlement_id"?: string | null,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id"?: string,"status"?: string
                   }
                   Relationships: [
                     {
@@ -1067,6 +1073,38 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"rider_debt_balances": {
+                  Row: {
+                    "created_at": string,"outstanding_penalty_debt": number,"restaurant_id": string,"rider_id": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"outstanding_penalty_debt"?: number,"restaurant_id": string,"rider_id": string,"updated_at"?: string
+                  }
+                  Update: {
+                    "created_at"?: string,"outstanding_penalty_debt"?: number,"restaurant_id"?: string,"rider_id"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "rider_debt_balances_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_debt_balances_rider_id_fkey"
+      columns: ["rider_id"]
+isOneToOne: false
+      referencedRelation: "riders"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_debt_balances_rider_id_fkey"
+      columns: ["rider_id"]
+isOneToOne: false
+      referencedRelation: "riders_tracking"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"rider_settlements": {
                   Row: {
                     "created_at": string,"delivered_base_pay": number | null,"delivered_peak_pay": number | null,"delivered_return_pay": number | null,"id": string,"notes": string | null,"restaurant_id": string | null,"rider_id": string,"settled_at": string,"total_amount": number,"total_bonus": number,"total_deliveries": number,"total_earnings": number,"week_end": string,"week_start": string
@@ -1289,6 +1327,11 @@ isOneToOne: false
                 }
           }
           Functions: {
+            "accept_second_order_batch_v2":
+{ Args: { "p_active_order_id": string,"p_candidate_order_id": string,"p_expected_active_accepted_at": string | null,"p_expected_active_created_at": string | null,"p_expected_active_distance_km": number | null,"p_expected_active_duration_seconds": number | null,"p_expected_active_eta_minutes": number | null,"p_expected_active_lat": number | null,"p_expected_active_lng": number | null,"p_expected_active_prep_deadline": string | null,"p_expected_active_rider_accepted_at": string | null,"p_expected_active_rider_earning": number | null,"p_expected_active_rider_peak_pay": number | null,"p_expected_active_status": string | null,"p_expected_base_rate_per_km": number,"p_expected_candidate_accepted_at": string | null,"p_expected_candidate_created_at": string | null,"p_expected_candidate_distance_km": number | null,"p_expected_candidate_duration_seconds": number | null,"p_expected_candidate_eta_minutes": number | null,"p_expected_candidate_lat": number | null,"p_expected_candidate_lng": number | null,"p_expected_candidate_prep_deadline": string | null,"p_expected_candidate_rider_earning": number | null,"p_expected_candidate_rider_peak_pay": number | null,"p_expected_candidate_status": string | null,"p_expected_peak_pay_amount": number,"p_expected_peak_pay_enabled": boolean,"p_expected_peak_pay_end": string | null,"p_expected_peak_pay_start": string | null,"p_expected_return_pay_enabled": boolean,"p_expected_return_pay_per_km": number,"p_expected_rider_location_lat": number | null,"p_expected_rider_location_lng": number | null,"p_expected_rider_location_updated_at": string | null,"p_first_base_pay": number,"p_first_order_id": string,"p_first_return_pay": number,"p_restaurant_id": string,"p_rider_id": string,"p_second_base_pay": number,"p_second_order_id": string,"p_second_return_pay": number,"p_trip_distance_km"?: number | null }; Returns: {
+              "accepted": boolean,"batch_id": string | null,"order_ids": (string)[] | null,"reason": string | null,"stop_order": Json | null
+            }[]
+                           },
             "allocate_order_invoice_number":
 { Args: { "p_order_id": string,"p_restaurant_id": string }; Returns: {
               "invoice_fy": string,"invoice_number": string
@@ -1388,6 +1431,11 @@ isOneToOne: false
                            },
 "gen_salt":
 { Args: { "": string }; Returns: string
+                           },
+"get_dish_rating_stats":
+{ Args: { "p_min_count": number,"p_restaurant_id": string }; Returns: {
+              "average": number,"menu_item_id": string,"rating_count": number
+            }[]
                            },
 "get_pending_recovery_otp":
 { Args: { "p_phone_local": string,"p_restaurant_id": string }; Returns: {

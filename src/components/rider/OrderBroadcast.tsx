@@ -3,7 +3,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, Check, X } from 'lucide-react';
-import { acceptOrder, getOffersForRider, rejectOffer } from '@/app/actions/riderActions';
+import { acceptOrder, acceptSecondOrderOffer, getOffersForRider, rejectOffer } from '@/app/actions/riderActions';
+import type { SecondOrderOffer } from '@/lib/automaticBatch';
 import { DEFAULT_RIDER_PAYOUT, resolveOrderDisplayEarning, type RiderPayoutConfig } from '@/lib/riderPayout';
 import { logger } from '@/lib/logger';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -37,7 +38,10 @@ export default function OrderBroadcast({
   payoutConfig?: RiderPayoutConfig;
 }) {
   const [broadcastOrder, setBroadcastOrder] = useState<BroadcastOrder | null>(null);
+  const [secondOrderOffer, setSecondOrderOffer] = useState<SecondOrderOffer | null>(null);
+  const [secondOrderPending, setSecondOrderPending] = useState<'accept' | 'decline' | null>(null);
   const broadcastOrderRef = useRef<BroadcastOrder | null>(null);
+  const secondOrderActionInFlightRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const { push } = useToast();
 
@@ -52,6 +56,7 @@ export default function OrderBroadcast({
     if (!riderId || hasActiveOrder || !isOnline) {
       broadcastOrderRef.current = null;
       setBroadcastOrder(null);
+      setSecondOrderOffer(null);
       audioRef.current?.pause();
       return;
     }
@@ -62,7 +67,9 @@ export default function OrderBroadcast({
       try {
         const result = await getOffersForRider(sessionToken || '');
         if (cancelled) return;
-        if (!result.success || !result.data || result.data.length === 0) return;
+        if (!result.success) return;
+        setSecondOrderOffer(result.secondOrderOffer ?? null);
+        if (!result.data || result.data.length === 0) return;
         if (broadcastOrderRef.current) return;
 
         const first = result.data[0] as unknown as BroadcastOrder;
@@ -91,6 +98,9 @@ export default function OrderBroadcast({
       try {
         const result = await getOffersForRider(sessionToken || '');
         if (cancelled) return;
+        if (result.success) {
+          setSecondOrderOffer(result.secondOrderOffer ?? null);
+        }
         if (!result.success || !result.data || result.data.length === 0) {
           if (clearWhenEmpty) {
             // No more offers left in the system for this rider
@@ -183,9 +193,9 @@ export default function OrderBroadcast({
     };
   }, [riderId, hasActiveOrder, isOnline]);
 
-  // Don't show broadcast if rider is offline or has an active order
+  // Don't show broadcast if rider is offline or holding the max active orders
   if (!isOnline || hasActiveOrder) return null;
-  if (!broadcastOrder) return null;
+  if (!broadcastOrder && !secondOrderOffer) return null;
 
   const handleAccept = async () => {
     if (!broadcastOrder || !riderId || !sessionToken) return;
@@ -214,9 +224,99 @@ export default function OrderBroadcast({
     }
   };
 
+
+  const refreshSecondOrderOffer = async () => {
+    try {
+      const refreshed = await getOffersForRider(sessionToken || '');
+      if (refreshed.success) {
+        setSecondOrderOffer(refreshed.secondOrderOffer ?? null);
+      }
+    } catch (err) {
+      logger.error('[OrderBroadcast] Failed to refresh second-order offer:', err);
+    }
+  };
+
+  const handleSecondOrderAccept = async () => {
+    if (!secondOrderOffer || !riderId || !sessionToken || secondOrderActionInFlightRef.current) return;
+    secondOrderActionInFlightRef.current = true;
+    setSecondOrderPending('accept');
+    try {
+      const result = await acceptSecondOrderOffer(sessionToken, riderId, secondOrderOffer);
+      if (result.success) {
+        setSecondOrderOffer(null);
+        onAccept?.();
+      } else {
+        push(result.error || 'Could not accept second-order offer', 'error');
+        if (result.refresh) {
+          await refreshSecondOrderOffer();
+        }
+      }
+    } finally {
+      secondOrderActionInFlightRef.current = false;
+      setSecondOrderPending(null);
+    }
+  };
+
+  const handleSecondOrderDecline = async () => {
+    if (!secondOrderOffer || secondOrderActionInFlightRef.current) return;
+    secondOrderActionInFlightRef.current = true;
+    setSecondOrderPending('decline');
+    try {
+      const result = await rejectOffer(sessionToken || '', secondOrderOffer.candidateOrderId);
+      if (result.success) {
+        setSecondOrderOffer(null);
+      } else {
+        push('Could not dismiss offer: ' + (result.error || 'Unknown error'), 'error');
+      }
+    } finally {
+      secondOrderActionInFlightRef.current = false;
+      setSecondOrderPending(null);
+    }
+  };
+
+  const secondOrderBusy = secondOrderPending !== null;
+
   return (
-    <AnimatePresence>
-      {broadcastOrder && (
+    <>
+      {secondOrderOffer && !broadcastOrder && (
+        <div
+          data-testid="second-order-offer"
+          data-order-id={secondOrderOffer.candidateOrderId}
+          className="mx-4 mb-4 rounded-2xl border border-[#363636] bg-[#252525] p-4 text-white shadow-lg"
+        >
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#E23744] mb-2">
+            Second order offer
+          </p>
+          <p className="text-sm font-semibold mb-1">
+            Combined trip payout: ₹{secondOrderOffer.combinedPayout}
+          </p>
+          <p className="text-xs text-[#9C9C9C] mb-3">
+            Additional earnings: ₹{secondOrderOffer.additionalEarning} vs current assignment ₹{secondOrderOffer.currentEarning}
+          </p>
+          <div className="flex gap-3">
+            <button
+              data-testid="second-order-accept-btn"
+              onClick={handleSecondOrderAccept}
+              disabled={secondOrderBusy}
+              aria-busy={secondOrderPending === 'accept'}
+              className="flex-1 py-3 bg-[#3AB757] hover:bg-[#2b9241] disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2"
+            >
+              <Check size={16} /> Accept
+            </button>
+            <button
+              data-testid="second-order-decline-btn"
+              onClick={handleSecondOrderDecline}
+              disabled={secondOrderBusy}
+              aria-busy={secondOrderPending === 'decline'}
+              className="flex-1 py-3 bg-[#2C2C2C] border border-[#363636] text-[#9C9C9C] rounded-xl font-semibold uppercase tracking-wider text-xs flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <X size={16} /> Decline
+            </button>
+          </div>
+        </div>
+      )}
+      <AnimatePresence>
+        {broadcastOrder && (
         <motion.div
           initial={{ opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -278,5 +378,6 @@ export default function OrderBroadcast({
         </motion.div>
       )}
     </AnimatePresence>
+    </>
   );
 }

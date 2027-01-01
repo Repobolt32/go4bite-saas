@@ -413,6 +413,27 @@ export function isSettlementPayableCancellation(row: SettlementCancelledRow): bo
 /** A return leg is never paid; only its capped penalty is deducted. */
 export interface SettlementReturnRow { status?: string | null; penalty_amount?: number | null; }
 
+/** A return penalty not yet applied by any settlement. */
+export interface UnappliedPenaltyRow { id?: string; penalty_amount?: number | null; }
+
+export interface SettlementCarryForwardInput {
+  /** Gross weekly earnings (delivered + payable cancelled legs), before penalties/debt. */
+  grossEarnings: number;
+  /** Sum of penalties being applied by this settlement. */
+  appliedPenalties: number;
+  /** Positive outstanding penalty debt carried into this settlement. */
+  carriedDebt: number;
+}
+
+export interface SettlementCarryForwardResult extends Required<SettlementCarryForwardInput> {
+  /** grossEarnings - appliedPenalties - carriedDebt (may be negative). */
+  net: number;
+  /** Cash actually paid: max(0, net). Never negative. */
+  cashPaid: number;
+  /** Positive outstanding debt after this settlement: max(0, -net). */
+  outstandingDebt: number;
+}
+
 export interface SettlementDeliveredRow {
   rider_earning?: number | null;
   rider_base_pay?: number | null;
@@ -477,17 +498,45 @@ export function computeSettlementBreakdown(
   };
 }
 
+/**
+ * ADR 0002: settlement amount is cash actually paid = max(0, net) and any
+ * unabsorbed penalty becomes positive carried debt. Pure arithmetic shared by
+ * previews and tests; the SQL RPC is the authoritative writer.
+ */
+export function computeSettlementCarryForward(
+  input: SettlementCarryForwardInput,
+): SettlementCarryForwardResult {
+  const grossEarnings = Math.max(0, Number(input.grossEarnings) || 0);
+  const appliedPenalties = Math.max(0, Number(input.appliedPenalties) || 0);
+  const carriedDebt = Math.max(0, Number(input.carriedDebt) || 0);
+  const net = grossEarnings - appliedPenalties - carriedDebt;
+  return {
+    grossEarnings,
+    appliedPenalties,
+    carriedDebt,
+    net,
+    cashPaid: Math.max(0, net),
+    outstandingDebt: Math.max(0, -net),
+  };
+}
+
 export function hasSettlementActivity(
   delivered: ReadonlyArray<{ rider_earning?: number | null; distance_km?: number | null }>,
   cancelledAfterPickup: ReadonlyArray<SettlementCancelledRow> = [],
   _returns: ReadonlyArray<SettlementReturnRow> = [],
+  unappliedPenalties: ReadonlyArray<UnappliedPenaltyRow> = [],
 ): boolean {
   if (delivered.length > 0) return true;
-  // Penalties alone do not create a payable week; they are deducted from a
-  // week that already earned something.
-  return cancelledAfterPickup.some(
-    (o) => isSettlementPayableCancellation(o) && Number(o.rider_earning ?? 0) !== 0,
-  );
+  if (
+    cancelledAfterPickup.some(
+      (o) => isSettlementPayableCancellation(o) && Number(o.rider_earning ?? 0) !== 0,
+    )
+  ) {
+    return true;
+  }
+  // ADR 0002: penalties are rider-wide, not week-scoped. A penalty-only week
+  // (even with zero deliveries) is settleable so the debt can be recorded.
+  return unappliedPenalties.some((p) => Number(p.penalty_amount ?? 0) > 0);
 }
 
 export function validateReturnPayConfig(config: {

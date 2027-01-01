@@ -15,11 +15,13 @@ export type TenantTable =
   | 'attributes'
   | 'categories'
   | 'customers'
+  | 'dish_ratings'
   | 'items'
   | 'menu_items'
   | 'offers'
   | 'order_daily_counters'
   | 'order_items'
+  | 'order_pickup_codes'
   | 'order_returns'
   | 'order_unreachable_reports'
   | 'orders'
@@ -27,6 +29,7 @@ export type TenantTable =
   | 'restaurant_members'
   | 'restaurant_profile'
   | 'restaurant_settings_v2'
+  | 'rider_debt_balances'
   | 'rider_join_codes'
   | 'rider_locations'
   | 'rider_memberships'
@@ -41,10 +44,12 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'attributes',
   'categories',
   'customers',
+  'dish_ratings',
   'items',
   'menu_items',
   'offers',
   'order_items',
+  'order_pickup_codes',
   'order_daily_counters',
   'order_returns',
   'order_unreachable_reports',
@@ -53,6 +58,8 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'restaurant_members',
   'restaurant_profile',
   'restaurant_settings_v2',
+  // #210: per-(restaurant_id, rider_id) penalty debt balance (never global riders).
+  'rider_debt_balances',
   'rider_join_codes',
   'rider_locations',
   'rider_memberships',
@@ -68,6 +75,8 @@ export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 // S1-01: order creation takes the server tenant as p_restaurant_id. S2-01 adds
 // the rider membership/join-code RPCs; later S2 tickets add their own.
 const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
+  // Ticket #202: automatic second-order batching acceptance.
+  'accept_second_order_batch_v2',
   // S4-08: the webhook replay ledger is keyed (restaurant_id, event_id).
   'claim_webhook_event',
   'finalize_webhook_event',
@@ -77,6 +86,8 @@ const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
   'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  // #223: average-only dish rating aggregate (threshold applied in SQL).
+  'get_dish_rating_stats',
   // S3 recovery: OTP rows carry the issuing tenant and every RPC requires it.
   'consume_recovery_otp',
   'get_pending_recovery_otp',
