@@ -16,6 +16,7 @@ export default defineConfig({
     include: [
       'src/tests/unit/migrations/bootstrapReplay.test.ts',
       'src/tests/unit/migrations/orderFriendlyId.test.ts',
+      'src/tests/unit/migrations/automaticBatchAcceptance.test.ts',
       'src/tests/unit/migrations/penaltyCarryForward.test.ts',
       'src/tests/unit/migrations/dishRatingsTenancy.test.ts',
     ],

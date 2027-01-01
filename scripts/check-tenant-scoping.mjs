@@ -70,6 +70,8 @@ const RIDER_RPC_SURFACE = /rider|membership|pickup|deliver|dispatch|settle|locat
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
 // later S1/S2 ticket adds its tenant-aware RPC here.
 const TENANT_RPCS = [
+  // Ticket #202: automatic second-order batching acceptance.
+  'accept_second_order_batch_v2',
   'allocate_order_invoice_number',
   // S4-08: webhook replay ledger keyed (restaurant_id, event_id).
   'claim_webhook_event',

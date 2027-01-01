@@ -21,6 +21,7 @@ export type TenantTable =
   | 'offers'
   | 'order_daily_counters'
   | 'order_items'
+  | 'order_pickup_codes'
   | 'order_returns'
   | 'order_unreachable_reports'
   | 'orders'
@@ -48,6 +49,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'menu_items',
   'offers',
   'order_items',
+  'order_pickup_codes',
   'order_daily_counters',
   'order_returns',
   'order_unreachable_reports',
@@ -73,6 +75,8 @@ export type TenantUpdate<T extends TenantTable> = Tables[T]['Update'];
 // S1-01: order creation takes the server tenant as p_restaurant_id. S2-01 adds
 // the rider membership/join-code RPCs; later S2 tickets add their own.
 const TENANT_RPCS: ReadonlySet<string> = new Set<string>([
+  // Ticket #202: automatic second-order batching acceptance.
+  'accept_second_order_batch_v2',
   // S4-08: the webhook replay ledger is keyed (restaurant_id, event_id).
   'claim_webhook_event',
   'finalize_webhook_event',
