@@ -70,6 +70,9 @@ export function useBackgroundLocation(
   const [geoError, setGeoError] = useState<string | null>(null);
   const [lastLat, setLastLat] = useState<number | null>(null);
   const [lastLng, setLastLng] = useState<number | null>(null);
+  // Epoch ms of the latest fix (web watcher, native service, or one-shot).
+  // The Deliver tap uses this as its freshness source (issue #7 / S2).
+  const [lastFixAt, setLastFixAt] = useState<number | null>(null);
   const consecutiveErrorsRef = useRef(0);
   const lastUpdateRef = useRef<number>(0);
   const lastSentRef = useRef<{ lat: number; lng: number } | null>(null);
@@ -116,6 +119,7 @@ export function useBackgroundLocation(
         (pos) => {
           setLastLat(pos.coords.latitude);
           setLastLng(pos.coords.longitude);
+          setLastFixAt(Date.now());
           setGeoError(null);
           consecutiveErrorsRef.current = 0;
           resolve({
@@ -173,6 +177,7 @@ export function useBackgroundLocation(
           const { latitude, longitude } = position.coords;
           setLastLat(latitude);
           setLastLng(longitude);
+          setLastFixAt(Date.now());
           const now = Date.now();
           if (now - lastUpdateRef.current >= 10000) {
             const movedEnough =
@@ -236,6 +241,7 @@ export function useBackgroundLocation(
             const { latitude, longitude } = pos.coords;
             setLastLat(latitude);
             setLastLng(longitude);
+            setLastFixAt(Date.now());
             lastUpdateRef.current = Date.now();
             const res = await updateLocation(sessionTokenRef.current || '', riderId, latitude, longitude);
             if (!isSubscribed) return;
@@ -273,6 +279,7 @@ export function useBackgroundLocation(
             if (!isSubscribed) return;
             setLastLat(data.lat);
             setLastLng(data.lng);
+            setLastFixAt(Date.now());
             setGeoError(null);
             consecutiveErrorsRef.current = 0;
           };
@@ -394,6 +401,7 @@ export function useBackgroundLocation(
     setGeoError,
     lastLat,
     lastLng,
+    lastFixAt,
     getCurrentPosition,
   };
 }

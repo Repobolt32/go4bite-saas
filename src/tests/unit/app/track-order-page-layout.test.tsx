@@ -122,7 +122,7 @@ describe('Track order page — map background + sheet layout', () => {
     expect(statusHeading.closest('header')).not.toBeNull();
     expect(screen.queryByLabelText('Track Order')).not.toBeInTheDocument();
     expect(screen.getByText('Back to List')).toBeInTheDocument();
-    expect(screen.getByText('GO-1234')).toBeInTheDocument();
+    expect(screen.getByText('#GO-1234')).toBeInTheDocument();
     expect(screen.getByTestId('tracker-step-confirmed').getAttribute('data-step-status')).toBe('current');
     expect(screen.getByText('Order Summary')).toBeInTheDocument();
     expect(screen.getByText('Test Street, Test City')).toBeInTheDocument();
@@ -201,5 +201,53 @@ describe('Track order page — map background + sheet layout', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('renders a safe fallback when a legacy order has no friendly id', async () => {
+    mocks.getOrderTrackingData.mockResolvedValue({
+      success: true,
+      order: { ...baseOrder, friendly_id: null },
+      serverNow: new Date().toISOString(),
+      riderLocation: null,
+    });
+
+    await act(async () => {
+      render(<SingleOrderPage />);
+    });
+
+    expect(await screen.findByText('#order-1')).toBeInTheDocument();
+  });
+
+  it('renders dedicated Delivered layout without map background and supports View Bill toggle', async () => {
+    mocks.getOrderTrackingData.mockResolvedValue({
+      success: true,
+      order: {
+        ...baseOrder,
+        order_status: 'delivered',
+        delivered_at: '2026-12-07T15:12:00.000Z',
+        tax_amount: 27,
+        tax_rate: 5,
+        total_amount: 307,
+      },
+      riderName: 'Ravi K.',
+      serverNow: new Date().toISOString(),
+      riderLocation: null,
+    });
+
+    const { fireEvent } = await import('@testing-library/react');
+    await act(async () => {
+      render(<SingleOrderPage />);
+    });
+
+    expect(await screen.findByText(/Delivered by Ravi K\./i)).toBeInTheDocument();
+    expect(screen.queryByTestId('tracker-map-bg')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('tracker-sheet')).not.toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: /Rate Your Order/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Need Help\?/i })).toBeInTheDocument();
+
+    const viewBillBtn = screen.getByRole('button', { name: /View Bill/i });
+    fireEvent.click(viewBillBtn);
+    expect(await screen.findByTestId('tracking-gst-row')).toBeInTheDocument();
   });
 });
