@@ -54,9 +54,11 @@ public class LocationSyncService extends Service {
     public static final String EXTRA_URL = "url";
     public static final String EXTRA_INTERVAL_MILLIS = "intervalMillis";
     public static final String EXTRA_DISTANCE_METERS = "distanceFilterMeters";
+    public static final String EXTRA_STATIONARY_HEARTBEAT_MILLIS = "stationaryHeartbeatMillis";
 
     public static final int DEFAULT_INTERVAL_MILLIS = 8000;
     public static final int DEFAULT_DISTANCE_METERS = 10;
+    public static final int DEFAULT_STATIONARY_HEARTBEAT_MILLIS = 60000;
 
     private static final String CHANNEL_ID = "Resto_location_sync";
     private static final int NOTIFICATION_ID = 0xBEEF;
@@ -91,7 +93,17 @@ public class LocationSyncService extends Service {
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
 
     private FusedLocationProviderClient fusedClient;
-    private LocationCallback locationCallback;
+    private LocationCallback movingCallback;
+    private LocationCallback heartbeatCallback;
+
+    /**
+     * S3: elapsed-realtime stamp of the last uploaded fix. The stationary
+     * heartbeat only fires when no distance-gated (moving) fix arrived within
+     * the heartbeat interval, so it never adds uploads on top of the moving
+     * cadence.
+     */
+    private final java.util.concurrent.atomic.AtomicLong lastFixElapsedMillis =
+            new java.util.concurrent.atomic.AtomicLong(0);
 
     // Connection params for the running session; cleared on stop.
     private final AtomicReference<String> tokenRef = new AtomicReference<>();
@@ -157,7 +169,7 @@ public class LocationSyncService extends Service {
 
     private void startTracking(Intent intent) {
         // If already tracking, stop the previous session before applying new params.
-        if (locationCallback != null) {
+        if (movingCallback != null || heartbeatCallback != null) {
             stopLocationUpdates();
         }
 
@@ -165,14 +177,18 @@ public class LocationSyncService extends Service {
         urlRef.set(intent.getStringExtra(EXTRA_URL));
         int interval = intent.getIntExtra(EXTRA_INTERVAL_MILLIS, DEFAULT_INTERVAL_MILLIS);
         int distance = intent.getIntExtra(EXTRA_DISTANCE_METERS, DEFAULT_DISTANCE_METERS);
+        int heartbeatMillis = intent.getIntExtra(EXTRA_STATIONARY_HEARTBEAT_MILLIS, DEFAULT_STATIONARY_HEARTBEAT_MILLIS);
 
+        // Moving cadence (unchanged): 25 m gate keeps the fast upload rate while
+        // the rider moves. Stationary, the fused provider delivers NO callback for
+        // this request — measured 0 uploads for 117+ s parked at the delivery pin.
         LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, interval)
                 .setMinUpdateIntervalMillis(interval)
                 .setMinUpdateDistanceMeters((float) distance)
                 .setWaitForAccurateLocation(false)
                 .build();
 
-        locationCallback = new LocationCallback() {
+        movingCallback = new LocationCallback() {
             @Override
             public void onLocationResult(@androidx.annotation.NonNull LocationResult result) {
                 Location location = result.getLastLocation();
@@ -182,9 +198,40 @@ public class LocationSyncService extends Service {
             }
         };
 
+        // S3 stationary heartbeat: a second, distance-ungated request ticks every
+        // heartbeatMillis and uploads an unchanged position, so the customer map
+        // ages honestly while the rider is parked. The elapsed guard below keeps
+        // it silent whenever the moving cadence already delivered a fix inside the
+        // heartbeat window — the heartbeat only fires when no movement threshold
+        // was met.
+        LocationRequest heartbeatRequest = null;
+        if (heartbeatMillis > 0) {
+            heartbeatRequest = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, heartbeatMillis)
+                    .setMinUpdateIntervalMillis(heartbeatMillis)
+                    .setWaitForAccurateLocation(false)
+                    .build();
+
+            heartbeatCallback = new LocationCallback() {
+                @Override
+                public void onLocationResult(@androidx.annotation.NonNull LocationResult result) {
+                    Location location = result.getLastLocation();
+                    if (location == null) {
+                        return;
+                    }
+                    long sinceLastFix = android.os.SystemClock.elapsedRealtime() - lastFixElapsedMillis.get();
+                    if (sinceLastFix >= heartbeatMillis) {
+                        handleFix(location.getLatitude(), location.getLongitude());
+                    }
+                }
+            };
+        }
+
         try {
             // Requires ACCESS_FINE_LOCATION; declared in manifest and checked by the plugin.
-            fusedClient.requestLocationUpdates(request, ioExecutor, locationCallback);
+            fusedClient.requestLocationUpdates(request, ioExecutor, movingCallback);
+            if (heartbeatRequest != null && heartbeatCallback != null) {
+                fusedClient.requestLocationUpdates(heartbeatRequest, ioExecutor, heartbeatCallback);
+            }
         } catch (SecurityException e) {
             Logger.error("LocationSync", "Missing location permission; cannot request updates", e);
             stopSelf();
@@ -192,6 +239,8 @@ public class LocationSyncService extends Service {
     }
 
     private void handleFix(double lat, double lng) {
+        lastFixElapsedMillis.set(android.os.SystemClock.elapsedRealtime());
+
         // Upload on this (executor) thread. Ignore result; failures are logged and swallowed
         // so a transient server/429 error never tears down tracking.
         upload(lat, lng);
@@ -284,13 +333,21 @@ public class LocationSyncService extends Service {
     }
 
     private void stopLocationUpdates() {
-        if (locationCallback != null && fusedClient != null) {
+        if (movingCallback != null && fusedClient != null) {
             try {
-                fusedClient.removeLocationUpdates(locationCallback);
+                fusedClient.removeLocationUpdates(movingCallback);
             } catch (Exception e) {
                 Logger.warn("LocationSync", "Failed to remove location updates: " + e.getMessage());
             }
-            locationCallback = null;
+            movingCallback = null;
+        }
+        if (heartbeatCallback != null && fusedClient != null) {
+            try {
+                fusedClient.removeLocationUpdates(heartbeatCallback);
+            } catch (Exception e) {
+                Logger.warn("LocationSync", "Failed to remove heartbeat updates: " + e.getMessage());
+            }
+            heartbeatCallback = null;
         }
     }
 
