@@ -10,6 +10,8 @@ import { logger } from '@/lib/logger';
  * from the path (proxy-set header). A slug that cannot be resolved fails closed
  * instead of borrowing the apex deployment bridge.
  */
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+
 export async function requireAdminApiScope(): Promise<
   { ok: true; tenantId: string | null } | { ok: false; response: NextResponse }
 > {
@@ -17,7 +19,10 @@ export async function requireAdminApiScope(): Promise<
   if (!auth.success) {
     return {
       ok: false,
-      response: NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 }),
+      response: NextResponse.json(
+        { success: false, error: 'Unauthorized' },
+        { status: 401, headers: NO_STORE_HEADERS },
+      ),
     };
   }
 
@@ -27,7 +32,7 @@ export async function requireAdminApiScope(): Promise<
       ok: false,
       response: NextResponse.json(
         { success: false, error: 'Unknown restaurant' },
-        { status: 400 },
+        { status: 400, headers: NO_STORE_HEADERS },
       ),
     };
   }
@@ -54,14 +59,20 @@ export async function handleAdminRead<T>(
     const result = await reader({ tenantId: scope.tenantId });
     if (!result.success) {
       logger.error(`[${tag}] read failed:`, result.error);
-      return NextResponse.json({ success: false, error: failureMessage }, { status: 500 });
+      return NextResponse.json(
+        { success: false, error: failureMessage },
+        { status: 500, headers: NO_STORE_HEADERS },
+      );
     }
     return NextResponse.json(
       { success: true, data: result.data },
-      { headers: { 'Cache-Control': 'no-store' } },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (err) {
     logger.error(`[${tag}] unexpected error:`, err);
-    return NextResponse.json({ success: false, error: failureMessage }, { status: 500 });
+    return NextResponse.json(
+        { success: false, error: failureMessage },
+        { status: 500, headers: NO_STORE_HEADERS },
+      );
   }
 }

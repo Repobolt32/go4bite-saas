@@ -13,7 +13,10 @@ export default defineConfig({
     setupFiles: ['./src/tests/setup.node.ts'],
     globals: true,
     clearMocks: true,
-    include: ['src/tests/unit/migrations/bootstrapReplay.test.ts'],
+    include: [
+      'src/tests/unit/migrations/bootstrapReplay.test.ts',
+      'src/tests/unit/migrations/orderFriendlyId.test.ts',
+    ],
     exclude: [...configDefaults.exclude, '**/.worktrees/**', '**/release/**'],
   },
   resolve: {

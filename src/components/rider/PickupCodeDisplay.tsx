@@ -26,6 +26,7 @@ export default function PickupCodeEntry({
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [verified, setVerified] = useState(false);
 
   const canEnter = orderStatus === 'ready';
 
@@ -42,6 +43,7 @@ export default function PickupCodeEntry({
         return;
       }
       setCode('');
+      setVerified(true);
       onPickupVerified?.();
       router.refresh();
     } catch {
@@ -50,6 +52,10 @@ export default function PickupCodeEntry({
       setPending(false);
     }
   };
+
+  // The server already committed the handoff; clear the entry immediately
+  // instead of waiting for the background dashboard refresh to re-render it.
+  if (verified) return null;
 
   return (
     <form onSubmit={submit} className="space-y-3" data-testid="pickup-code-entry">

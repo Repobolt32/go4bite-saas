@@ -13,12 +13,13 @@ export interface ReturnSweepResult {
 /**
  * S2-07: the minute-granularity return sweep.
  *
- * A pending return is resolved after the fixed two-hour window:
+ * A pending return is resolved after `RETURN_FORCE_CLOSE_MINUTES`
+ * (env-configurable, default 20 minutes):
  * - if the rider already stamped `handed_back_at`, it resolves as `returned`;
  * - otherwise it force-closes.
  *
- * Neither path sets a penalty. The owner files a penalty separately, within
- * the seven-day window, with evidence and a reason.
+ * The sweep itself sets no penalty; the owner can record one during manual
+ * resolution or file one separately within the seven-day window.
  *
  * The read/write is tenant-scoped through the gatekeeper. The sweep is a
  * system operation across tenants, so it enumerates active tenants instead of

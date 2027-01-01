@@ -24,6 +24,7 @@ const TENANT_TABLES = [
   'menu_items',
   'offers',
   // S1 order graph: every order and its money/child rows belongs to one tenant.
+  'order_daily_counters',
   'order_items',
   'order_pickup_codes',
   'order_returns',

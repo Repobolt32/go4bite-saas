@@ -52,7 +52,7 @@ describe('cron returns-sla (S2-07)', () => {
     expect(sweepMocks.sweepStaleReturns).not.toHaveBeenCalled();
   });
 
-  it('runs the fixed 120-minute sweep and reports returned + force-closed totals', async () => {
+  it('runs the shared return sweep and reports returned + force-closed totals', async () => {
     const res = await GET(bearerReq('cron_test_secret'));
     expect(sweepMocks.sweepStaleReturns).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(200);

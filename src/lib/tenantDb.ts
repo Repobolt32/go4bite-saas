@@ -18,6 +18,7 @@ export type TenantTable =
   | 'items'
   | 'menu_items'
   | 'offers'
+  | 'order_daily_counters'
   | 'order_items'
   | 'order_returns'
   | 'order_unreachable_reports'
@@ -44,6 +45,7 @@ export const TENANT_TABLES: ReadonlySet<TenantTable> = new Set<TenantTable>([
   'menu_items',
   'offers',
   'order_items',
+  'order_daily_counters',
   'order_returns',
   'order_unreachable_reports',
   'orders',

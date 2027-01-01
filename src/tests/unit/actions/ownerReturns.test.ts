@@ -128,7 +128,7 @@ describe('confirmFoodReturn (S2-07)', () => {
 });
 
 describe('forceCloseReturn (S2-07)', () => {
-  it('refuses to force-close before the two-hour window', async () => {
+  it('refuses to force-close before the 20-minute window', async () => {
     programDb({
       orders: [{ data: orderRow, error: null }],
       order_returns: [{ data: pendingReturn, error: null }],

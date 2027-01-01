@@ -169,6 +169,205 @@ describe('confirmFoodReturn (S2-07)', () => {
     expect(captured).toHaveLength(2);
     expect(refundMocks.executeRefund).not.toHaveBeenCalled();
   });
+
+  it('requires a penalty reason before touching the database', async () => {
+    const captured = programDb({});
+    const res = await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'no' });
+    expect(res).toEqual({ success: false, error: 'Penalty reason is required' });
+    expect(captured).toHaveLength(0);
+  });
+
+  it('records a 100% capped penalty and increments the rider penalty counter', async () => {
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+            handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+            restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+      riders: [
+        { data: { penalty_count: 0 }, error: null },
+        { data: null, error: null },
+        { data: { penalty_count: 1 }, error: null },
+      ],
+    });
+
+    const res = await confirmFoodReturn(ORDER, {
+      withPenalty: true,
+      penaltyReason: '  Rider damaged the packaging  ',
+    });
+
+    expect(res.success).toBe(true);
+    const patch = updatePatch(captured[2]);
+    expect(patch).toEqual(expect.objectContaining({
+      status: 'returned',
+      confirmed_by: 'owner',
+      penalty_amount: 590,
+      penalty_reason: 'Rider damaged the packaging',
+    }));
+    const riderUpdate = captured[4];
+    expect(updatePatch(riderUpdate)).toEqual({ penalty_count: 1 });
+    expect(eqArgs(riderUpdate, 'id')).toContainEqual(['id', RIDER]);
+    expect(refundMocks.executeRefund).toHaveBeenCalledWith(ORDER);
+  });
+
+  it('honors a custom penalty amount capped at the order refund entitlement', async () => {
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+            handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+            restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+      riders: [
+        { data: { penalty_count: 0 }, error: null },
+        { data: null, error: null },
+        { data: { penalty_count: 1 }, error: null },
+      ],
+    });
+
+    const res = await confirmFoodReturn(ORDER, {
+      withPenalty: true,
+      penaltyReason: 'Partial damage',
+      penaltyAmount: 999,
+    });
+
+    expect(res.success).toBe(true);
+    expect(updatePatch(captured[2])?.penalty_amount).toBe(590);
+  });
+
+  it('refuses a penalty when the order has no refundable entitlement or an invalid amount', async () => {
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 0 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+          handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+          restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
+    });
+    expect(await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'Damage' })).toEqual({
+      success: false,
+      error: 'No penalty possible on this order',
+    });
+
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 500 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+          handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+          restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
+    });
+    expect(await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'Damage', penaltyAmount: 0 })).toEqual({
+      success: false,
+      error: 'Enter a penalty amount between ₹1 and ₹500',
+    });
+  });
+
+  it('rejects fractional custom penalty amounts', async () => {
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 500 }, error: null }],
+      order_returns: [{
+        data: {
+          id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+          handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+          restaurant_id: TENANT_A,
+        },
+        error: null,
+      }],
+    });
+    expect(await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'Damage', penaltyAmount: 0.5 })).toEqual({
+      success: false,
+      error: 'Enter a penalty amount between ₹1 and ₹500',
+    });
+  });
+
+  it('rejects malformed options objects instead of throwing', async () => {
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+            handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+            restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+    });
+
+    const res = await confirmFoodReturn(
+      ORDER,
+      null as unknown as Parameters<typeof confirmFoodReturn>[1],
+    );
+    expect(res.success).toBe(true);
+    const patch = updatePatch(captured[2]);
+    expect(patch?.penalty_amount).toBeUndefined();
+  });
+
+  it('returns a warning when the deferred refund fails after recording the return', async () => {
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+            handed_back_at: new Date().toISOString(), rider_id: null, penalty_amount: 0,
+            restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+    });
+    refundMocks.executeRefund.mockResolvedValueOnce({ success: false, error: 'gateway timeout' });
+
+    const res = await confirmFoodReturn(ORDER);
+    expect(res.success).toBe(true);
+    expect((res as { warning?: string }).warning).toContain('refund failed');
+    expect((res as { warning?: string }).warning).toContain('gateway timeout');
+  });
+
+  it('returns idempotent success when the update loses a race', async () => {
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: new Date().toISOString(),
+            handed_back_at: new Date().toISOString(), rider_id: RIDER, penalty_amount: 0,
+            restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [], error: null },
+      ],
+    });
+    const res = await confirmFoodReturn(ORDER, { withPenalty: true, penaltyReason: 'Damage' });
+    expect(res).toEqual({ success: true });
+    expect(mocks.from).not.toHaveBeenCalledWith('riders');
+    expect(refundMocks.executeRefund).not.toHaveBeenCalled();
+  });
 });
 
 describe('fileReturnPenalty (S2-07)', () => {
@@ -303,7 +502,7 @@ describe('fileReturnPenalty (S2-07)', () => {
 });
 
 describe('forceCloseReturn (S2-07)', () => {
-  it('refuses before the two-hour window', async () => {
+  it('refuses before the 20-minute window', async () => {
     programDb({
       orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
       order_returns: [{
@@ -352,5 +551,143 @@ describe('forceCloseReturn (S2-07)', () => {
     expect(captured.some((q) => q.calls.some(([m]) => m === 'update'))).toBe(true);
     expect(mocks.from).not.toHaveBeenCalledWith('riders');
     expect(refundMocks.executeRefund).toHaveBeenCalledWith(ORDER);
+  });
+
+  it('rejects a force-close without a meaningful reason before touching the database', async () => {
+    const captured = programDb({});
+    const res = await forceCloseReturn(ORDER, { reason: ' x ' });
+    expect(res).toEqual({ success: false, error: 'Reason is required to force-close' });
+    expect(captured).toHaveLength(0);
+  });
+
+  it('deducts the full food cost and increments the rider penalty counter when requested', async () => {
+    const old = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60_000).toISOString();
+    const captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: old,
+            handed_back_at: null, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+      riders: [
+        { data: { penalty_count: 2 }, error: null },
+        { data: null, error: null },
+        { data: { penalty_count: 3 }, error: null },
+        { data: null, error: null },
+      ],
+    });
+
+    const res = await forceCloseReturn(ORDER, {
+      reason: 'Rider kept the food',
+      deductFoodCost: true,
+    });
+
+    expect(res.success).toBe(true);
+    const patch = updatePatch(captured[2]);
+    expect(patch).toEqual(expect.objectContaining({
+      status: 'force_closed',
+      confirmed_by: 'owner_force',
+      force_close_reason: 'Rider kept the food',
+      evidence_url: null,
+      penalty_amount: 590,
+      penalty_reason: 'Force-closed without handback: Rider kept the food',
+    }));
+    expect(updatePatch(captured[4])).toEqual({ penalty_count: 3 });
+    // Third penalty count (3) reaches the default threshold, so the rider is suspended.
+    expect(updatePatch(captured[6])).toEqual({ is_active: false, is_online: false });
+    expect(refundMocks.executeRefund).toHaveBeenCalledWith(ORDER);
+  });
+
+  it('force-closes without a penalty when the entitlement is zero or deductFoodCost is false', async () => {
+    const old = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60_000).toISOString();
+    let captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 0 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: old,
+            handed_back_at: null, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+    });
+    expect((await forceCloseReturn(ORDER, { reason: 'No handback', deductFoodCost: true })).success).toBe(true);
+    expect(updatePatch(captured[2])?.penalty_amount).toBe(0);
+    expect(mocks.from).not.toHaveBeenCalledWith('riders');
+
+    captured = programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: old,
+            handed_back_at: null, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+    });
+    expect((await forceCloseReturn(ORDER, { reason: 'No handback' })).success).toBe(true);
+    expect(updatePatch(captured[2])?.penalty_amount).toBe(0);
+    expect(updatePatch(captured[2])?.penalty_reason).toBeNull();
+  });
+
+  it('returns a warning when the post-force-close refund fails or throws', async () => {
+    const old = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60_000).toISOString();
+    const script = () => ({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: old,
+            handed_back_at: null, rider_id: null, penalty_amount: 0, restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [{ id: 'ret1' }], error: null },
+      ],
+    });
+
+    programDb(script());
+    refundMocks.executeRefund.mockResolvedValueOnce({ success: false, error: 'gateway down' });
+    const failed = await forceCloseReturn(ORDER, { reason: 'No handback' });
+    expect(failed.success).toBe(true);
+    expect((failed as { warning?: string }).warning).toContain('gateway down');
+
+    programDb(script());
+    refundMocks.executeRefund.mockRejectedValueOnce(new Error('network'));
+    const thrown = await forceCloseReturn(ORDER, { reason: 'No handback' });
+    expect(thrown.success).toBe(true);
+    expect((thrown as { warning?: string }).warning).toContain('could not be started');
+  });
+
+  it('is idempotent when the force-close update loses a race', async () => {
+    const old = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60_000).toISOString();
+    programDb({
+      orders: [{ data: { id: ORDER, restaurant_id: TENANT_A, cancellation_refund_amount: 590 }, error: null }],
+      order_returns: [
+        {
+          data: {
+            id: 'ret1', status: 'pending', created_at: old,
+            handed_back_at: null, rider_id: RIDER, penalty_amount: 0, restaurant_id: TENANT_A,
+          },
+          error: null,
+        },
+        { data: [], error: null },
+      ],
+    });
+    expect(await forceCloseReturn(ORDER, { reason: 'No handback', deductFoodCost: true })).toEqual({
+      success: true,
+    });
+    expect(mocks.from).not.toHaveBeenCalledWith('riders');
+    expect(refundMocks.executeRefund).not.toHaveBeenCalled();
   });
 });

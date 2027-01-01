@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
   motion: {
@@ -26,6 +26,10 @@ vi.mock('@/app/actions/ownerActions', () => ({
 import { createRapidoDropUrl } from '@/app/actions/rapidoDropActions';
 import OrderCard from '@/components/owner/OrderCard';
 import { toOrderRecord, type OrderRow } from '@/types/orders';
+
+afterEach(() => {
+  cleanup();
+});
 
 function createMockOrderRow(overrides: Partial<OrderRow> = {}): OrderRow {
   return {
@@ -281,7 +285,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     }
   });
 
-  it('Rapido toggle opens and closes the unified panel with WhatsApp tools and QR', async () => {
+  it('Rapido toggle opens and closes the unified panel with owner WhatsApp tools and QR (no customer WhatsApp shortcut)', async () => {
     const order = toOrderRecord(createMockOrderRow({ order_status: 'ready', rider_id: null }));
     render(
       <OrderCard
@@ -293,7 +297,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
     expect(await screen.findByTestId('rapido-drop-qr')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Msg Customer/i })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Msg Customer/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Get Address/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Close Rapido panel/i }));
     expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument();

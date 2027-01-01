@@ -356,7 +356,7 @@ describe('return handback OTP (live)', () => {
     const fresh = await forceCloseReturn(secondOrderId, { reason: 'Rider never returned' });
     expect(fresh.success).toBe(false);
     expect(fresh.error).toMatch(/force-close after \d+ minutes/);
-    expect(RETURN_FORCE_CLOSE_MINUTES).toBe(120);
+    expect(RETURN_FORCE_CLOSE_MINUTES).toBe(20);
 
     const staleCreatedAt = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 1) * 60_000).toISOString();
     await supabase.from('order_returns').update({ created_at: staleCreatedAt }).eq('order_id', secondOrderId);
@@ -379,7 +379,7 @@ describe('return handback OTP (live)', () => {
     expect(Number(after?.penalty_count)).toBe(Number(before?.penalty_count));
   }, 60000);
 
-  it('auto-closes at 120 minutes: handed-back resolves as returned, unconfirmed force-closes, neither penalizes', async () => {
+  it('auto-closes at the configured window: handed-back resolves as returned, unconfirmed force-closes, neither penalizes', async () => {
     const handedOrder = await placeOrder(`RHOB AutoReturned ${TAG}`);
     const unconfirmedOrder = await placeOrder(`RHOB AutoClosed ${TAG}`);
     const stale = new Date(Date.now() - (RETURN_FORCE_CLOSE_MINUTES + 5) * 60_000).toISOString();

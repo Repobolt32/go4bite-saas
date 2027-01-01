@@ -82,16 +82,6 @@ function istDateKey(iso: string): string {
  * legs are never paid (ADR-0003/0005), so no return-leg pay is included.
  */
 export async function computeRiderStats(riderId: string, tenantId: string): Promise<RiderStats> {
-  const { data: rider, error: riderError } = await supabaseAdmin
-    .from('riders')
-    .select('total_deliveries, total_earnings')
-    .eq('id', riderId)
-    .single();
-
-  if (riderError) {
-    throw new Error(`rider stats: riders read failed: ${riderError.message}`);
-  }
-
   // IST midnight and Monday 00:00 IST boundaries (matching getRiderEarningHistory).
   const now = new Date();
   const todayKey = istDateKey(now.toISOString());
@@ -103,7 +93,13 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
   const nextWeekStartMs = weekStartMs + 7 * 24 * 60 * 60 * 1000;
   const nextWeekStartIso = new Date(nextWeekStartMs).toISOString();
 
-  const [deliveredRes, cancelledRes] = await Promise.all([
+  // All three reads are independent: one DB round trip instead of two.
+  const [riderRes, deliveredRes, cancelledRes] = await Promise.all([
+    supabaseAdmin
+      .from('riders')
+      .select('total_deliveries, total_earnings')
+      .eq('id', riderId)
+      .single(),
     supabaseAdmin
       .from('orders')
       .select('rider_earning, distance_km, delivered_at')
@@ -125,6 +121,9 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
       .gte('updated_at', weekStartIso),
   ]);
 
+  if (riderRes.error) {
+    throw new Error(`rider stats: riders read failed: ${riderRes.error.message}`);
+  }
   if (deliveredRes.error) {
     throw new Error(`rider stats: week delivered orders read failed: ${deliveredRes.error.message}`);
   }
@@ -183,6 +182,7 @@ export async function computeRiderStats(riderId: string, tenantId: string): Prom
 
   const todayDistance = todayDelivered.reduce((sum, o) => sum + (o.distance_km || 0), 0);
 
+  const rider = riderRes.data;
   return {
     totalDeliveries: rider?.total_deliveries || 0,
     totalEarnings: rider?.total_earnings || 0,

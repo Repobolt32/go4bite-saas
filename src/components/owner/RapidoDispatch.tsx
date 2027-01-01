@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Bike, Check, Clock, MessageCircle, Send, Truck, X } from 'lucide-react';
+import { Bike, Check, Clock, Send, Truck, X } from 'lucide-react';
 import { createRapidoDropUrl } from '@/app/actions/rapidoDropActions';
 import { restaurant } from '../../../config/restaurant';
 
@@ -26,13 +26,6 @@ export interface RapidoDispatchProps {
 
 export function buildMapsUrl(lat: number, lng: number): string {
   return `https://maps.google.com/?q=${lat},${lng}`;
-}
-
-export function buildCustomerWaUrl(phone: string, name: string): string {
-  const text = encodeURIComponent(
-    `Hi ${name}! 🍱 Your ${restaurant.name} order is confirmed and on its way. We'll send you the delivery tracking link shortly!`
-  );
-  return `https://wa.me/91${phone}?text=${text}`;
 }
 
 export function buildSelfWaUrl(
@@ -80,7 +73,6 @@ interface RapidoPanelProps {
   canBook: boolean;
   canUnbook: boolean;
   canDispatchHandler: boolean;
-  customerWaUrl: string;
   selfWaUrl: string;
   customerName: string;
   customerPhone: string;
@@ -100,7 +92,6 @@ function RapidoPanel({
   canBook,
   canUnbook,
   canDispatchHandler,
-  customerWaUrl,
   selfWaUrl,
   customerName,
   customerPhone,
@@ -325,16 +316,6 @@ function RapidoPanel({
       <div className="pt-2 border-t border-orange-200/70 space-y-2.5">
         <div className="flex gap-2">
           <a
-            href={customerWaUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide transition-colors"
-          >
-            <MessageCircle size={12} />
-            Msg Customer
-          </a>
-
-          <a
             href={selfWaUrl}
             target="_blank"
             rel="noopener noreferrer"
@@ -417,7 +398,6 @@ export default function RapidoDispatch({
   const ownerPhone = process.env.NEXT_PUBLIC_OWNER_WA_NUMBER ?? '';
   const displayId = friendlyId ?? 'Order';
 
-  const customerWaUrl = buildCustomerWaUrl(customerPhone, customerName);
   const selfWaUrl = buildSelfWaUrl(
     ownerPhone,
     displayId,
@@ -522,7 +502,6 @@ export default function RapidoDispatch({
           canBook={!!onBookRapido}
           canUnbook={!!onUnbookRapido}
           canDispatchHandler={!!onDispatch}
-          customerWaUrl={customerWaUrl}
           selfWaUrl={selfWaUrl}
           customerName={customerName}
           customerPhone={customerPhone}

@@ -1,4 +1,4 @@
-import { render, act, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, act, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { toOrderRecord } from '@/types/orders';
@@ -65,7 +65,9 @@ const flushAsync = () =>
   });
 
 function isOrdersListUrl(url: string) {
-  return url === '/api/admin/orders' || url.startsWith('/api/admin/orders?');
+  if (url !== '/api/admin/orders' && !url.startsWith('/api/admin/orders?')) return false;
+  const parsed = new URL(url, 'http://localhost');
+  return parsed.pathname === '/api/admin/orders' && !parsed.searchParams.has('view');
 }
 
 function callsFor(prefix: string) {
@@ -99,7 +101,21 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
       const u = String(url);
       if (isOrdersListUrl(u)) return emptyOk(snapshotOrders);
       if (u.startsWith('/api/admin/dashboard-snapshot')) {
-        return emptyOk({ penaltyCandidates: [] });
+        return emptyOk({ penaltyCandidates: [], cancelledFingerprint: 'fp-0' });
+      }
+      if (u.startsWith('/api/admin/orders?')) {
+        const parsed = new URL(u, 'http://localhost');
+        if (parsed.searchParams.get('view') === 'cancelled') {
+          return emptyOk({
+            orders: [],
+            linkedOrder: null,
+            highlightedId: null,
+            returns: {},
+            query: '',
+            page: 1,
+            nextPage: null,
+          });
+        }
       }
       return emptyOk([]);
     });
@@ -107,6 +123,7 @@ describe('OwnerDashboardClient poll gate (F1)', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });

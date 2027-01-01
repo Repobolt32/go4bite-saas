@@ -1,14 +1,53 @@
 import { computeBillMath, round2 } from '@/lib/billMath';
 import { envFloat, envInt } from '@/lib/envNumber';
+import { DEFAULT_RETURN_FORCE_CLOSE_MINUTES } from '@/lib/returnPolicy';
+import {
+  RELEASE_WINDOW_SECONDS,
+  isReleasedToOwner,
+  type ReleaseWindowOrder,
+} from '@/lib/releaseWindow';
 
 export const CANCEL_FREE_WINDOW_SECONDS = envInt('CANCEL_FREE_WINDOW_SECONDS', 30);
 export const CANCELLATION_FEE = envFloat('CANCELLATION_FEE', 0);
 /**
- * S2-07: an unconfirmed return auto-closes after two hours. The sweep runs at
- * minute granularity, so the window is fixed (not env-tunable) and cannot drift
- * between the cron route and the owner's manual close.
+ * S2-07: an unconfirmed return auto-closes after 20 minutes by default
+ * (upstream parity). One env-driven value is shared by the return card gate,
+ * the manual force-close action, and the stale-return sweep so they never
+ * disagree.
  */
-export const RETURN_FORCE_CLOSE_MINUTES = 120;
+export const RETURN_FORCE_CLOSE_MINUTES = envInt(
+  'RETURN_FORCE_CLOSE_MINUTES',
+  DEFAULT_RETURN_FORCE_CLOSE_MINUTES,
+);
+
+/** Stable server refusal when an owner accepts inside the release window. */
+export const ORDER_NOT_RELEASED_ERROR =
+  'Order is still inside the customer free-cancel window — accept it after the window ends.';
+
+/** Stable refusal when the owner tries to cancel a confirmed order before release. */
+export const CONFIRMED_CANCEL_NOT_RELEASED_ERROR =
+  'This order is still inside the customer free-cancel window. You can reject or cancel it once the window ends.';
+
+/**
+ * Owner release predicate: a confirmed order is released to the owner only
+ * after the customer's free-cancel window. Callers supply the authoritative
+ * clock (database clock) as `nowMs`.
+ */
+export function isReleasedForOwner(
+  order: ReleaseWindowOrder,
+  nowMs: number,
+  windowSeconds: number = RELEASE_WINDOW_SECONDS,
+): boolean {
+  return isReleasedToOwner(order, nowMs, windowSeconds);
+}
+
+export function filterReleasedForOwner<T extends ReleaseWindowOrder>(
+  orders: readonly T[],
+  nowMs: number,
+  windowSeconds: number = RELEASE_WINDOW_SECONDS,
+): T[] {
+  return orders.filter((order) => isReleasedForOwner(order, nowMs, windowSeconds));
+}
 
 /** S2-07: an owner may file a return penalty within seven days of the return. */
 export const RETURN_PENALTY_WINDOW_DAYS = 7;

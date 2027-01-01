@@ -6,6 +6,48 @@ Read this before exploring or continuing implementation. It is the cached answer
 
 ## Now
 
+- **Batch 1 owner-orders parity (#193: #194, #197, #198, #200) — branch
+  `feat/batch1-parity-owner-orders` (2027-01-01):**
+  - **#194:** pickup-code confirmation now issues order + code reads in parallel and skips
+    rebuilding the confirmed order's route polyline when it already exists; rider stat reads
+    run in parallel; pickup-code entry clears immediately after a successful confirmation.
+    Daily human-readable order numbers (`PREFIX-NNNN`, per tenant + IST day, resets at IST
+    midnight, widens past 9999) via additive migration
+    `20270101000001_daily_order_friendly_id.sql` (tenant-keyed `order_daily_counters`,
+    trigger `assign_order_friendly_id` in the SECURITY DEFINER audit, blank-only backfill,
+    per-tenant/day unique index, registered in `scripts/apply_migrations.mjs`, types
+    regenerated). Shared release-window resolver `src/lib/releaseWindow.ts` (30 s, `paid_at`
+    anchor for online / `created_at` for COD) plus database clock `src/lib/dbClock.ts`
+    (`db_now()`); owner order reads/pages hide unreleased confirmed orders, fixed 30 s
+    `created_at` cutoff and `NEXT_PUBLIC_GRACE_PERIOD_MS` removed; bell timing unchanged.
+  - **#197:** owner dashboard three views (Orders | Cancelled | All Orders) over one active
+    board (`confirmed`/`preparing`/`ready`/`out_for_delivery`); readers
+    `ownerOrdersRead` / `cancelledOrdersRead` / `completedOrdersRead` with shared helpers;
+    active reader honors only active status filters, cap 50, tenant filter, uncached; client
+    polls 15 s with abort, fingerprint skip and StrictMode duplicate guard; unified Rapido
+    control (Msg Customer removed, tenant checks kept).
+  - **#198:** Cancelled view defaults to unresolved with fingerprint/`cancelled_q` search
+    (all cancelled incl. settled, 15/page, linked order/return) and pending-return cards
+    show unified Return Code countdown, confirm returned, penalty confirmation (100% or
+    custom + mandatory reason), overdue "Food not returned"; non-pending cards show a
+    read-only refund footer. Return force-close threshold unified to env-driven
+    `RETURN_FORCE_CLOSE_MINUTES` default **20** (policy change from hard-coded 120) shared by
+    card gate, action and sweep. All Orders lazily loads delivered + settled cancellations,
+    default 7 IST days, 15/page, optional `?q=`/date range, tenant-filtered, uncached,
+    server-validated; minimal date-input `ReportRangePicker` (no `react-day-picker` dep).
+  - **#200:** owner cancellation accepts released `confirmed` (DB-clock release gate),
+    `preparing`, `ready`, never `out_for_delivery`; no return/OTP/penalty; full online refund
+    once via `executeRefund` + late-capture reconciliation; frozen rider pay untouched;
+    `cancelled_by='owner'` labelled "Restaurant cancelled".
+  - **Batch gate:** lint (0 errors, 4 pre-existing warnings), typecheck, touched unit tests
+    (35 files / 350 tests), `npm run test:db` embedded-Postgres replay (2 files / 10 tests),
+    `npm run build`, `npm run verify:static`, `npm run verify:build-secrets`, and one batch
+    diff review whose findings were fixed (All Orders tab re-entry cache, tenant-prefixed
+    tab URL, uncaptured-payment refund display/unresolved predicate, server-configured
+    force-close window prop, cancelled search spinner reset, penalty input validation,
+    stale two-hour docs). Note: grouped jsdom runs on the 2-CPU machine can need
+    `--pool forks`; each touched file passes individually.
+
 - **Spec #135 implementation complete on `spec/135-integration` (2026-12-27, PR #156):**
   all remaining adoption tickets implemented on a single integration branch (`spec/135-integration`,
   targeting `master` via PR #156) with `npm run verify:spec` passing (exit 0: `lint` 0 errors /

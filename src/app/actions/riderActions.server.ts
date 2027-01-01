@@ -751,11 +751,21 @@ export async function verifyRiderPickupCode(
   }
 
   try {
-    const { data: order, error: orderErr } = await supabaseAdmin
-      .from('orders')
-      .select('id, rider_id, order_status, pickup_otp_verified_at, restaurant_id')
-      .eq('id', orderId)
-      .single();
+    // Both reads are independent: issue them together so confirming a pickup
+    // does not pay two sequential DB latencies.
+    const [{ data: order, error: orderErr }, { data: codeRow, error: codeErr }] =
+      await Promise.all([
+        supabaseAdmin
+          .from('orders')
+          .select('id, rider_id, order_status, pickup_otp_verified_at, restaurant_id, route_polyline')
+          .eq('id', orderId)
+          .single(),
+        supabaseAdmin
+          .from('order_pickup_codes')
+          .select('code_hash, closed_at, attempts, locked_until')
+          .eq('order_id', orderId)
+          .maybeSingle(),
+      ]);
 
     // A cross-tenant id is indistinguishable from a missing one.
     if (
@@ -775,12 +785,6 @@ export async function verifyRiderPickupCode(
     if (order.order_status !== 'ready') {
       return { success: false, error: 'Order is not ready for pickup yet' };
     }
-
-    const { data: codeRow, error: codeErr } = await supabaseAdmin
-      .from('order_pickup_codes')
-      .select('code_hash, closed_at, attempts, locked_until')
-      .eq('order_id', orderId)
-      .maybeSingle();
 
     if (codeErr) {
       logger.error('[verifyRiderPickupCode] code read failed:', codeErr);
@@ -849,9 +853,17 @@ export async function verifyRiderPickupCode(
     }
 
     const orderIds = rows.filter((row) => row.dispatched).map((row) => row.order_id);
+    const confirmedHasPolyline = Boolean(
+      (order as { route_polyline?: string | null }).route_polyline,
+    );
     for (const id of orderIds) {
       revalidatePath(`/track/order/${id}`);
-      await ensureOrderRoutePolyline(id);
+      // The confirmed order's polyline was almost always fetched when it was
+      // dispatched to the rider; rebuilding it adds a serial latency to the
+      // confirm response. Other batch legs still rebuild.
+      if (id !== orderId || !confirmedHasPolyline) {
+        await ensureOrderRoutePolyline(id);
+      }
     }
     revalidatePath('/admin/orders');
     revalidatePath('/admin/reports');

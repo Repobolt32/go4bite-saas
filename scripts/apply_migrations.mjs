@@ -138,6 +138,7 @@ async function main() {
   'supabase/migrations/20261227000001_tenant_rider_base_pay.sql',
   'supabase/migrations/20261227000002_settlement_breakdown_snapshots.sql',
   'supabase/migrations/20261227000003_return_pay_and_peak_pay.sql',
+  'supabase/migrations/20270101000001_daily_order_friendly_id.sql',
 ];
 
   // Drop old settle_rider_week if return type differed

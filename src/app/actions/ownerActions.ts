@@ -18,7 +18,8 @@ import { priceTrip } from '@/lib/batchPricing';
 import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, resolveCancelStage, type CancellationFeeType } from '@/lib/cancellation';
+import { CONFIRMED_CANCEL_NOT_RELEASED_ERROR, RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, isReleasedForOwner, resolveCancelStage, type CancellationFeeType } from '@/lib/cancellation';
+import { readDbNowMs } from '@/lib/dbClock';
 import {
   BELL_MESSAGES,
   isRejectionReason,
@@ -469,7 +470,7 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
   const { data: orderData, error: fetchError } = await tenantDb(tenantId)
     .select(
       'orders',
-      'order_status, accepted_at, rider_id, payment_method, payment_status, total_amount, razorpay_payment_id',
+      'order_status, accepted_at, rider_id, payment_method, payment_status, total_amount, razorpay_payment_id, created_at, paid_at',
     )
     .eq('id', orderId)
     .maybeSingle();
@@ -482,14 +483,42 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
     payment_status: string | null;
     total_amount: number | null;
     razorpay_payment_id: string | null;
+    created_at: string | null;
+    paid_at: string | null;
   } | null;
 
   if (fetchError || !order) return { success: false, error: BELL_MESSAGES.notFound };
-  if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
-    const error = order.order_status === 'created' || order.order_status === 'confirmed'
-      ? 'Cancellation is available after Accept. Use Reject at the bell for a confirmed order.'
-      : 'Cancellation is only available on a preparing or ready order before dispatch.';
+  const OWNER_CANCELLABLE_STATUSES = ['confirmed', 'preparing', 'ready'] as const;
+  if (!(OWNER_CANCELLABLE_STATUSES as readonly string[]).includes(order.order_status ?? '')) {
+    const error = order.order_status === 'created'
+      ? 'This order has not been confirmed yet and cannot be cancelled.'
+      : order.order_status === 'out_for_delivery'
+        ? 'This order is out for delivery and can no longer be cancelled by the restaurant.'
+        : 'This order can no longer be cancelled.';
     return { success: false, error };
+  }
+
+  // Owner cancellation opens for confirmed orders only once the shared release
+  // window has elapsed (paid_at anchor for online, created_at for COD), on the
+  // database clock. Inside the window the customer still owns the cancel.
+  if (order.order_status === 'confirmed') {
+    const dbNowMs = await readDbNowMs();
+    if (dbNowMs === null) {
+      return {
+        success: false,
+        error: 'Could not verify the release window. Please try again.',
+      };
+    }
+    if (!isReleasedForOwner(
+      {
+        payment_method: order.payment_method,
+        paid_at: order.paid_at,
+        created_at: order.created_at,
+      },
+      dbNowMs,
+    )) {
+      return { success: false, error: CONFIRMED_CANCEL_NOT_RELEASED_ERROR };
+    }
   }
 
   const stage = Math.max(1, resolveCancelStage({
@@ -2576,34 +2605,68 @@ export async function getReturnPenaltyCandidates(): Promise<{
 /**
  * Part C: owner confirms the rider handed the cancelled food back. Closes the
  * pending return so the rider can take new work again and releases the held
- * stage-3 refund. A penalty is filed separately, with evidence.
+ * stage-3 refund. With `withPenalty`, records a capped penalty (default 100%
+ * of the order's refundable amount, or a custom amount) with a mandatory
+ * reason, and counts it against the rider. A penalty can still be filed
+ * separately, with evidence, within the seven-day window.
  */
-export async function confirmFoodReturn(orderId: string) {
+export async function confirmFoodReturn(
+  orderId: string,
+  opts: { withPenalty?: boolean; penaltyReason?: string; penaltyAmount?: number } = {},
+) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const withPenalty = options.withPenalty === true;
+  const penaltyReason =
+    typeof options.penaltyReason === 'string' ? options.penaltyReason.trim() : '';
+  if (withPenalty && penaltyReason.length < 3) {
+    return { success: false, error: 'Penalty reason is required' };
+  }
 
   try {
     const loaded = await loadOwnerReturn(orderId);
     if (!loaded.ok) return { success: false, error: loaded.error };
-    const { tenantId, ret } = loaded.ctx;
+    const { tenantId, order, ret } = loaded.ctx;
 
     if (ret.status !== 'pending') return { success: true };
 
-    const nowIso = new Date().toISOString();
+    const patch: Record<string, unknown> = {
+      status: 'returned',
+      confirmed_by: 'owner',
+      confirmed_at: new Date().toISOString(),
+    };
+
+    let penalty = 0;
+    if (withPenalty) {
+      const capRaw = Number(order.cancellation_refund_amount);
+      const cap = Number.isFinite(capRaw) ? Math.max(0, capRaw) : 0;
+      if (cap <= 0) {
+        return { success: false, error: 'No penalty possible on this order' };
+      }
+      const requested = options.penaltyAmount === undefined ? cap : Number(options.penaltyAmount);
+      if (!Number.isFinite(requested) || !Number.isInteger(requested) || requested < 1) {
+        return { success: false, error: `Enter a penalty amount between ₹1 and ₹${cap}` };
+      }
+      penalty = Math.min(requested, cap);
+      patch.penalty_amount = penalty;
+      patch.penalty_reason = penaltyReason;
+    }
+
     const { data: updated, error: updateError } = await supabaseAdmin
       .from('order_returns')
-      .update({
-        status: 'returned',
-        confirmed_by: 'owner',
-        confirmed_at: nowIso,
-      })
+      .update(patch)
       .eq('order_id', orderId)
       .eq('restaurant_id', tenantId)
       .eq('status', 'pending')
       .select('id');
     if (updateError) return { success: false, error: updateError.message };
     if ((updated ?? []).length === 0) return { success: true };
+
+    if (penalty > 0 && ret.rider_id) {
+      await recordRiderReturnPenalty(ret.rider_id);
+    }
 
     const refundRes = await executeRefund(orderId);
     if (!refundRes.success) {
@@ -2708,12 +2771,7 @@ export async function fileReturnPenalty(
     }
 
     if (ret.rider_id) {
-      const current = await getRiderPenaltyCount(ret.rider_id);
-      await supabaseAdmin
-        .from('riders')
-        .update({ penalty_count: current + 1 })
-        .eq('id', ret.rider_id);
-      await enforcePenaltySuspension(ret.rider_id);
+      await recordRiderReturnPenalty(ret.rider_id);
     }
 
     revalidatePath('/admin/orders');
@@ -2725,24 +2783,28 @@ export async function fileReturnPenalty(
 }
 
 /**
- * Part C: owner force-closes a return the rider never completed, but only once
- * the two-hour return window has elapsed. Force-closing never applies a
- * penalty; the owner files one separately within the seven-day window.
+ * Part C: owner force-closes a return the rider never completed, once the
+ * RETURN_FORCE_CLOSE_MINUTES window (default 20) has elapsed. Force-closing
+ * applies no penalty unless the owner opts to deduct the food cost (100% of
+ * the refundable amount); a penalty can also be filed separately within the
+ * seven-day window.
  */
 export async function forceCloseReturn(
   orderId: string,
-  opts: { reason?: string; evidenceUrl?: string } = {},
+  opts: { reason?: string; evidenceUrl?: string; deductFoodCost?: boolean } = {},
 ) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
-  if ((opts.reason ?? '').trim().length < 3) {
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const reason = typeof options.reason === 'string' ? options.reason.trim() : '';
+  if (reason.length < 3) {
     return { success: false, error: 'Reason is required to force-close' };
   }
   try {
     const loaded = await loadOwnerReturn(orderId);
     if (!loaded.ok) return { success: false, error: loaded.error };
-    const { tenantId, ret } = loaded.ctx;
+    const { tenantId, order, ret } = loaded.ctx;
 
     if (ret.status !== 'pending') return { success: true };
 
@@ -2751,8 +2813,12 @@ export async function forceCloseReturn(
       return { success: false, error: `You can force-close after ${RETURN_FORCE_CLOSE_MINUTES} minutes` };
     }
 
-    const reason = (opts.reason ?? '').trim();
     const nowIso = new Date().toISOString();
+    let penalty = 0;
+    if (options.deductFoodCost === true) {
+      const capRaw = Number(order.cancellation_refund_amount);
+      penalty = Number.isFinite(capRaw) ? Math.max(0, capRaw) : 0;
+    }
     const { data: updated, error: updateError } = await supabaseAdmin
       .from('order_returns')
       .update({
@@ -2761,9 +2827,12 @@ export async function forceCloseReturn(
         confirmed_at: nowIso,
         force_closed_at: nowIso,
         force_close_reason: reason,
-        evidence_url: opts.evidenceUrl?.trim() || null,
-        penalty_amount: 0,
-        penalty_reason: null,
+        evidence_url:
+          typeof options.evidenceUrl === 'string' && options.evidenceUrl.trim()
+            ? options.evidenceUrl.trim()
+            : null,
+        penalty_amount: penalty,
+        penalty_reason: penalty > 0 ? `Force-closed without handback: ${reason}` : null,
       })
       .eq('order_id', orderId)
       .eq('restaurant_id', tenantId)
@@ -2771,6 +2840,10 @@ export async function forceCloseReturn(
       .select('id');
     if (updateError) return { success: false, error: updateError.message };
     if ((updated ?? []).length === 0) return { success: true };
+
+    if (penalty > 0 && ret.rider_id) {
+      await recordRiderReturnPenalty(ret.rider_id);
+    }
 
     // The deferred stage-3 refund was released only by the return resolution.
     // Let the recovery sweep retry if the provider call fails.
@@ -2798,6 +2871,15 @@ export async function forceCloseReturn(
 }
 
 const RETURN_PENALTY_SUSPEND_THRESHOLD = envInt('RETURN_PENALTY_SUSPEND_THRESHOLD', 3);
+
+async function recordRiderReturnPenalty(riderId: string): Promise<void> {
+  const current = await getRiderPenaltyCount(riderId);
+  await supabaseAdmin
+    .from('riders')
+    .update({ penalty_count: current + 1 })
+    .eq('id', riderId);
+  await enforcePenaltySuspension(riderId);
+}
 
 // ─── S3: COD policy, prepaid-only customers, unreachable resolution ─────────
 

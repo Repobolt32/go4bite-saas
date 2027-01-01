@@ -34,6 +34,7 @@ Classification:
 | `consume_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |
 | `consume_totp_step` | tenant-parameterized | `p_restaurant_id` required. |
 | `create_order_with_items` | tenant-parameterized | Current overload requires `p_restaurant_id` and persists `rider_earning`, `rider_base_pay`, `rider_return_pay`, `rider_peak_pay`; the 2-argument overload is revoked and refuses the call. |
+| `assign_order_friendly_id` | row-tenant | Trigger on `orders`; reads `NEW` and looks up the tenant's `restaurant_profile.order_prefix` and per-tenant/day `order_daily_counters` row. |
 | `create_rider_join_code` | tenant-parameterized | `p_restaurant_id` required. |
 | `db_now` | global | Clock utility with no table access. |
 | `deliver_order` | tenant-parameterized | Current overload requires `p_restaurant_id`; the older UUID/NUMERIC overloads are revoked. |

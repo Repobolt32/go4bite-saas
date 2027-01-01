@@ -79,15 +79,37 @@ const flushPromises = async () => {
   });
 };
 
+function isActiveOrdersUrl(url: string) {
+  const parsed = new URL(url, 'http://localhost');
+  return parsed.pathname === '/api/admin/orders' && !parsed.searchParams.has('view');
+}
+
 function callsFor(prefix: string) {
   return mocks.fetchMock.mock.calls.filter(([url]) => {
     const u = String(url);
-    if (prefix === '/api/admin/orders') {
-      return u === '/api/admin/orders' || u.startsWith('/api/admin/orders?');
-    }
+    if (prefix === '/api/admin/orders') return isActiveOrdersUrl(u);
     return u.startsWith(prefix);
   });
 }
+
+const EMPTY_CANCELLED_PAGE = {
+  orders: [],
+  linkedOrder: null,
+  highlightedId: null,
+  returns: {},
+  query: '',
+  page: 1,
+  nextPage: null,
+};
+
+const EMPTY_COMPLETED_PAGE = {
+  orders: [],
+  query: '',
+  start: '2026-12-10',
+  end: '2026-12-17',
+  page: 1,
+  nextPage: null,
+};
 
 function snapshotCalls() {
   return callsFor('/api/admin/dashboard-snapshot');
@@ -98,7 +120,14 @@ function penaltySnapshotCalls() {
 }
 
 const defaultSnapshotResponse = () =>
-  okWith({ orders: [], recommendations: [], lostBatchAlerts: [], pendingReturnIds: [], penaltyCandidates: [] });
+  okWith({
+    orders: [],
+    recommendations: [],
+    lostBatchAlerts: [],
+    pendingReturnIds: [],
+    penaltyCandidates: [],
+    cancelledFingerprint: 'fp-0',
+  });
 
 describe('OwnerDashboardClient advisory GET endpoints', () => {
   beforeEach(() => {
@@ -107,8 +136,14 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
     mocks.searchParams = new URLSearchParams();
     mocks.fetchMock.mockReset();
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (String(url).startsWith('/api/admin/dashboard-snapshot')) {
+      const u = String(url);
+      if (u.startsWith('/api/admin/dashboard-snapshot')) {
         return defaultSnapshotResponse();
+      }
+      if (u.startsWith('/api/admin/orders?')) {
+        const parsed = new URL(u, 'http://localhost');
+        if (parsed.searchParams.get('view') === 'cancelled') return okWith(EMPTY_CANCELLED_PAGE);
+        if (parsed.searchParams.get('view') === 'all') return okWith(EMPTY_COMPLETED_PAGE);
       }
       return okWith([]);
     });
@@ -175,7 +210,7 @@ describe('OwnerDashboardClient advisory GET endpoints', () => {
   it('preserves existing orders when the orders endpoint fails', async () => {
     const initial = toOrderRecord(makeOrder({ customer_name: 'Kept Customer' }));
     mocks.fetchMock.mockImplementation((url: string) => {
-      if (String(url).startsWith('/api/admin/orders')) {
+      if (isActiveOrdersUrl(String(url))) {
         return Promise.resolve({ ok: false, status: 500 });
       }
       if (String(url).startsWith('/api/admin/dashboard-snapshot')) {

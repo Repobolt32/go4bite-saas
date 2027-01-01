@@ -1,43 +1,70 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import OwnerDashboardClient from '@/components/owner/OwnerDashboardClient';
 import { toOrderRecord } from '@/types/orders';
-import { Database } from '@/types/database.types';
-import { sanitizeOrderSearchQuery, buildOrderSearchOrClause } from '@/lib/orderSearch';
+import { sanitizeOrderSearchQuery } from '@/lib/orderSearch';
 import { requireAdminSession } from '@/lib/adminGuard';
 import { getRequestTenant, type RequestTenant } from '@/lib/requestTenant';
+import { readOwnerOrders } from '@/lib/ownerOrdersRead';
+import {
+  createEmptyCancelledOrdersPage,
+  readCancelledOrders,
+  type CancelledOrdersPage,
+} from '@/lib/cancelledOrdersRead';
 import { Suspense } from 'react';
+import { RETURN_FORCE_CLOSE_MINUTES } from '@/lib/cancellation';
 
 export const dynamic = 'force-dynamic';
 
-async function fetchInitialOrders(
+async function loadOrdersPageData(
   requestTenant: RequestTenant,
-  tenantId: string | null,
   cleanQuery: string,
-): Promise<Database['public']['Tables']['orders']['Row'][]> {
-  // Owner reads are per tenant. A slug-routed dashboard only ever sees its own
-  // orders; an unresolvable slug renders an empty list rather than leaking.
-  if (requestTenant.kind === 'invalid') return [];
+  cleanCancelledQuery: string,
+  params: { page?: string; order?: string; orderId?: string },
+): Promise<{
+  orders: ReturnType<typeof toOrderRecord>[];
+  cancelled: CancelledOrdersPage;
+}> {
+  // Fail closed: an unresolvable slug renders empty lists rather than leaking.
+  if (requestTenant.kind === 'invalid') {
+    return { orders: [], cancelled: createEmptyCancelledOrdersPage(cleanCancelledQuery) };
+  }
+  const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
 
-  // Same clause the poll applies via getOrdersForOwner(): sanitized so
-  // commas/parens in the input can't corrupt the PostgREST .or() filter.
-  let queryBuilder = supabaseAdmin.from('orders').select('*');
-  if (tenantId) queryBuilder = queryBuilder.eq('restaurant_id', tenantId);
-  if (cleanQuery) {
-    queryBuilder = queryBuilder.or(buildOrderSearchOrClause(cleanQuery));
+  const [activeRes, cancelledRes] = await Promise.all([
+    readOwnerOrders(tenantId, { query: cleanQuery || undefined }),
+    readCancelledOrders(tenantId, {
+      query: cleanCancelledQuery || undefined,
+      page: params.page,
+      order: params.order,
+      orderId: params.orderId,
+    }),
+  ]);
+
+  if (cleanQuery && !activeRes.success) {
+    console.error('Search error:', activeRes.error);
   }
 
-  const { data, error } = await queryBuilder
-    .order('created_at', { ascending: false })
-    .limit(50);
-
-  if (cleanQuery && error) console.error('Search error:', error);
-  return data || [];
+  return {
+    orders: (activeRes.success ? activeRes.data ?? [] : []).map(toOrderRecord),
+    cancelled: cancelledRes.success
+      ? cancelledRes.data
+      : createEmptyCancelledOrdersPage(cleanCancelledQuery),
+  };
 }
 
 export default async function AdminOrdersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    cancelled_q?: string;
+    view?: string;
+    order?: string;
+    orderId?: string;
+    page?: string;
+    start?: string;
+    end?: string;
+  }>;
 }) {
   await requireAdminSession();
 
@@ -45,9 +72,10 @@ export default async function AdminOrdersPage({
   // Sanitize up-front: a query of only delimiters (e.g. "((") falls back to
   // the unfiltered list instead of a match-all ilike.%% clause.
   const cleanQuery = sanitizeOrderSearchQuery(params.q);
+  const cleanCancelledQuery = sanitizeOrderSearchQuery(params.cancelled_q);
 
   // Spec D1: canonical delivery toggle lives in app_settings. Start it
-  // concurrently with tenant resolution and the orders query after auth.
+  // concurrently with tenant resolution and the orders/cancelled reads after auth.
   const appSettingsPromise = Promise.resolve(
     supabaseAdmin
       .from('app_settings')
@@ -57,13 +85,12 @@ export default async function AdminOrdersPage({
   ).catch(() => undefined);
 
   const requestTenant = await getRequestTenant();
-  const tenantId = requestTenant.kind === 'path' ? requestTenant.tenant.id : null;
+  const dataPromise = loadOrdersPageData(requestTenant, cleanQuery, cleanCancelledQuery, params).catch(
+    () => ({ orders: [], cancelled: createEmptyCancelledOrdersPage(cleanCancelledQuery) }),
+  );
 
-  const initialOrdersPromise = fetchInitialOrders(requestTenant, tenantId, cleanQuery);
-  initialOrdersPromise.catch(() => undefined);
-
-  const initialOrders = await initialOrdersPromise;
-  const appSettingsResult = await appSettingsPromise;
+  const [{ orders: initialOrders, cancelled: initialCancelledData }, appSettingsResult] =
+    await Promise.all([dataPromise, appSettingsPromise]);
 
   const onlineStatus = appSettingsResult?.data?.delivery_enabled ?? true;
 
@@ -72,8 +99,10 @@ export default async function AdminOrdersPage({
       {/* Suspense boundary: OwnerDashboardClient reads ?q= via useSearchParams */}
       <Suspense>
         <OwnerDashboardClient
-          initialOrders={(initialOrders ?? []).map(toOrderRecord)}
+          initialOrders={initialOrders}
           initialOnlineStatus={onlineStatus}
+          initialCancelledData={initialCancelledData}
+          returnForceCloseMinutes={RETURN_FORCE_CLOSE_MINUTES}
         />
       </Suspense>
     </div>
