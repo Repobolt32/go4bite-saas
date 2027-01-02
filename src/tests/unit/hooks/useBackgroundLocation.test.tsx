@@ -248,6 +248,115 @@ describe('useBackgroundLocation', () => {
     expect(result.current.geoError).toBeNull();
   });
 
+  it('S3: native startTracking params carry the 60 s stationary heartbeat alongside the unchanged moving cadence', async () => {
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+
+    renderHook(() => useBackgroundLocation('rider-123', true, undefined, 'token-1'));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    expect(mockStartTracking).toHaveBeenCalledTimes(1);
+    // Parameter-selection contract: heartbeat present for the stationary case,
+    // while the moving cadence keeps its exact 10 s interval + 25 m gate.
+    expect(mockStartTracking).toHaveBeenCalledWith(
+      expect.objectContaining({
+        token: 'token-1',
+        url: expect.stringMatching(/^https?:\/\//),
+        intervalMillis: 10000,
+        distanceFilterMeters: 25,
+        stationaryHeartbeatMillis: 60000,
+      })
+    );
+  });
+
+  it('S3: a token refresh re-applies tracking params that still carry the stationary heartbeat', async () => {
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+
+    const { rerender } = renderHook(
+      ({ token }: { token?: string }) => useBackgroundLocation('rider-123', true, undefined, token),
+      { initialProps: { token: 'token-1' } }
+    );
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(mockStartTracking).toHaveBeenCalledTimes(1);
+
+    // The service re-applies params in place on a token refresh — the
+    // heartbeat must survive that re-apply, not just the initial start.
+    await act(async () => { rerender({ token: 'token-2' }); });
+
+    expect(mockStartTracking).toHaveBeenCalledTimes(2);
+    expect(mockStartTracking).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        token: 'token-2',
+        intervalMillis: 10000,
+        distanceFilterMeters: 25,
+        stationaryHeartbeatMillis: 60000,
+      })
+    );
+  });
+
+  it('S3: web path keeps browser watchPosition and never starts the native heartbeat service', async () => {
+    delete (window as Record<string, unknown>).Capacitor;
+    const watchMock = vi.fn().mockReturnValue(444);
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: {
+        watchPosition: watchMock,
+        clearWatch: vi.fn(),
+        getCurrentPosition: vi.fn(),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+
+    const { unmount } = renderHook(() => useBackgroundLocation('rider-123', true, undefined, 'token-1'));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    expect(watchMock).toHaveBeenCalled();
+    // Heartbeat is a native-service concern; web keeps its own watch cadence.
+    expect(mockStartTracking).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('S3: web one-shot visibility refresh still uploads the current fix', async () => {
+    delete (window as Record<string, unknown>).Capacitor;
+    const getCurrentPosition = vi.fn().mockImplementation((success: PositionCallback) => {
+      success({ coords: { latitude: 24.8, longitude: 85.0 } } as GeolocationPosition);
+    });
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: {
+        watchPosition: vi.fn().mockReturnValue(445),
+        clearWatch: vi.fn(),
+        getCurrentPosition,
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+    const { updateLocation } = await import('@/app/actions/riderActions');
+    const mockUpdateLocation = vi.mocked(updateLocation);
+
+    const { unmount } = renderHook(() => useBackgroundLocation('rider-123', true, undefined, 'token-1'));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    await act(async () => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(getCurrentPosition).toHaveBeenCalled();
+    expect(mockUpdateLocation).toHaveBeenCalledWith('token-1', 'rider-123', 24.8, 85.0);
+    unmount();
+  });
+
   it('should not call updateLocation on the native path (service uploads itself)', async () => {
     const { updateLocation } = await import('@/app/actions/riderActions');
     (updateLocation as unknown as ReturnType<typeof vi.fn>).mockClear();
@@ -695,5 +804,80 @@ describe('useBackgroundLocation', () => {
 
     expect(onLocationErrorMock).not.toHaveBeenCalled();
   });
-});
 
+  // ─── lastFixAt (S2 / issue #7: freshness source for the Deliver tap) ──
+  it('records lastFixAt when a native locationUpdate fix arrives', async () => {
+    let updateListener: ((data: { lat: number; lng: number }) => void) | undefined;
+    mockAddListener.mockImplementation((event: string, cb: typeof updateListener) => {
+      if (event === 'locationUpdate') updateListener = cb;
+      return Promise.resolve(undefined);
+    });
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+    const { result } = renderHook(() => useBackgroundLocation('rider-123', true));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(updateListener).toBeDefined();
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(123_456);
+    await act(async () => { updateListener!({ lat: 12.97, lng: 77.59 }); });
+    nowSpy.mockRestore();
+
+    expect(result.current.lastFixAt).toBe(123_456);
+    expect(result.current.lastLat).toBe(12.97);
+    expect(result.current.lastLng).toBe(77.59);
+  });
+
+  it('records lastFixAt when a web watcher fix arrives', async () => {
+    delete (window as Record<string, unknown>).Capacitor;
+
+    let watchCallback: ((pos: GeolocationPosition) => void) | undefined;
+    const watchMock = vi.fn().mockImplementation((success: typeof watchCallback) => {
+      watchCallback = success;
+      return 456;
+    });
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: { watchPosition: watchMock, clearWatch: vi.fn(), getCurrentPosition: vi.fn() },
+      configurable: true,
+    });
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+    const { result } = renderHook(() => useBackgroundLocation('rider-123', true));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(watchCallback).toBeDefined();
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(234_567);
+    await act(async () => { watchCallback!({ coords: { latitude: 12.34, longitude: 56.78 } }); });
+    nowSpy.mockRestore();
+
+    expect(result.current.lastFixAt).toBe(234_567);
+  });
+
+  it('records lastFixAt when a one-shot getCurrentPosition resolves', async () => {
+    delete (window as Record<string, unknown>).Capacitor;
+    const getCurrentMock = vi.fn().mockImplementation((ok: (pos: GeolocationPosition) => void) => {
+      ok({ coords: { latitude: 24.79, longitude: 85.01 } } as GeolocationPosition);
+    });
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: { watchPosition: vi.fn(() => 1), clearWatch: vi.fn(), getCurrentPosition: getCurrentMock },
+      configurable: true,
+    });
+
+    const { useBackgroundLocation } = await import('@/hooks/useBackgroundLocation');
+    const { result } = renderHook(() => useBackgroundLocation('rider-123', true));
+
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1); });
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(345_678);
+    await act(async () => { await result.current.getCurrentPosition(); });
+    nowSpy.mockRestore();
+
+    expect(result.current.lastFixAt).toBe(345_678);
+    expect(result.current.lastLat).toBe(24.79);
+    expect(result.current.lastLng).toBe(85.01);
+  });
+});

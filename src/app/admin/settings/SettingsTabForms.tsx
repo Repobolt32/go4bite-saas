@@ -51,15 +51,17 @@ export default function SettingsTabForms({
   activeTab,
   coords,
   mapsApiKey,
+  tenantSlug,
 }: {
   activeTab: SettingsTab;
   coords: { lat: number; lng: number } | null;
   mapsApiKey?: string;
+  tenantSlug?: string;
 }) {
   if (activeTab === 'info') {
     return (
       <>
-        <RestaurantInfoForm />
+        <RestaurantInfoForm tenantSlug={tenantSlug} />
         <LocationSettingsForm initial={coords} apiKey={mapsApiKey} />
       </>
     );

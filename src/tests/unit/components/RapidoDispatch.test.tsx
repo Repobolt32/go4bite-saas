@@ -1,6 +1,6 @@
 import React from 'react';
 import { restaurant } from '../../../../config/restaurant';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
@@ -28,7 +28,6 @@ vi.mock('@/app/actions/ownerActions', () => ({
 }));
 
 import RapidoDispatch, {
-  buildCustomerWaUrl,
   buildSelfWaUrl,
   buildTrackingWaUrl,
   buildMapsUrl,
@@ -85,16 +84,6 @@ describe('RapidoDispatch URL Builders [C2.3]', () => {
     expect(url).toBe('https://maps.google.com/?q=12.9716,77.5946');
   });
 
-  it('buildCustomerWaUrl builds encoded wa.me url with customer greeting', () => {
-    const phone = '9876543210';
-    const url = buildCustomerWaUrl(phone, 'Jane Doe');
-    expect(url).toContain(`https://wa.me/91${phone}?text=`);
-
-    const rawText = decodeURIComponent(url.split('text=')[1]);
-    expect(rawText).toBe(
-      `Hi Jane Doe! 🍱 Your ${restaurant.name} order is confirmed and on its way. We'll send you the delivery tracking link shortly!`
-    );
-  });
 
   it('buildSelfWaUrl includes coords and maps link when lat and lng are present', () => {
     const url = buildSelfWaUrl(
@@ -196,11 +185,12 @@ describe('RapidoDispatch Component [C2.3, C2.4, C2.5, C2.6, #147]', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     process.env.NEXT_PUBLIC_OWNER_WA_NUMBER = originalEnv;
   });
 
-  it('opens a single Rapido panel, mints QR with expiry countdown, and preserves WhatsApp tools', async () => {
+  it('opens a single Rapido panel, mints QR with expiry countdown, and preserves owner WhatsApp tools', async () => {
     const props = baseProps({ orderStatus: 'preparing' });
     render(<RapidoDispatch {...props} />);
 
@@ -221,8 +211,8 @@ describe('RapidoDispatch Component [C2.3, C2.4, C2.5, C2.6, #147]', () => {
     );
     expect(screen.getByTestId('rapido-qr-expiry')).toHaveTextContent(/\d{2}:\d{2}/);
 
-    // WhatsApp tools remain inside the expanded panel
-    expect(screen.getByRole('link', { name: /Msg Customer/i })).toBeInTheDocument();
+    // Owner-side WhatsApp tools remain; the customer WhatsApp shortcut is gone.
+    expect(screen.queryByRole('link', { name: /Msg Customer/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Get Address/i })).toBeInTheDocument();
   });
 
@@ -232,7 +222,8 @@ describe('RapidoDispatch Component [C2.3, C2.4, C2.5, C2.6, #147]', () => {
     await screen.findByTestId('rapido-drop-qr');
 
     const links = screen.getAllByRole('link');
-    expect(links.length).toBeGreaterThanOrEqual(2);
+    expect(links.length).toBeGreaterThanOrEqual(1);
+    expect(links.some((link) => /wa\.me\//.test(link.getAttribute('href') || ''))).toBe(true);
 
     links.forEach((link) => {
       expect(link).toHaveAttribute('target', '_blank');
@@ -459,8 +450,8 @@ describe('RapidoDispatch Component [C2.3, C2.4, C2.5, C2.6, #147]', () => {
     expect(screen.queryByRole('button', { name: /^Dispatched$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Unbook$/i })).not.toBeInTheDocument();
 
-    // WhatsApp tools remain accessible
-    expect(screen.getByRole('link', { name: /Msg Customer/i })).toBeInTheDocument();
+    // Owner-side WhatsApp tools remain accessible; customer shortcut is removed.
+    expect(screen.queryByRole('link', { name: /Msg Customer/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Get Address/i })).toBeInTheDocument();
   });
 });
@@ -526,7 +517,7 @@ describe('OrderCard RapidoDispatch Render Gate [#147]', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
 
     expect(await screen.findByTestId('rapido-drop-qr')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Msg Customer/i })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Msg Customer/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Get Address/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Book$/i }));

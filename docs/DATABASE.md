@@ -123,3 +123,34 @@ RLS history and intent are documented in [20260906000001_enable_menu_rls.sql](..
 | [src/types/payment.ts](../src/types/payment.ts) | Order/payment status unions and Razorpay shapes |
 
 Use [`src/types/database.types.ts`](../src/types/database.types.ts) for generated table and RPC types.
+
+## Customer-unavailable journey (#214)
+
+The single customer-unavailable authority is the evolved
+`order_unreachable_reports` row (no parallel case table):
+
+- `orders.customer_arrival_at/lat/lng` — DB-clock arrival proof (≤60 s old
+  rider location, ≤200 m from delivery point), written by
+  `record_customer_arrival(p_restaurant_id, p_order_id, p_rider_id)`.
+- `order_unreachable_call_attempts` — per-order call-attempt ledger
+  (`sequence`, `attempted_at`, rider, optional report link), written by
+  `record_customer_call_attempt(...)`.
+- `order_unreachable_reports.wait_started_at/wait_expires_at` — explicit
+  7-minute DB-clock wait (CHECK expires = started + 7 minutes; previously the
+  implicit 5-minute `cancel_due_at` protocol). `start_customer_unavailable_wait`
+  requires arrival + ≥1 call attempt and returns the existing case on repeat.
+- `declared_at`, `outcome` (`customer_unavailable` | `delivered` | `cancelled`),
+  evidence/dispute columns and `return_id` prepare #216/#217 without changing
+  the authority. A terminal order update (`delivered`/`cancelled`) auto-closes
+  an open case (`owner_resolved` + `outcome`) with no money movement.
+- `get_customer_unavailable_case(p_restaurant_id, p_order_id)` is the
+  tenant-scoped read used by the rider dashboard and tracker.
+
+All RPCs take `p_restaurant_id` first and assert the active rider membership;
+`deliver_order` now also enforces DB-clock location proof (≤60 s, ≤200 m)
+unless an audited owner override is supplied. The `unreachable-sla` cron
+sweep no longer auto-cancels by elapsed time; it only closes stale reports
+whose order is no longer out for delivery. Legacy `open_unreachable_report`
+uses the same 7-minute wait. 5 → 7 minutes is also reflected in
+`UNREACHABLE_WAIT_MINUTES` / `CUSTOMER_UNAVAILABLE_WAIT_MINUTES` and rider
+copy.

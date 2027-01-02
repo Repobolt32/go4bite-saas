@@ -1489,6 +1489,12 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
         [b1Rider, tA],
       );
       await client.query(
+        `UPDATE public.riders
+            SET current_location = '{"lat": 24.79, "lng": 85.01}'::jsonb, location_updated_at = now()
+          WHERE id = $1`,
+        [b1Rider],
+      );
+      await client.query(
         `UPDATE public.orders
             SET rider_id = $2, order_status = 'out_for_delivery', pickup_otp_verified_at = now(), delivery_code_required = false
           WHERE id = $1`,
@@ -1645,8 +1651,8 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
       expect(Number(settledRowA.rows[0]?.delivered_peak_pay)).toBe(0);
       expect(Number(settledRowA.rows[0]?.total_amount)).toBe(66);
 
-      // 4. Re-settling the same (tenant, rider, week_start) updates snapshots & applies delta only,
-      //    while clamping negative component arguments to 0 and allowing negative net total_amount.
+      // 4. Re-settling the same (tenant, rider, week_start) updates snapshots & applies cash delta only,
+      //    clamping negative component arguments to 0; negative net carries as debt instead of cash.
       await client.query('SET ROLE service_role');
       try {
         const secondDelta = await client.query<{ delta: string }>(settleSql, [
@@ -1663,7 +1669,7 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
           -5,
           null,
         ]);
-        expect(Number(secondDelta.rows[0]?.delta)).toBe(-76);
+        expect(Number(secondDelta.rows[0]?.delta)).toBe(-66);
       } finally {
         await client.query('RESET ROLE');
       }
@@ -1682,7 +1688,7 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
       expect(Number(updatedRowA.rows[0]?.delivered_base_pay)).toBe(80);
       expect(Number(updatedRowA.rows[0]?.delivered_return_pay)).toBe(0);
       expect(Number(updatedRowA.rows[0]?.delivered_peak_pay)).toBe(0);
-      expect(Number(updatedRowA.rows[0]?.total_amount)).toBe(-10);
+      expect(Number(updatedRowA.rows[0]?.total_amount)).toBe(0); // cash paid never negative; penalty/debt carry-forward covered in penaltyCarryForward.test.ts
 
       // 5. Same rider+week at tenant B stays isolated and credits riders.total_settled cleanly.
       await client.query('SET ROLE service_role');
@@ -1710,7 +1716,7 @@ describe('HUNT-021 — fresh-DB bootstrap', () => {
         'SELECT total_settled FROM public.riders WHERE id = $1',
         [b1Rider],
       );
-      expect(Number(riderSettledTotal.rows[0]?.total_settled)).toBe(40); // -10 + 50
+      expect(Number(riderSettledTotal.rows[0]?.total_settled)).toBe(50); // 66 cash - 66 cash + 50 cash; penalty carried as debt
 
       // 6. Legacy settlement rows with NULL components stay NULL (no historical backfill).
       await client.query(

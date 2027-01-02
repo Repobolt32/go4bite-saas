@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   mockChannel: vi.fn(),
@@ -167,6 +167,7 @@ describe('OwnerDashboardClient', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.unstubAllGlobals();
   });
 
@@ -275,13 +276,11 @@ describe('OwnerDashboardClient', () => {
       expect(mocks.ownerConfirmDelivery).toHaveBeenCalledWith(overrideOrderId, 'rider stuck at door');
     });
 
-    it('marks the order delivered with audit fields and calls the action with the trimmed reason', async () => {
+    it('calls the action with the trimmed reason and removes the delivered order from the active board', async () => {
       vi.mocked(window.prompt).mockReturnValueOnce('  rider stuck at door  ');
-      renderDashboard(dispatchedOrder(), [overrideOrderId]);
+      renderDashboard();
 
-      // After the initial poll the order is also rendered in Food Returns, so
-      // its delivered state stays observable after it leaves the dispatched list.
-      fireEvent.click((await screen.findAllByRole('button', { name: /Override/i }))[0]);
+      fireEvent.click(await screen.findByRole('button', { name: /Override/i }));
 
       await waitFor(() =>
         expect(mocks.ownerConfirmDelivery).toHaveBeenCalledWith(
@@ -290,11 +289,11 @@ describe('OwnerDashboardClient', () => {
         )
       );
 
-      const badge = await screen.findByText(/Owner override/i);
-      expect(badge).toHaveAttribute('title', 'rider stuck at door');
-      expect(badge.textContent).toContain('rider stuck at door');
-      expect(screen.queryByText(/Out for Delivery \(\d+\)/)).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Override/i })).not.toBeInTheDocument();
+      // Delivered orders leave the active board (the All Orders log owns them).
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /Override/i })).not.toBeInTheDocument()
+      );
+      expect(screen.queryByText(/Owner override/i)).not.toBeInTheDocument();
     });
   });
 

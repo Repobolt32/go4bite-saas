@@ -34,6 +34,7 @@ Classification:
 | `consume_recovery_otp` | tenant-parameterized | `p_restaurant_id` required. |
 | `consume_totp_step` | tenant-parameterized | `p_restaurant_id` required. |
 | `create_order_with_items` | tenant-parameterized | Current overload requires `p_restaurant_id` and persists `rider_earning`, `rider_base_pay`, `rider_return_pay`, `rider_peak_pay`; the 2-argument overload is revoked and refuses the call. |
+| `assign_order_friendly_id` | row-tenant | Trigger on `orders`; reads `NEW` and looks up the tenant's `restaurant_profile.order_prefix` and per-tenant/day `order_daily_counters` row. |
 | `create_rider_join_code` | tenant-parameterized | `p_restaurant_id` required. |
 | `db_now` | global | Clock utility with no table access. |
 | `deliver_order` | tenant-parameterized | Current overload requires `p_restaurant_id`; the older UUID/NUMERIC overloads are revoked. |
@@ -65,12 +66,37 @@ Classification:
 | `reject_rapido_rider_assign` | row-tenant | Trigger on `orders`; reads `NEW` only. |
 | `resolve_customer_unreachable` | tenant-parameterized | `p_restaurant_id` required; strips `rider_return_pay` and `rider_peak_pay` to 0 on stage-3 unreachable cancel while keeping `rider_base_pay` (or legacy `rider_earning`). |
 | `set_rider_location_updated_at` | row-tenant | Trigger on `riders`; reads `OLD`/`NEW` only. |
-| `settle_rider_week` | tenant-parameterized | Current 12-argument overload requires `p_restaurant_id` and persists `delivered_base_pay`, `delivered_return_pay`, `delivered_peak_pay`; the 9-argument overload is revoked/dropped and the 8-argument overload is revoked. |
+| `settle_rider_week` | tenant-parameterized | Current 12-argument overload requires `p_restaurant_id`; persists `delivered_base_pay`, `delivered_return_pay`, `delivered_peak_pay`; applies unapplied tenant penalties once across all weeks, marks `order_returns.penalty_applied_*`, floors cash paid at `max(0, net)`, and carries unabsorbed penalty in tenant-keyed `rider_debt_balances` (per `(restaurant_id, rider_id)`). The 9-argument overload is revoked/dropped and the 8-argument overload is revoked. |
 | `trigger_enqueue_whatsapp_confirmation` | row-tenant | Trigger on `orders`; enqueues for `NEW` only. |
 | `upsert_customer_from_order` | row-tenant | Trigger on `orders`; upserts the `(restaurant_id, phone)` customer of `NEW`. |
 | `verify_delivery_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
 | `verify_pickup_code` | tenant-parameterized | Current overload requires `p_restaurant_id`; the legacy overload is revoked. |
-
+| `accept_second_order_batch_v2` | tenant-parameterized | Ticket #202: `p_restaurant_id` required first arg; every order, batch, rejection and payout-settings lookup carries `restaurant_id = p_restaurant_id`, rider must be an active member at the tenant, and capacity counts only `(restaurant_id, rider_id)`. Ticket #205: reads per-tenant `restaurant_settings_v2.batching_enabled` under the existing `FOR SHARE` tenant settings-row lock (missing row = enabled) and refuses `batching_disabled` before any writes. Execute granted to `service_role` only. |
+| `close_customer_unavailable_case_on_terminal` | row-tenant | #214 AFTER trigger on `orders`; closes open cases for `NEW.id`/`NEW.restaurant_id` only. |
+| `get_customer_unavailable_case` | tenant-parameterized | #214 `p_restaurant_id` required; reads the order's report, call attempts, and alert row scoped to that tenant. |
+| `record_customer_arrival` | tenant-parameterized | #214 `p_restaurant_id` required; locks the tenant order, asserts assigned rider + active membership, pickup proof, DB-clock 60s/0.2km arrival. |
+| `record_customer_call_attempt` | tenant-parameterized | #214 `p_restaurant_id` required; appends the per-order call-attempt ledger row and mirrors legacy report timestamps. |
+| `start_customer_unavailable_wait` | tenant-parameterized | #214 `p_restaurant_id` required; one idempotent 7-minute DB-clocked wait on `order_unreachable_reports` and exception-safe urgent alert enqueue. |
+| `attach_customer_unavailable_evidence` | tenant-parameterized | #216 `p_restaurant_id` required; locks the tenant order + latest wait case, asserts assigned rider/membership, DB-clock wait elapsed, content type/size and tenant/order/case-prefixed path before storing evidence metadata. |
+| `list_expired_customer_unavailable_evidence` | tenant-parameterized | #216 `p_restaurant_id` required; lists closed, resolved, undisputed evidence cases whose 7-day post-resolution (or post-dispute-close) DB clock has elapsed. |
+| `mark_customer_unavailable_evidence_purged` | tenant-parameterized | #216 `p_restaurant_id` required; clears the evidence path only when the case is still eligible (no open dispute, clock elapsed) and the path still matches. |
+| `set_customer_unavailable_dispute` | tenant-parameterized | #216 `p_restaurant_id` required; locks the latest wait case on the tenant order and opens/closes the owner dispute, resetting the retention clock on close. |
+| `cancel_order_batch_cleanup` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; target order, all same-batch member lookups/locks/updates, batch lock/delete, and survivor lookup carry `restaurant_id = p_restaurant_id`. Execute granted to `service_role` only. |
+| `cancel_order_batch_cleanup_v2` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; expected-survivor snapshot and tenant `restaurant_settings_v2` payout snapshot are compared under lock; every order/batch read, lock, update, and delete is tenant-filtered. Execute granted to `service_role` only. |
+| `dispatch_order_pickup` | tenant-parameterized | Ticket #203 per-parcel wrapper: delegates to `dispatch_order_pickup_v2` with `p_restaurant_id`; legacy batch-wide `dispatch_pickup_order` stays until retirement. Execute granted to `service_role` only. |
+| `dispatch_order_pickup_v2` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; locks only tenant-owned seed order + batch members, normalizes invalid pre-pickup batches through tenant-scoped normalize, sets `manual_dispatch_by`, and updates/closes only the requested parcel. Execute granted to `service_role` only. |
+| `normalize_invalid_prepickup_batch` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; boolean wrapper over `normalize_invalid_prepickup_batch_v2`. Execute granted to `service_role` only. |
+| `normalize_invalid_prepickup_batch_v2` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; locks tenant batch members/batch row, verifies expected survivor + tenant payout snapshots under lock, and only updates/deletes tenant-filtered rows. Execute granted to `service_role` only. |
+| `report_pickup_issue` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; target order, batch members, pickup codes, batch lock/delete, and survivor updates are tenant-filtered; locks selected rider row + per-rider advisory lock. Execute granted to `service_role` only. |
+| `report_pickup_issue_v2` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; hardening body with expected-survivor and tenant payout snapshots under lock; all order/batch/pickup-code queries and updates are tenant-filtered. Execute granted to `service_role` only. |
+| `verify_order_pickup_code` | tenant-parameterized | Ticket #203 per-parcel wrapper: delegates to `verify_order_pickup_code_v2` with `p_restaurant_id`; legacy batch-wide `verify_pickup_code` stays until retirement. Execute granted to `service_role` only. |
+| `verify_order_pickup_code_v2` | tenant-parameterized | Ticket #203: `p_restaurant_id` required first arg; requires active rider membership at the tenant, locks only tenant-owned seed order + batch members, normalizes invalid pre-pickup batches through tenant-scoped normalize, and updates/closes only the requested parcel. Execute granted to `service_role` only. |
 Related non-`SECURITY DEFINER` guard: `enforce_rider_active_cap()` is a plain
 BEFORE trigger on `orders`. S4-09 scopes its count to
-`restaurant_id = NEW.restaurant_id`, so the max-2 active cap is per restaurant.
+`restaurant_id = NEW.restaurant_id`, so the active-order cap is per restaurant.
+Ticket #205 makes it switch-aware: it takes the per-rider advisory lock, reads
+`restaurant_settings_v2.batching_enabled` for `NEW.restaurant_id` under `FOR
+SHARE` (missing row = enabled), applies cap 1 when off / 2 when on, and runs
+only on assignment transitions (non-null rider on INSERT or rider_id changing
+to non-null on UPDATE), so status-only updates and grandfathered pairs are not
+refused. Function stays `SECURITY INVOKER` with `search_path = public`.

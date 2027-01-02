@@ -1,11 +1,12 @@
 import { requireAdminSession } from '@/lib/adminGuard';
 import { supabase } from '@/lib/supabase';
-import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import MenuManagementClient from '@/components/admin/MenuManagementClient';
 import { getDishRatingBreakdown } from '@/app/actions/ratingActions';
 import { CategoryData, MenuItem } from '@/types/menu';
 
 export const dynamic = 'force-dynamic';
+
+const DEFAULT_RATING_THRESHOLD = 3;
 
 export default async function AdminMenuPage() {
   await requireAdminSession();
@@ -14,12 +15,10 @@ export default async function AdminMenuPage() {
     { data: menuItems, error: menuError },
     { data: categories, error: catError },
     breakdown,
-    { data: settings },
   ] = await Promise.all([
     supabase.from('menu_items').select('id, name, price, category_id, image_url, description, tags, is_available, is_veg').order('name', { ascending: true }),
     supabase.from('categories').select('id, name, display_order, is_active').order('display_order', { ascending: true }),
     getDishRatingBreakdown(),
-    supabaseAdmin.from('app_settings').select('rating_display_threshold').eq('id', 'global').maybeSingle(),
   ]);
 
   if (menuError || catError) {
@@ -48,6 +47,10 @@ export default async function AdminMenuPage() {
     tags: Array.isArray(item.tags) ? item.tags : [],
   })) as MenuItem[];
 
+  const ratingThreshold = breakdown.success
+    ? (breakdown.threshold ?? DEFAULT_RATING_THRESHOLD)
+    : DEFAULT_RATING_THRESHOLD;
+
   return (
     <div className="space-y-8">
       <div>
@@ -55,8 +58,8 @@ export default async function AdminMenuPage() {
         <p className="text-slate-500 font-medium tracking-wide">Sync your inventory and adjust pricing details.</p>
       </div>
 
-      <MenuManagementClient 
-        initialItems={mappedItems} 
+      <MenuManagementClient
+        initialItems={mappedItems}
         categories={
           (categories ?? []).map((category): CategoryData => ({
             id: category.id,
@@ -66,7 +69,7 @@ export default async function AdminMenuPage() {
           }))
         }
         ratingBreakdown={breakdown.success ? breakdown.data ?? [] : []}
-        ratingThreshold={Number(settings?.rating_display_threshold ?? 3)}
+        ratingThreshold={ratingThreshold}
       />
     </div>
   );

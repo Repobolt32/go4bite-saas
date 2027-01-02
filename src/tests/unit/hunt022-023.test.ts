@@ -169,6 +169,8 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
       min_order_amount: 150,
       open_time: '09:00:00',
       close_time: '21:30:00',
+      batching_enabled: true,
+      batchingEnabled: true,
     });
   });
 
@@ -211,16 +213,15 @@ describe('HUNT-022 — Operational reads callable without a gate', () => {
 });
 
 describe('HUNT-023 — Runtime env docs + error observability drift', () => {
-  it('.env.example documents TRUST_PROXY, NEXT_PUBLIC_GRACE_PERIOD_MS, NEXT_PUBLIC_APP_BUILD_ID, E2E_ALLOWED', () => {
+  it('.env.example documents TRUST_PROXY, NEXT_PUBLIC_APP_BUILD_ID, E2E_ALLOWED and drops the stale grace-period override', () => {
     const envExamplePath = path.resolve(process.cwd(), '.env.example');
     const content = fs.readFileSync(envExamplePath, 'utf-8');
     expect(content).toContain('TRUST_PROXY');
-    expect(content).toContain('NEXT_PUBLIC_GRACE_PERIOD_MS');
     expect(content).toContain('NEXT_PUBLIC_APP_BUILD_ID');
     expect(content).toContain('E2E_ALLOWED');
     // Ensure they have safe placeholders, not empty or real secrets
     expect(content).toMatch(/TRUST_PROXY\s*=\s*(false|0|true|1)/);
-    expect(content).toMatch(/NEXT_PUBLIC_GRACE_PERIOD_MS\s*=\s*\d+/);
+    expect(content).not.toContain('NEXT_PUBLIC_GRACE_PERIOD_MS');
     expect(content).toMatch(/NEXT_PUBLIC_APP_BUILD_ID\s*=\s*\S+/);
     expect(content).toMatch(/^E2E_ALLOWED\s*=\s*false$/m);
     // No real secret values should appear

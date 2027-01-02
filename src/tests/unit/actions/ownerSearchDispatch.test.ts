@@ -47,6 +47,12 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: vi.fn().mockResolvedValue(null),
 }));
 
+vi.mock('@/lib/batchDissolution', () => ({
+  dissolveBatchForOrder: vi.fn(async () => ({ success: true })),
+  isInvalidPrePickupBatch: vi.fn(async () => false),
+  soloMetricsForInvalidPrePickupBatch: vi.fn(async () => null),
+}));
+
 import {
   getOrdersForOwner,
   dispatchOrder,
@@ -85,6 +91,16 @@ function singleRow(data: unknown) {
   };
 }
 
+function orderRow(data: unknown) {
+  return {
+    select: () => ({
+      eq: () => ({
+        eq: () => ({ maybeSingle: () => Promise.resolve({ data, error: null }) }),
+      }),
+    }),
+  };
+}
+
 describe('getOrdersForOwner query filter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -94,7 +110,9 @@ describe('getOrdersForOwner query filter', () => {
   it('should apply the sanitized .or() clause when a query is given', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({
+        in: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      }),
     });
 
     const result = await getOrdersForOwner(undefined, '999 ,(744');
@@ -108,7 +126,9 @@ describe('getOrdersForOwner query filter', () => {
   it('should not add any .or() clause without a query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({
+        in: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      }),
     });
 
     await getOrdersForOwner();
@@ -118,7 +138,9 @@ describe('getOrdersForOwner query filter', () => {
   it('should keep the status filter working alongside the query', async () => {
     const captured: { orClause?: string; eqArgs: unknown[][] } = { eqArgs: [] };
     mocks.mockFrom.mockReturnValue({
-      select: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      select: () => ({
+        in: () => ({ is: () => ({ order: () => ({ limit: () => listTerminal(captured) }) }) }),
+      }),
     });
 
     await getOrdersForOwner('ready', '999');
@@ -133,10 +155,10 @@ describe('dispatchOrder offline refusal', () => {
     mocks.mockVerifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin' } });
   });
 
-  function mockOrderAndRider(orderRow: unknown, riderRow: unknown) {
+  function mockOrderAndRider(orderData: unknown, riderRow: unknown) {
     mocks.mockFrom.mockImplementation((table: string) => {
       if (table === 'riders') return singleRow(riderRow);
-      return singleRow(orderRow);
+      return orderRow(orderData);
     });
   }
 
@@ -169,33 +191,25 @@ describe('dispatchOrder offline refusal', () => {
   it('should still allow a SOLO dispatch for an offline rider (documented asymmetry: E4 guards batched trips only)', async () => {
     mocks.mockFrom.mockImplementation((table: string) => {
       if (table === 'orders') {
-        return {
-          select: () => ({
-            eq: () => ({
-              single: () =>
-                Promise.resolve({
-                  data: {
-                    id: ORDER_ID,
-                    order_status: 'ready',
-                    rider_id: RIDER_ID,
-                    batch_id: null,
-                    restaurant_id: TENANT_ID,
-                  },
-                  error: null,
-                }),
-            }),
-          }),
-        } as unknown as ReturnType<typeof mocks.mockFrom>;
+        return orderRow({
+          id: ORDER_ID,
+          order_status: 'ready',
+          rider_id: RIDER_ID,
+          batch_id: null,
+          restaurant_id: TENANT_ID,
+        }) as unknown as ReturnType<typeof mocks.mockFrom>;
       }
       if (table === 'order_pickup_codes') {
         return {
           select: () => ({
             eq: () => ({
-              maybeSingle: () =>
-                Promise.resolve({
-                  data: { order_id: ORDER_ID },
-                  error: null,
-                }),
+              eq: () => ({
+                maybeSingle: () =>
+                  Promise.resolve({
+                    data: { order_id: ORDER_ID },
+                    error: null,
+                  }),
+              }),
             }),
           }),
         } as unknown as ReturnType<typeof mocks.mockFrom>;
@@ -213,9 +227,9 @@ describe('dispatchOrder offline refusal', () => {
     expect(result.success).toBe(true);
     expect(result.dispatchedVia).toBe('rider');
     expect((result as { code?: string }).code).toBeUndefined();
-    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+    expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
       p_restaurant_id: TENANT_ID,
-      p_order_ids: [ORDER_ID],
+      p_order_id: ORDER_ID,
       p_dispatched_by: 'owner',
     });
   });

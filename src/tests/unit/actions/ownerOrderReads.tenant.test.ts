@@ -103,6 +103,7 @@ function installDb() {
     filters = [];
     const builder = {
       select: () => builder,
+      in: () => builder,
       is: () => builder,
       not: () => builder,
       gte: () => builder,

@@ -11,6 +11,7 @@ import {
   type OpenUnreachableReport,
 } from '@/app/actions/ownerActions';
 import { useToast } from '@/components/ui/ToastProvider';
+import CustomerUnavailableCasePanel from './CustomerUnavailableCasePanel';
 
 function deadlineLabel(iso: string | null): string {
   if (!iso) return 'No deadline (batch survivor first)';
@@ -22,9 +23,9 @@ function deadlineLabel(iso: string | null): string {
 }
 
 /**
- * S3 owner alert: informational, tenant-scoped, and non-blocking. The default
- * five-minute protocol completes without the owner; every action here is an
- * audited override.
+ * #214 owner alert: informational, tenant-scoped, and non-blocking. The
+ * 7-minute customer-unavailable wait no longer auto-cancels the order by time;
+ * every action here is an audited override.
  */
 export default function UnreachableReportsPanel() {
   const { push } = useToast();
@@ -164,6 +165,10 @@ export default function UnreachableReportsPanel() {
                   <XCircle size={14} /> Resolve manually
                 </button>
               </div>
+
+              {report.waitStartedAt && (
+                <CustomerUnavailableCasePanel orderId={report.orderId} />
+              )}
 
               <input
                 type="text"

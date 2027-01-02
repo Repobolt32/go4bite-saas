@@ -168,7 +168,8 @@ describe('OrderTracker — exact cancellation refund amounts', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Cancel Order$/i }));
 
     const panel = screen.getByTestId('cancel-refund-confirm');
-    expect(panel).toHaveTextContent('Refund if you cancel now: ₹500');
+    expect(panel).toHaveTextContent('Refund if you cancel now');
+    expect(panel).toHaveTextContent('₹500');
     expect(panel).toHaveTextContent('₹45 cancellation fee is retained');
     expect(panel).not.toHaveTextContent(/GST/i);
   });

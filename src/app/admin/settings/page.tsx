@@ -1,6 +1,8 @@
 import { requireAdminSession } from '@/lib/adminGuard';
+import { resolveAuthTenant } from '@/lib/authTenant';
 import { getRestoCoordinatesFromDb } from '@/lib/restoLocation';
 import SettingsTabForms, { type SettingsTab } from './SettingsTabForms';
+import { resolveSettingsTenantSlug } from './tenantSlug';
 import Link from 'next/link';
 import { Info, CreditCard, Lock, Printer, Timer, IndianRupee, Truck, Shield } from 'lucide-react';
 
@@ -12,6 +14,8 @@ export default async function AdminSettingsPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   await requireAdminSession();
+
+  const tenantSlug = resolveSettingsTenantSlug(await resolveAuthTenant());
 
   const coords = await getRestoCoordinatesFromDb().catch(() => null);
   const params = await searchParams;
@@ -139,6 +143,7 @@ export default async function AdminSettingsPage({
           activeTab={activeTab}
           coords={coords}
           mapsApiKey={process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY}
+          tenantSlug={tenantSlug}
         />
       )}
     </div>

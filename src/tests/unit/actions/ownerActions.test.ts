@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   mockIn: vi.fn(),
   mockUpdate: vi.fn(),
   mockSingle: vi.fn(),
+  mockMaybeSingle: vi.fn(),
   mockLimit: vi.fn(),
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -107,7 +108,7 @@ vi.mock('@/lib/orderRoute', () => ({
   ensureOrderRoutePolyline: orderRouteMocks.ensureOrderRoutePolyline,
 }));
 
-import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateReturnPaySettings, updatePeakPaySettings, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
+import { getWeeklyRiderPayouts, toggleOnlineStatus, updatePrepTime, updateCancellationPolicy, updateDeliveryRate, updateRiderBaseRate, updateReturnPaySettings, updatePeakPaySettings, updateBatchingEnabled, updateMinOrderAmount, updateOperatingHours, getRestaurantSettings, recoverStuckRefunds, getBatchRecommendations, combineAndDispatch, getLostBatchAlerts, combineHeldPair, dispatchOrder, markDeliveredByOwner, ownerConfirmDelivery, bookForRapido, unbookRapido, getAutoCompletedOrders, initiateRefund } from '@/app/actions/ownerActions';
 import { revalidatePath } from 'next/cache';
 import { clearTripRouteCaches } from '@/lib/tripRouteCache';
 import { clearBatchMatrixCaches } from '@/lib/batchMatrix';
@@ -144,7 +145,10 @@ describe('ownerActions', () => {
     // used before, but injects restaurant_id / p_restaurant_id like the real gatekeeper.
     tenantMocks.mockTenantDb.mockImplementation((tenantId: string) => ({
       select: (table: string, columns: string) =>
-        table === 'orders' || table === 'rider_settlements' || table === 'order_returns'
+        table === 'orders' ||
+        table === 'rider_settlements' ||
+        table === 'order_returns' ||
+        table === 'order_pickup_codes'
           ? mocks.mockFrom(table).select(columns).eq('restaurant_id', tenantId)
           : tenantMocks.mockTenantSelect(table, columns),
       upsert: tenantMocks.mockTenantUpsert,
@@ -169,6 +173,7 @@ describe('ownerActions', () => {
       in: mocks.mockIn,
       update: mocks.mockUpdate,
       single: mocks.mockSingle,
+      maybeSingle: mocks.mockMaybeSingle,
       limit: mocks.mockLimit,
     };
 
@@ -196,6 +201,7 @@ describe('ownerActions', () => {
     mocks.mockIn.mockReturnValue(chain);
     mocks.mockUpdate.mockReturnValue(chain);
     mocks.mockSingle.mockReturnValue(chain);
+    mocks.mockMaybeSingle.mockReturnValue(chain);
     mocks.mockLimit.mockReturnValue(chain);
   });
 
@@ -2213,6 +2219,157 @@ describe('ownerActions', () => {
         peak_pay_amount: 25,
       });
     });
+
+    it('getRestaurantSettings selects and returns the per-tenant batching switch, defaulting on when absent', async () => {
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValueOnce({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+      });
+      mocks.mockSingle.mockResolvedValueOnce({ data: { id: 1 }, error: null });
+      tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
+        data: { delivery_rate_per_km: 18, batching_enabled: false },
+        error: null,
+      });
+
+      const offRes = await getRestaurantSettings();
+      expect(offRes.success).toBe(true);
+      expect(tenantMocks.mockTenantSelect).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.stringContaining('batching_enabled'),
+      );
+      expect(offRes.data).toMatchObject({ batching_enabled: false, batchingEnabled: false });
+
+      requestTenantMocks.mockGetRequestTenant.mockResolvedValueOnce({
+        kind: 'path',
+        tenant: { id: 'tenant-1', slug: 'demo', name: 'Demo', status: 'active' },
+      });
+      mocks.mockSingle.mockResolvedValueOnce({ data: { id: 1 }, error: null });
+      tenantMocks.mockTenantMaybeSingle.mockResolvedValueOnce({
+        data: { delivery_rate_per_km: 18 },
+        error: null,
+      });
+
+      const defaultRes = await getRestaurantSettings();
+      expect(defaultRes.success).toBe(true);
+      expect(defaultRes.data).toMatchObject({ batching_enabled: true, batchingEnabled: true });
+    });
+  });
+
+  describe('updateBatchingEnabled (#205)', () => {
+    it('rejects a non-admin session without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: false, error: 'Unauthorized' });
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized',
+      });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-admin role without touching tenant settings', async () => {
+      mocks.mockVerifyAdminSession.mockResolvedValueOnce({ success: true, session: { role: 'staff' } });
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized',
+      });
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+    });
+
+    it('validates the boolean toggle server-side and rejects non-booleans before any write', async () => {
+      for (const bad of ['false', 0, 1, null, undefined, [], {}]) {
+        await expect(
+          updateBatchingEnabled(bad as unknown as boolean),
+        ).resolves.toMatchObject({ success: false });
+      }
+      expect(tenantMocks.mockTenantDb).not.toHaveBeenCalled();
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
+    });
+
+    it('writes batching_enabled to the path tenant restaurant_settings_v2 via tenantDb only', async () => {
+      for (const value of [false, true]) {
+        vi.clearAllMocks();
+        mocks.mockVerifyAdminSession.mockResolvedValue({
+          success: true,
+          session: { role: 'admin', tenantId: 'tenant-1' },
+        });
+        tenantMocks.mockRequireTenant.mockResolvedValue({
+          id: 'tenant-1',
+          slug: 'demo',
+          name: 'Demo',
+          status: 'active',
+          timezone: 'Asia/Kolkata',
+          currency: 'INR',
+        });
+        tenantMocks.mockTenantUpsert.mockResolvedValue({ error: null });
+
+        await expect(updateBatchingEnabled(value)).resolves.toEqual({
+          success: true,
+          data: { enabled: value },
+        });
+        expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-1');
+        expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+          'restaurant_settings_v2',
+          expect.objectContaining({
+            restaurant_id: 'tenant-1',
+            batching_enabled: value,
+            updated_at: expect.any(String),
+          }),
+          'restaurant_id',
+        );
+        expect(revalidatePath).toHaveBeenCalledWith('/admin/settings');
+        expect(revalidatePath).toHaveBeenCalledWith('/admin/orders');
+      }
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ delivery_rate_per_km: expect.anything() }),
+        expect.anything(),
+      );
+      expect(mocks.mockFrom).not.toHaveBeenCalled();
+    });
+
+    it('writes only the resolved path tenant (A-vs-B isolation)', async () => {
+      tenantMocks.mockRequireTenant.mockResolvedValueOnce({
+        id: 'tenant-2',
+        slug: 'other',
+        name: 'Other',
+        status: 'active',
+        timezone: 'Asia/Kolkata',
+        currency: 'INR',
+      });
+
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: true,
+        data: { enabled: false },
+      });
+      expect(tenantMocks.mockTenantDb).toHaveBeenCalledWith('tenant-2');
+      expect(tenantMocks.mockTenantUpsert).toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ restaurant_id: 'tenant-2', batching_enabled: false }),
+        'restaurant_id',
+      );
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalledWith(
+        'restaurant_settings_v2',
+        expect.objectContaining({ restaurant_id: 'tenant-1' }),
+        expect.anything(),
+      );
+    });
+
+    it('fails closed when the path tenant cannot be resolved', async () => {
+      tenantMocks.mockRequireTenant.mockRejectedValueOnce(
+        new tenantMocks.TenantResolutionError('Unknown restaurant'),
+      );
+      await expect(updateBatchingEnabled(false)).resolves.toEqual({
+        success: false,
+        error: 'Unknown restaurant',
+      });
+      expect(tenantMocks.mockTenantUpsert).not.toHaveBeenCalled();
+    });
+
+    it('returns a save error without revalidating when the upsert fails', async () => {
+      tenantMocks.mockTenantUpsert.mockResolvedValueOnce({ error: { message: 'boom' } });
+      const res = await updateBatchingEnabled(false);
+      expect(res).toEqual({ success: false, error: 'Failed to save automatic batching setting' });
+      expect(revalidatePath).not.toHaveBeenCalled();
+    });
   });
 
   describe('updatePeakPaySettings (#151)', () => {
@@ -2793,17 +2950,21 @@ describe('ownerActions', () => {
   describe('dispatchOrder riderless branch', () => {
     const ORDER_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
-    function makeFetchChain(order: unknown, err: unknown = null) {
-      const single = vi.fn().mockResolvedValue({ data: order, error: err });
-      const eqChain: Record<string, unknown> = { single };
-      const selectChain = { eq: vi.fn().mockReturnValue(eqChain) };
+    // tenantDb injects .eq('restaurant_id', tenantId); the action then adds
+    // .eq('id' | 'order_id') before the terminal maybeSingle().
+    function makeOrderChain(order: unknown, err: unknown = null) {
+      const maybeSingle = vi.fn().mockResolvedValue({ data: order, error: err });
+      const secondEq = { maybeSingle };
+      const firstEq = { eq: vi.fn().mockReturnValue(secondEq) };
+      const selectChain = { eq: vi.fn().mockReturnValue(firstEq) };
       return { select: vi.fn().mockReturnValue(selectChain) };
     }
 
-    function makeMaybeSingleChain(data: unknown, err: unknown = null) {
+    function makeCodeChain(data: unknown, err: unknown = null) {
       const maybeSingle = vi.fn().mockResolvedValue({ data, error: err });
-      const eqChain = { maybeSingle };
-      const selectChain = { eq: vi.fn().mockReturnValue(eqChain) };
+      const secondEq = { maybeSingle };
+      const firstEq = { eq: vi.fn().mockReturnValue(secondEq) };
+      const selectChain = { eq: vi.fn().mockReturnValue(firstEq) };
       return { select: vi.fn().mockReturnValue(selectChain) };
     }
 
@@ -2815,7 +2976,7 @@ describe('ownerActions', () => {
     });
 
     it('should return Order not found when fetch fails', async () => {
-      mocks.mockFrom.mockReturnValueOnce(makeFetchChain(null, { message: 'not found' }) as unknown as ReturnType<typeof mocks.mockFrom>);
+      mocks.mockFrom.mockReturnValueOnce(makeOrderChain(null, { message: 'not found' }) as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Order not found');
@@ -2823,17 +2984,17 @@ describe('ownerActions', () => {
 
     it('should reject when order status is not ready', async () => {
       const order = { id: ORDER_ID, order_status: 'preparing', rider_id: null, restaurant_id: 'tenant-1' };
-      mocks.mockFrom.mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>);
+      mocks.mockFrom.mockReturnValueOnce(makeOrderChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>);
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(false);
       expect(result.error).toBe('Can only dispatch ready orders');
     });
 
     it('should dispatch riderless ready order with dispatchedVia owner', async () => {
-      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: 'tenant-1' };
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'tenant-1' };
       mocks.mockFrom
-        .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
-        .mockReturnValueOnce(makeMaybeSingleChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
+        .mockReturnValueOnce(makeOrderChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
+        .mockReturnValueOnce(makeCodeChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
       mocks.mockRpc.mockResolvedValueOnce({
         data: [{ order_id: ORDER_ID, dispatched: true }],
         error: null,
@@ -2841,9 +3002,9 @@ describe('ownerActions', () => {
       const result = await dispatchOrder(ORDER_ID);
       expect(result.success).toBe(true);
       expect(result.dispatchedVia).toBe('owner');
-      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_pickup_order', {
+      expect(mocks.mockRpc).toHaveBeenCalledWith('dispatch_order_pickup', {
         p_restaurant_id: 'tenant-1',
-        p_order_ids: [ORDER_ID],
+        p_order_id: ORDER_ID,
         p_dispatched_by: 'owner',
       });
       // Manual dispatch must ensure the road-route polyline (straight-line + frozen-ETA fix)
@@ -2851,10 +3012,10 @@ describe('ownerActions', () => {
     });
 
     it('should fail when guarded riderless update returns zero rows', async () => {
-      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, restaurant_id: 'tenant-1' };
+      const order = { id: ORDER_ID, order_status: 'ready', rider_id: null, batch_id: null, restaurant_id: 'tenant-1' };
       mocks.mockFrom
-        .mockReturnValueOnce(makeFetchChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
-        .mockReturnValueOnce(makeMaybeSingleChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
+        .mockReturnValueOnce(makeOrderChain(order, null) as unknown as ReturnType<typeof mocks.mockFrom>)
+        .mockReturnValueOnce(makeCodeChain({ order_id: ORDER_ID }, null) as unknown as ReturnType<typeof mocks.mockFrom>);
       mocks.mockRpc.mockResolvedValueOnce({
         data: [{ order_id: ORDER_ID, dispatched: false }],
         error: null,

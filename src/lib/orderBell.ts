@@ -8,7 +8,13 @@
  * Anchor: `COALESCE(paid_at, created_at)` for online orders, `created_at` for
  * COD. `paid_at` is written server-side by the capture trigger.
  */
-export const RELEASE_WINDOW_SECONDS = 30;
+import {
+  RELEASE_WINDOW_SECONDS,
+  resolveReleaseAnchorMs,
+  resolveReleaseAtMs,
+} from '@/lib/releaseWindow';
+
+export { RELEASE_WINDOW_SECONDS };
 export const BELL_WINDOW_MINUTES = 5;
 
 export type BellPhase = 'pre_release' | 'released' | 'expired' | 'invalid';
@@ -65,16 +71,11 @@ export function resolveBellState(order: BellOrderTiming, nowMs: number = Date.no
     return emptyBell('invalid');
   }
 
-  const anchorIso =
-    order.payment_method === 'cod'
-      ? order.created_at
-      : order.paid_at ?? order.created_at;
+  const anchorMs = resolveReleaseAnchorMs(order);
+  const releaseAtMs = resolveReleaseAtMs(order, RELEASE_WINDOW_SECONDS);
+  if (anchorMs === null || releaseAtMs === null) return emptyBell('invalid');
+  const anchorIso = new Date(anchorMs).toISOString();
 
-  if (!anchorIso) return emptyBell('invalid');
-  const anchorMs = Date.parse(anchorIso);
-  if (Number.isNaN(anchorMs)) return emptyBell('invalid');
-
-  const releaseAtMs = anchorMs + RELEASE_WINDOW_SECONDS * 1000;
   const bellEndsAtMs = releaseAtMs + BELL_WINDOW_MINUTES * 60 * 1000;
 
   const phase: BellPhase =

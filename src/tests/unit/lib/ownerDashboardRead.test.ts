@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -7,10 +8,15 @@ const mocks = vi.hoisted(() => ({
   readLostBatchAlerts: vi.fn(),
   readPendingReturnOrderIds: vi.fn(),
   readReturnPenaltyCandidates: vi.fn(),
+  readCancelledFingerprintState: vi.fn(),
 }));
 
 vi.mock('@/lib/ownerOrdersRead', () => ({
   readOwnerOrders: mocks.readOwnerOrders,
+}));
+
+vi.mock('@/lib/cancelledOrdersRead', () => ({
+  readCancelledFingerprintState: mocks.readCancelledFingerprintState,
 }));
 
 vi.mock('@/lib/ownerAdvisoriesRead', () => ({
@@ -40,20 +46,29 @@ describe('readOwnerDashboardSnapshot', () => {
     mocks.readLostBatchAlerts.mockResolvedValue({ success: true, data: [] });
     mocks.readPendingReturnOrderIds.mockResolvedValue({ success: true, data: ['ret-1'] });
     mocks.readReturnPenaltyCandidates.mockResolvedValue({ success: true, data: [] });
+    mocks.readCancelledFingerprintState.mockResolvedValue({
+      success: true,
+      data: { orders: [], returns: {} },
+    });
   });
 
-  it('starts all five reads synchronously in parallel with the tenant id', async () => {
+  const sha = (payload: unknown) =>
+    createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+
+  it('starts all six reads synchronously in parallel with the tenant id', async () => {
     const ordersDef = deferred<{ success: boolean; data: unknown[] }>();
     const recsDef = deferred<{ success: boolean; data: unknown[] }>();
     const alertsDef = deferred<{ success: boolean; data: unknown[] }>();
     const pendingDef = deferred<{ success: boolean; data: string[] }>();
     const penaltyDef = deferred<{ success: boolean; data: unknown[] }>();
+    const cancelledDef = deferred<{ success: boolean; data: unknown }>();
 
     mocks.readOwnerOrders.mockReturnValue(ordersDef.promise);
     mocks.readBatchRecommendations.mockReturnValue(recsDef.promise);
     mocks.readLostBatchAlerts.mockReturnValue(alertsDef.promise);
     mocks.readPendingReturnOrderIds.mockReturnValue(pendingDef.promise);
     mocks.readReturnPenaltyCandidates.mockReturnValue(penaltyDef.promise);
+    mocks.readCancelledFingerprintState.mockReturnValue(cancelledDef.promise);
 
     const pending = readOwnerDashboardSnapshot('tenant-1', {
       query: 'Riya',
@@ -69,12 +84,29 @@ describe('readOwnerDashboardSnapshot', () => {
     expect(mocks.readLostBatchAlerts).toHaveBeenCalledWith('tenant-1');
     expect(mocks.readPendingReturnOrderIds).toHaveBeenCalledWith('tenant-1');
     expect(mocks.readReturnPenaltyCandidates).toHaveBeenCalledWith('tenant-1');
+    expect(mocks.readCancelledFingerprintState).toHaveBeenCalledWith('tenant-1');
 
     ordersDef.resolve({ success: true, data: [{ id: 'ord-1' }] });
     recsDef.resolve({ success: true, data: [{ orderBId: 'ord-2' }] });
     alertsDef.resolve({ success: true, data: [{ orderAId: 'ord-3' }] });
     pendingDef.resolve({ success: true, data: ['ret-4'] });
     penaltyDef.resolve({ success: true, data: [{ orderId: 'ord-5' }] });
+    cancelledDef.resolve({
+      success: true,
+      data: {
+        orders: [
+          {
+            id: 'ord-c1',
+            updated_at: '2026-12-18T09:00:00.000Z',
+            payment_status: 'requires_refund',
+            refund_status: 'pending',
+            refunded_amount: 0,
+            cancellation_refund_amount: 100,
+          },
+        ],
+        returns: {},
+      },
+    });
 
     const res = await pending;
     expect(res).toEqual({
@@ -85,6 +117,21 @@ describe('readOwnerDashboardSnapshot', () => {
         lostBatchAlerts: [{ orderAId: 'ord-3' }],
         pendingReturnIds: ['ret-4'],
         penaltyCandidates: [{ orderId: 'ord-5' }],
+        cancelledFingerprint: sha([
+          [
+            'ord-c1',
+            '2026-12-18T09:00:00.000Z',
+            'requires_refund',
+            'pending',
+            0,
+            100,
+            null,
+            null,
+            null,
+            null,
+            null,
+          ],
+        ]),
       },
     });
   });
@@ -96,6 +143,7 @@ describe('readOwnerDashboardSnapshot', () => {
       includeLostBatchAlerts: false,
       includePendingReturns: false,
       includePenaltyCandidates: false,
+      includeCancelled: false,
     });
 
     expect(mocks.readOwnerOrders).not.toHaveBeenCalled();
@@ -103,6 +151,7 @@ describe('readOwnerDashboardSnapshot', () => {
     expect(mocks.readLostBatchAlerts).not.toHaveBeenCalled();
     expect(mocks.readPendingReturnOrderIds).not.toHaveBeenCalled();
     expect(mocks.readReturnPenaltyCandidates).not.toHaveBeenCalled();
+    expect(mocks.readCancelledFingerprintState).not.toHaveBeenCalled();
     expect(res).toEqual({
       success: true,
       data: {
@@ -111,6 +160,7 @@ describe('readOwnerDashboardSnapshot', () => {
         lostBatchAlerts: [],
         pendingReturnIds: [],
         penaltyCandidates: [],
+        cancelledFingerprint: sha([]),
       },
     });
   });
@@ -124,6 +174,7 @@ describe('readOwnerDashboardSnapshot', () => {
     });
     mocks.readPendingReturnOrderIds.mockResolvedValue({ success: true, data: ['ret-1'] });
     mocks.readReturnPenaltyCandidates.mockRejectedValue(new Error('penalty timeout'));
+    mocks.readCancelledFingerprintState.mockRejectedValue(new Error('cancelled down'));
 
     const res = await readOwnerDashboardSnapshot('tenant-1');
 
@@ -133,10 +184,12 @@ describe('readOwnerDashboardSnapshot', () => {
     expect(res.data?.lostBatchAlerts).toEqual([]);
     expect(res.data?.pendingReturnIds).toEqual(['ret-1']);
     expect(res.data?.penaltyCandidates).toEqual([]);
+    expect(res.data?.cancelledFingerprint).toBe('');
     expect(res.data?.failed).toEqual({
       recommendations: 'Recommendations unavailable',
       lostBatchAlerts: 'alerts table unavailable',
       penaltyCandidates: 'Penalty candidates unavailable',
+      cancelled: 'Cancelled unavailable',
     });
   });
 });

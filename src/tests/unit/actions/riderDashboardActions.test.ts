@@ -21,6 +21,29 @@ function chainable(result: unknown) {
   return proxy;
 }
 
+
+function chainableSelect(pick: (select: string) => unknown) {
+  let select = '';
+  let promise: Promise<unknown> | null = null;
+  const proxy: unknown = new Proxy(() => proxy, {
+    get: (_t, prop) => {
+      if (prop === 'then' || prop === 'catch') {
+        if (!promise) promise = Promise.resolve(pick(select));
+        const fn = (promise as Record<string, unknown>)[prop as string];
+        return typeof fn === 'function' ? fn.bind(promise) : fn;
+      }
+      if (prop === 'select') {
+        return (cols: string) => {
+          select = cols;
+          return proxy;
+        };
+      }
+      return proxy;
+    },
+  });
+  return proxy;
+}
+
 const fromMock = vi.fn();
 vi.mock('@/lib/supabaseAdmin', () => ({ supabaseAdmin: { from: fromMock } }));
 vi.mock('@/lib/logger', () => ({ logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -95,14 +118,14 @@ describe('getRiderDashboardData', () => {
   });
 
   it('active orders read error → activeOrders omitted (not cleared to [])', async () => {
-    let ordersCall = 0;
     fromMock.mockImplementation((table: string) => {
       if (table === 'riders') return chainable(statsRow);
       if (table === 'orders') {
-        ordersCall += 1;
-        return ordersCall === 1
-          ? chainable({ data: null, error: { message: 'db down' } })
-          : chainable({ data: [], count: 0 });
+        return chainableSelect((cols) =>
+          cols.includes('friendly_id')
+            ? { data: null, error: { message: 'db down' } }
+            : { data: [], count: 0 },
+        );
       }
       return chainable({ data: [], count: 0 });
     });
@@ -118,14 +141,14 @@ describe('getRiderDashboardData', () => {
 
   it('stats read error → stats omitted, active orders still applied', async () => {
     const activeOrder = { id: 'o1', order_status: 'preparing' };
-    let ordersCall = 0;
     fromMock.mockImplementation((table: string) => {
       if (table === 'riders') return chainable(statsRow);
       if (table === 'orders') {
-        ordersCall += 1;
-        return ordersCall === 1
-          ? chainable({ data: [activeOrder], error: null })
-          : chainable({ data: null, error: { message: 'db down' } });
+        return chainableSelect((cols) => {
+          if (cols.includes('friendly_id')) return { data: [activeOrder], error: null };
+          if (cols.includes('delivered_at')) return { data: null, error: { message: 'db down' } };
+          return { data: [], count: 0 };
+        });
       }
       return chainable({ data: [], count: 0 });
     });

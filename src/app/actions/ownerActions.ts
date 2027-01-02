@@ -15,10 +15,15 @@ import {
 import { randomUUID } from 'crypto';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { priceTrip } from '@/lib/batchPricing';
-import { dissolveBatchOnPreDispatchCancel } from '@/lib/batchDissolution';
+import {
+  dissolveBatchForOrder,
+  isInvalidPrePickupBatch,
+  soloMetricsForInvalidPrePickupBatch,
+} from '@/lib/batchDissolution';
 import { getRestoCoordinates, isValidUUID } from '@/lib/validation';
 import { logger } from '@/lib/logger';
-import { RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, resolveCancelStage, type CancellationFeeType } from '@/lib/cancellation';
+import { CONFIRMED_CANCEL_NOT_RELEASED_ERROR, RETURN_FORCE_CLOSE_MINUTES, RETURN_PENALTY_WINDOW_DAYS, isCancellationFeeType, isReleasedForOwner, resolveCancelStage, type CancellationFeeType } from '@/lib/cancellation';
+import { readDbNowMs } from '@/lib/dbClock';
 import {
   BELL_MESSAGES,
   isRejectionReason,
@@ -34,6 +39,7 @@ import { closePickupCode, mintPickupCode } from '@/lib/pickupCode';
 import { readOrderPickupCode, readRiderInfoById } from '@/lib/ownerOrderDetailsRead';
 import { pickActiveRiderMembership } from '@/lib/riderMembership';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
+import { batchingEnabledFromRow } from '@/lib/batchingConfig';
 import { validateDeliveryFeeConfig } from '@/lib/deliveryFee';
 import {
   computeSettlementBreakdown,
@@ -163,7 +169,7 @@ export async function getRestaurantSettings() {
       ? tenantDb(requestTenant.tenant.id)
           .select(
             'restaurant_settings_v2',
-            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
+            'auto_reject_minutes, cancellation_fee_type, cancellation_fee, min_order_amount, delivery_rate_per_km, rider_base_rate_per_km, return_pay_enabled, return_pay_per_km, peak_pay_enabled, peak_pay_start, peak_pay_end, peak_pay_amount, batching_enabled, open_time, close_time, prep_time_minutes, cod_enabled, leave_at_door_enabled',
           )
           .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -187,12 +193,15 @@ export async function getRestaurantSettings() {
     peak_pay_start?: string | null;
     peak_pay_end?: string | null;
     peak_pay_amount?: number | null;
+    batching_enabled?: boolean | null;
     open_time?: string | null;
     close_time?: string | null;
     prep_time_minutes?: number | null;
     cod_enabled?: boolean | null;
     leave_at_door_enabled?: boolean | null;
   } | null;
+
+  const batchingEnabled = batchingEnabledFromRow(v2);
 
   const data = v2
     ? {
@@ -209,13 +218,15 @@ export async function getRestaurantSettings() {
         peak_pay_start: v2.peak_pay_start,
         peak_pay_end: v2.peak_pay_end,
         peak_pay_amount: v2.peak_pay_amount,
+        batching_enabled: batchingEnabled,
+        batchingEnabled,
         open_time: v2.open_time,
         close_time: v2.close_time,
         prep_time_minutes: v2.prep_time_minutes,
         cod_enabled: v2.cod_enabled,
         leave_at_door_enabled: v2.leave_at_door_enabled,
       }
-    : singletonRes.data;
+    : { ...singletonRes.data, batching_enabled: batchingEnabled, batchingEnabled };
 
   return { success: true, data };
 }
@@ -469,7 +480,7 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
   const { data: orderData, error: fetchError } = await tenantDb(tenantId)
     .select(
       'orders',
-      'order_status, accepted_at, rider_id, payment_method, payment_status, total_amount, razorpay_payment_id',
+      'order_status, accepted_at, rider_id, payment_method, payment_status, total_amount, razorpay_payment_id, created_at, paid_at',
     )
     .eq('id', orderId)
     .maybeSingle();
@@ -482,14 +493,42 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
     payment_status: string | null;
     total_amount: number | null;
     razorpay_payment_id: string | null;
+    created_at: string | null;
+    paid_at: string | null;
   } | null;
 
   if (fetchError || !order) return { success: false, error: BELL_MESSAGES.notFound };
-  if (order.order_status !== 'preparing' && order.order_status !== 'ready') {
-    const error = order.order_status === 'created' || order.order_status === 'confirmed'
-      ? 'Cancellation is available after Accept. Use Reject at the bell for a confirmed order.'
-      : 'Cancellation is only available on a preparing or ready order before dispatch.';
+  const OWNER_CANCELLABLE_STATUSES = ['confirmed', 'preparing', 'ready'] as const;
+  if (!(OWNER_CANCELLABLE_STATUSES as readonly string[]).includes(order.order_status ?? '')) {
+    const error = order.order_status === 'created'
+      ? 'This order has not been confirmed yet and cannot be cancelled.'
+      : order.order_status === 'out_for_delivery'
+        ? 'This order is out for delivery and can no longer be cancelled by the restaurant.'
+        : 'This order can no longer be cancelled.';
     return { success: false, error };
+  }
+
+  // Owner cancellation opens for confirmed orders only once the shared release
+  // window has elapsed (paid_at anchor for online, created_at for COD), on the
+  // database clock. Inside the window the customer still owns the cancel.
+  if (order.order_status === 'confirmed') {
+    const dbNowMs = await readDbNowMs();
+    if (dbNowMs === null) {
+      return {
+        success: false,
+        error: 'Could not verify the release window. Please try again.',
+      };
+    }
+    if (!isReleasedForOwner(
+      {
+        payment_method: order.payment_method,
+        paid_at: order.paid_at,
+        created_at: order.created_at,
+      },
+      dbNowMs,
+    )) {
+      return { success: false, error: CONFIRMED_CANCEL_NOT_RELEASED_ERROR };
+    }
   }
 
   const stage = Math.max(1, resolveCancelStage({
@@ -543,13 +582,9 @@ export async function cancelOrderByOwner(orderId: string, reason: string) {
   await closePickupCode(orderId, 'cancelled', 'owner', tenantId);
 
   if (updated.batch_id) {
-    const dissolution = await dissolveBatchOnPreDispatchCancel({
-      batchId: updated.batch_id,
-      cancelledOrderId: orderId,
-      restaurantId: tenantId,
-    });
+    const dissolution = await dissolveBatchForOrder(orderId, updated.batch_id, tenantId);
     if (!dissolution.success) {
-      logger.error(`[cancelOrderByOwner] Batch dissolution failed for order ${orderId}:`, dissolution.error);
+      logger.error(`[cancelOrderByOwner] Batch cleanup failed for order ${orderId}:`, dissolution.error);
       warnings.push('Order cancelled, but the paired batch could not be restored. Contact support.');
     }
   }
@@ -619,33 +654,46 @@ async function reconcileOwnerCancellationRefund(
 
 export async function markFoodReady(orderId: string) {
   const auth = await verifyAdminSession();
-  if (!auth.success) return { success: false, error: auth.error };
+  const tenantId = auth.session?.tenantId;
+  if (!auth.success || !tenantId) return { success: false, error: auth.error ?? 'Unauthorized' };
 
   if (!isValidUUID(orderId)) {
     return { success: false, error: 'Invalid order ID' };
   }
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status')
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select('orders', 'id, order_status, food_ready_at')
     .eq('id', orderId)
-    .single();
+    .maybeSingle();
+  const order = orderData as unknown as {
+    id: string;
+    order_status: string;
+    food_ready_at: string | null;
+  } | null;
 
   if (fetchError || !order) return { success: false, error: 'Order not found' };
   if (order.order_status !== 'preparing') {
     return { success: false, error: 'Can only mark preparing orders as ready' };
   }
 
-  const { data: updated, error: updateError } = await supabaseAdmin
-    .from('orders')
-    .update({
+  // Food Is Ready also reconfirms a parcel reported with a pickup issue:
+  // clear the issue marker and preserve the original readiness timestamp.
+  const foodReadyAt = order.food_ready_at ?? new Date().toISOString();
+  const { data: updatedData, error: updateError } = await tenantDb(tenantId)
+    .update('orders', {
       order_status: 'ready',
-      food_ready_at: new Date().toISOString(),
+      pickup_issue_at: null,
+      food_ready_at: foodReadyAt,
     })
     .eq('id', orderId)
     .eq('order_status', 'preparing')
     .select()
     .single();
+  const updated = updatedData as unknown as {
+    id: string;
+    order_status: string;
+    food_ready_at: string | null;
+  } | null;
 
   if (updateError) return { success: false, error: updateError.message };
   if (!updated) {
@@ -681,11 +729,23 @@ export async function dispatchOrder(orderId: string) {
   if (!tenantRes) return { success: false, error: 'Unknown restaurant' };
   const tenantId = tenantRes.tenantId;
 
-  const { data: order, error: fetchError } = await supabaseAdmin
-    .from('orders')
-    .select('id, order_status, rider_id, batch_id, restaurant_id, lat, lng, duration_seconds')
+  const { data: orderData, error: fetchError } = await tenantDb(tenantId)
+    .select(
+      'orders',
+      'id, order_status, rider_id, batch_id, restaurant_id, lat, lng, duration_seconds',
+    )
     .eq('id', orderId)
-    .single();
+    .maybeSingle();
+  const order = orderData as unknown as {
+    id: string;
+    order_status: string;
+    rider_id: string | null;
+    batch_id: string | null;
+    restaurant_id: string | null;
+    lat: number | null;
+    lng: number | null;
+    duration_seconds: number | null;
+  } | null;
 
   // A cross-tenant id is indistinguishable from a missing one.
   if (fetchError || !order || order.restaurant_id !== tenantId) {
@@ -706,7 +766,9 @@ export async function dispatchOrder(orderId: string) {
     return { success: false, error: 'Can only dispatch ready orders' };
   }
 
-  let stopIds: string[] = [orderId];
+  // Per-parcel owner dispatch (#203): only an offline/inactive rider blocks the
+  // dispatch unless the batch is a legacy invalid pre-pickup pair that
+  // normalization will dissolve on dispatch.
   if (order.batch_id && order.rider_id) {
     const { data: rider } = await supabaseAdmin
       .from('riders')
@@ -715,60 +777,72 @@ export async function dispatchOrder(orderId: string) {
       .single();
 
     if (!rider || rider.is_online !== true || rider.is_active === false) {
-      return {
-        success: false,
-        error: 'Rider is offline or inactive — trip not dispatched',
-        code: 'RIDER_OFFLINE',
-        riderName: rider?.name || null,
-      };
-    }
-
-    const { data: sibling } = await supabaseAdmin
-      .from('orders')
-      .select('id, order_status, restaurant_id')
-      .eq('batch_id', order.batch_id)
-      .neq('id', orderId)
-      .single();
-
-    if (!sibling || sibling.order_status !== 'ready' || sibling.restaurant_id !== tenantId) {
-      return { success: false, error: 'Batch sibling is not ready — trip not dispatched' };
-    }
-    stopIds = [orderId, sibling.id];
-  }
-
-  // Ensure code row exists for all stops (pre-deploy orders)
-  for (const id of stopIds) {
-    const { data: existingCode } = await supabaseAdmin
-      .from('order_pickup_codes')
-      .select('order_id')
-      .eq('order_id', id)
-      .maybeSingle();
-
-    if (!existingCode) {
-      await mintPickupCode(id, tenantId);
+      const invalidPrePickupBatch = await isInvalidPrePickupBatch(order.batch_id, tenantId);
+      if (!invalidPrePickupBatch) {
+        return {
+          success: false,
+          error: 'Rider is offline or inactive — trip not dispatched',
+          code: 'RIDER_OFFLINE',
+          riderName: rider?.name || null,
+        };
+      }
     }
   }
 
-  const { data, error } = await supabaseAdmin.rpc('dispatch_pickup_order', {
-    p_restaurant_id: tenantId,
-    p_order_ids: stopIds,
-    p_dispatched_by: 'owner',
-  });
+  // Ensure the pickup code row exists for the selected parcel only (pre-deploy orders).
+  const { data: existingCodeData } = await tenantDb(tenantId)
+    .select('order_pickup_codes', 'order_id')
+    .eq('order_id', orderId)
+    .maybeSingle();
+
+  if (!existingCodeData) {
+    await mintPickupCode(orderId, tenantId);
+  }
+
+  const soloMetricsPayload = order.batch_id
+    ? await soloMetricsForInvalidPrePickupBatch(order.batch_id, tenantId)
+    : null;
+  const { data, error } = soloMetricsPayload
+    ? await tenantDb(tenantId).rpc('dispatch_order_pickup_v2', {
+        p_order_id: orderId,
+        p_dispatched_by: 'owner',
+        p_solo_metrics: soloMetricsPayload,
+      })
+    : await tenantDb(tenantId).rpc('dispatch_order_pickup', {
+        p_order_id: orderId,
+        p_dispatched_by: 'owner',
+      });
 
   if (error) {
-    logger.error('[dispatchOrder] dispatch_pickup_order RPC failed:', error);
+    logger.error('[dispatchOrder] dispatch_order_pickup RPC failed:', error);
     return { success: false, error: 'Could not dispatch order' };
   }
 
-  const rows = data ?? [];
-  if (rows.length !== stopIds.length || rows.some((r) => !r.dispatched)) {
+  const rows = (Array.isArray(data) ? data : data ? [data] : []) as unknown as {
+    order_id: string;
+    dispatched: boolean;
+    reason?: string;
+  }[];
+  const missed = rows.filter((r) => !r.dispatched);
+  if (rows.length === 0 || missed.length > 0) {
+    const refusalReason = missed[0]?.reason;
+    if (refusalReason === 'invalid_payout') {
+      return {
+        success: false,
+        error: 'Could not dispatch order — order details are incomplete. Please try again.',
+      };
+    }
+    if (refusalReason === 'stale_offer' || refusalReason === 'conflict') {
+      return { success: false, error: 'Order state changed. Please try again.' };
+    }
+    if (refusalReason === 'hold_active') {
+      return { success: false, error: 'This trip is waiting for the restaurant hold to finish.' };
+    }
     return { success: false, error: 'Order is not ready to dispatch' };
   }
 
-  for (const id of stopIds) {
-    revalidatePath(`/track/order/${id}`);
-    await ensureOrderRoutePolyline(id);
-  }
+  revalidatePath(`/track/order/${orderId}`);
+  await ensureOrderRoutePolyline(orderId);
 
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
@@ -2057,6 +2131,48 @@ export async function updatePeakPaySettings(input: {
   };
 }
 
+/**
+ * #205: persist the owner's per-tenant Automatic batching switch. The flag is
+ * stored on the tenant's `restaurant_settings_v2` row via `tenantDb` and never
+ * on the deployment-global `app_settings` row. When off, riders take one order
+ * at a time; existing batches continue.
+ */
+export async function updateBatchingEnabled(
+  enabled: boolean,
+): Promise<
+  | { success: true; data: { enabled: boolean } }
+  | { success: false; error: string }
+> {
+  const auth = await verifyAdminSession();
+  if (!auth.success || auth.session?.role !== 'admin') {
+    return { success: false, error: 'Unauthorized' };
+  }
+  if (typeof enabled !== 'boolean') {
+    return { success: false, error: 'Automatic batching toggle must be enabled or disabled.' };
+  }
+  const tenantRes = await resolveAdminTenant();
+  if (!tenantRes.ok) return { success: false, error: tenantRes.error };
+
+  const { error } = await tenantDb(tenantRes.tenant.id).upsert(
+    'restaurant_settings_v2',
+    {
+      restaurant_id: tenantRes.tenant.id,
+      batching_enabled: enabled,
+      updated_at: new Date().toISOString(),
+    },
+    'restaurant_id',
+  );
+  if (error) {
+    logger.error('Failed to save automatic batching setting:', error);
+    return { success: false, error: 'Failed to save automatic batching setting' };
+  }
+  revalidateTag('settings', { expire: 0 });
+  revalidatePath('/admin/settings');
+  revalidatePath('/admin/orders');
+  revalidatePath('/rider/dashboard');
+  return { success: true, data: { enabled } };
+}
+
 export async function updateMinOrderAmount(minAmount: number) {
   return updateNumericRestaurantSetting(
     'min_order_amount',
@@ -2576,34 +2692,72 @@ export async function getReturnPenaltyCandidates(): Promise<{
 /**
  * Part C: owner confirms the rider handed the cancelled food back. Closes the
  * pending return so the rider can take new work again and releases the held
- * stage-3 refund. A penalty is filed separately, with evidence.
+ * stage-3 refund. With `withPenalty`, records a capped penalty (default 100%
+ * of the order's refundable amount, or a custom amount) with a mandatory
+ * reason, and counts it against the rider. A penalty can still be filed
+ * separately, with evidence, within the seven-day window.
  */
-export async function confirmFoodReturn(orderId: string) {
+export async function confirmFoodReturn(
+  orderId: string,
+  opts: { withPenalty?: boolean; penaltyReason?: string; penaltyAmount?: number } = {},
+) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const withPenalty = options.withPenalty === true;
+  const penaltyReason =
+    typeof options.penaltyReason === 'string' ? options.penaltyReason.trim() : '';
+  if (withPenalty && penaltyReason.length < 3) {
+    return { success: false, error: 'Penalty reason is required' };
+  }
 
   try {
     const loaded = await loadOwnerReturn(orderId);
     if (!loaded.ok) return { success: false, error: loaded.error };
-    const { tenantId, ret } = loaded.ctx;
+    const { tenantId, order, ret } = loaded.ctx;
 
     if (ret.status !== 'pending') return { success: true };
 
-    const nowIso = new Date().toISOString();
+    const patch: Record<string, unknown> = {
+      status: 'returned',
+      confirmed_by: 'owner',
+      confirmed_at: new Date().toISOString(),
+    };
+
+    let penalty = 0;
+    if (withPenalty) {
+      const capRaw = Number(order.cancellation_refund_amount);
+      const cap = Number.isFinite(capRaw) ? Math.max(0, capRaw) : 0;
+      if (cap <= 0) {
+        return { success: false, error: 'No penalty possible on this order' };
+      }
+      const requested = options.penaltyAmount === undefined ? cap : Number(options.penaltyAmount);
+      if (!Number.isFinite(requested) || !Number.isInteger(requested) || requested < 1) {
+        return { success: false, error: `Enter a penalty amount between ₹1 and ₹${cap}` };
+      }
+      penalty = Math.min(requested, cap);
+      patch.penalty_amount = penalty;
+      patch.penalty_reason = penaltyReason;
+      // A new penalty must start unapplied so settlement applies it once
+      // (see settle_rider_week / ADR 0002).
+      patch.penalty_applied_at = null;
+      patch.penalty_applied_settlement_id = null;
+    }
+
     const { data: updated, error: updateError } = await supabaseAdmin
       .from('order_returns')
-      .update({
-        status: 'returned',
-        confirmed_by: 'owner',
-        confirmed_at: nowIso,
-      })
+      .update(patch)
       .eq('order_id', orderId)
       .eq('restaurant_id', tenantId)
       .eq('status', 'pending')
       .select('id');
     if (updateError) return { success: false, error: updateError.message };
     if ((updated ?? []).length === 0) return { success: true };
+
+    if (penalty > 0 && ret.rider_id) {
+      await recordRiderReturnPenalty(ret.rider_id);
+    }
 
     const refundRes = await executeRefund(orderId);
     if (!refundRes.success) {
@@ -2696,6 +2850,9 @@ export async function fileReturnPenalty(
         penalty_amount: penalty,
         penalty_reason: reason,
         evidence_url: evidenceUrl,
+        // A new penalty must start unapplied so settlement applies it once.
+        penalty_applied_at: null,
+        penalty_applied_settlement_id: null,
       })
       .eq('order_id', orderId)
       .eq('restaurant_id', tenantId)
@@ -2708,12 +2865,7 @@ export async function fileReturnPenalty(
     }
 
     if (ret.rider_id) {
-      const current = await getRiderPenaltyCount(ret.rider_id);
-      await supabaseAdmin
-        .from('riders')
-        .update({ penalty_count: current + 1 })
-        .eq('id', ret.rider_id);
-      await enforcePenaltySuspension(ret.rider_id);
+      await recordRiderReturnPenalty(ret.rider_id);
     }
 
     revalidatePath('/admin/orders');
@@ -2725,24 +2877,28 @@ export async function fileReturnPenalty(
 }
 
 /**
- * Part C: owner force-closes a return the rider never completed, but only once
- * the two-hour return window has elapsed. Force-closing never applies a
- * penalty; the owner files one separately within the seven-day window.
+ * Part C: owner force-closes a return the rider never completed, once the
+ * RETURN_FORCE_CLOSE_MINUTES window (default 20) has elapsed. Force-closing
+ * applies no penalty unless the owner opts to deduct the food cost (100% of
+ * the refundable amount); a penalty can also be filed separately within the
+ * seven-day window.
  */
 export async function forceCloseReturn(
   orderId: string,
-  opts: { reason?: string; evidenceUrl?: string } = {},
+  opts: { reason?: string; evidenceUrl?: string; deductFoodCost?: boolean } = {},
 ) {
   const auth = await verifyAdminSession();
   if (!auth.success) return { success: false, error: auth.error };
   if (!isValidUUID(orderId)) return { success: false, error: 'Invalid order ID' };
-  if ((opts.reason ?? '').trim().length < 3) {
+  const options = opts && typeof opts === 'object' ? opts : {};
+  const reason = typeof options.reason === 'string' ? options.reason.trim() : '';
+  if (reason.length < 3) {
     return { success: false, error: 'Reason is required to force-close' };
   }
   try {
     const loaded = await loadOwnerReturn(orderId);
     if (!loaded.ok) return { success: false, error: loaded.error };
-    const { tenantId, ret } = loaded.ctx;
+    const { tenantId, order, ret } = loaded.ctx;
 
     if (ret.status !== 'pending') return { success: true };
 
@@ -2751,8 +2907,12 @@ export async function forceCloseReturn(
       return { success: false, error: `You can force-close after ${RETURN_FORCE_CLOSE_MINUTES} minutes` };
     }
 
-    const reason = (opts.reason ?? '').trim();
     const nowIso = new Date().toISOString();
+    let penalty = 0;
+    if (options.deductFoodCost === true) {
+      const capRaw = Number(order.cancellation_refund_amount);
+      penalty = Number.isFinite(capRaw) ? Math.max(0, capRaw) : 0;
+    }
     const { data: updated, error: updateError } = await supabaseAdmin
       .from('order_returns')
       .update({
@@ -2761,9 +2921,15 @@ export async function forceCloseReturn(
         confirmed_at: nowIso,
         force_closed_at: nowIso,
         force_close_reason: reason,
-        evidence_url: opts.evidenceUrl?.trim() || null,
-        penalty_amount: 0,
-        penalty_reason: null,
+        evidence_url:
+          typeof options.evidenceUrl === 'string' && options.evidenceUrl.trim()
+            ? options.evidenceUrl.trim()
+            : null,
+        penalty_amount: penalty,
+        penalty_reason: penalty > 0 ? `Force-closed without handback: ${reason}` : null,
+        // A new penalty must start unapplied so settlement applies it once.
+        penalty_applied_at: null,
+        penalty_applied_settlement_id: null,
       })
       .eq('order_id', orderId)
       .eq('restaurant_id', tenantId)
@@ -2771,6 +2937,10 @@ export async function forceCloseReturn(
       .select('id');
     if (updateError) return { success: false, error: updateError.message };
     if ((updated ?? []).length === 0) return { success: true };
+
+    if (penalty > 0 && ret.rider_id) {
+      await recordRiderReturnPenalty(ret.rider_id);
+    }
 
     // The deferred stage-3 refund was released only by the return resolution.
     // Let the recovery sweep retry if the provider call fails.
@@ -2798,6 +2968,15 @@ export async function forceCloseReturn(
 }
 
 const RETURN_PENALTY_SUSPEND_THRESHOLD = envInt('RETURN_PENALTY_SUSPEND_THRESHOLD', 3);
+
+async function recordRiderReturnPenalty(riderId: string): Promise<void> {
+  const current = await getRiderPenaltyCount(riderId);
+  await supabaseAdmin
+    .from('riders')
+    .update({ penalty_count: current + 1 })
+    .eq('id', riderId);
+  await enforcePenaltySuspension(riderId);
+}
 
 // ─── S3: COD policy, prepaid-only customers, unreachable resolution ─────────
 
@@ -2921,6 +3100,8 @@ export interface OpenUnreachableReport {
   reportedAt: string | null;
   retryCallAt: string | null;
   cancelDueAt: string | null;
+  waitStartedAt?: string | null;
+  waitExpiresAt?: string | null;
   leaveAtDoorAuthorizedAt: string | null;
   batchId: string | null;
   batchIndex: number | null;
@@ -2950,7 +3131,7 @@ export async function getOpenUnreachableReports(): Promise<{
   const { data: reportRows, error } = await tenantDb(tenantId)
     .select(
       'order_unreachable_reports',
-      'id, order_id, rider_id, report_kind, first_call_at, reported_at, retry_call_at, cancel_due_at, leave_at_door_authorized_at, batch_id, batch_index',
+      'id, order_id, rider_id, report_kind, first_call_at, reported_at, retry_call_at, cancel_due_at, wait_started_at, wait_expires_at, leave_at_door_authorized_at, batch_id, batch_index',
     )
     .eq('status', 'open')
     .not('reported_at', 'is', null)
@@ -2992,6 +3173,8 @@ export async function getOpenUnreachableReports(): Promise<{
         reportedAt: (r.reported_at as string | null) ?? null,
         retryCallAt: (r.retry_call_at as string | null) ?? null,
         cancelDueAt: (r.cancel_due_at as string | null) ?? null,
+        waitStartedAt: (r.wait_started_at as string | null) ?? null,
+        waitExpiresAt: (r.wait_expires_at as string | null) ?? null,
         leaveAtDoorAuthorizedAt: (r.leave_at_door_authorized_at as string | null) ?? null,
         batchId: (r.batch_id as string | null) ?? null,
         batchIndex: (r.batch_index as number | null) ?? null,

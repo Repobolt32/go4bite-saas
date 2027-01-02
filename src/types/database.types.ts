@@ -229,14 +229,14 @@ isOneToOne: false
                   ]
                 },"dish_ratings": {
                   Row: {
-                    "comment": string | null,"created_at": string,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number
+                    "comment": string | null,"created_at": string,"id": string,"menu_item_id": string | null,"order_id": string,"rating": number,"restaurant_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id": string,"rating": number,"restaurant_id"?: string | null
                   }
                   Update: {
-                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number
+                    "comment"?: string | null,"created_at"?: string,"id"?: string,"menu_item_id"?: string | null,"order_id"?: string,"rating"?: number,"restaurant_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -262,6 +262,12 @@ isOneToOne: false
       columns: ["order_id"]
 isOneToOne: false
       referencedRelation: "orders_tracking"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "dish_ratings_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
       referencedColumns: ["id"]
     }
                   ]
@@ -345,6 +351,26 @@ isOneToOne: false
                   Relationships: [
                     {
       foreignKeyName: "offers_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"order_daily_counters": {
+                  Row: {
+                    "last_serial": number,"order_day": string,"restaurant_id": string | null,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "last_serial"?: number,"order_day": string,"restaurant_id"?: string | null,"updated_at"?: string
+                  }
+                  Update: {
+                    "last_serial"?: number,"order_day"?: string,"restaurant_id"?: string | null,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "order_daily_counters_restaurant_id_fkey"
       columns: ["restaurant_id"]
 isOneToOne: false
       referencedRelation: "restaurants"
@@ -505,14 +531,14 @@ isOneToOne: true
                   ]
                 },"order_returns": {
                   Row: {
-                    "batch_id": string | null,"clock_started_at": string | null,"confirmed_at": string | null,"confirmed_by": string | null,"created_at": string,"evidence_url": string | null,"force_close_reason": string | null,"force_closed_at": string | null,"handed_back_at": string | null,"id": string,"notes": string | null,"order_id": string,"penalty_amount": number,"penalty_reason": string | null,"restaurant_id": string | null,"return_leg_earning": number,"rider_id": string,"status": string
+                    "batch_id": string | null,"clock_started_at": string | null,"confirmed_at": string | null,"confirmed_by": string | null,"created_at": string,"evidence_url": string | null,"force_close_reason": string | null,"force_closed_at": string | null,"handed_back_at": string | null,"id": string,"notes": string | null,"order_id": string,"penalty_applied_at": string | null,"penalty_applied_settlement_id": string | null,"penalty_amount": number,"penalty_reason": string | null,"restaurant_id": string | null,"return_leg_earning": number,"rider_id": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id": string,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id": string,"status"?: string
+                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id": string,"penalty_applied_at"?: string | null,"penalty_applied_settlement_id"?: string | null,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id": string,"status"?: string
                   }
                   Update: {
-                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id"?: string,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id"?: string,"status"?: string
+                    "batch_id"?: string | null,"clock_started_at"?: string | null,"confirmed_at"?: string | null,"confirmed_by"?: string | null,"created_at"?: string,"evidence_url"?: string | null,"force_close_reason"?: string | null,"force_closed_at"?: string | null,"handed_back_at"?: string | null,"id"?: string,"notes"?: string | null,"order_id"?: string,"penalty_applied_at"?: string | null,"penalty_applied_settlement_id"?: string | null,"penalty_amount"?: number,"penalty_reason"?: string | null,"restaurant_id"?: string | null,"return_leg_earning"?: number,"rider_id"?: string,"status"?: string
                   }
                   Relationships: [
                     {
@@ -549,14 +575,14 @@ isOneToOne: false
                   ]
                 },"order_unreachable_reports": {
                   Row: {
-                    "batch_id": string | null,"batch_index": number | null,"cancel_due_at": string | null,"created_at": string,"first_call_at": string | null,"first_call_lat": number | null,"first_call_lng": number | null,"id": string,"leave_at_door_authorized_at": string | null,"leave_at_door_authorized_by": string | null,"order_id": string,"report_kind": string,"report_lat": number | null,"report_lng": number | null,"reported_at": string | null,"resolution_note": string | null,"resolved_at": string | null,"resolved_by": string | null,"restaurant_id": string,"retry_call_at": string | null,"retry_call_lat": number | null,"retry_call_lng": number | null,"rider_id": string,"status": string,"updated_at": string
+                    "declared_at": string | null,"dispute_closed_at": string | null,"dispute_opened_at": string | null,"dispute_status": string,"evidence_content_type": string | null,"evidence_object_path": string | null,"evidence_purged_at": string | null,"evidence_size_bytes": number | null,"evidence_uploaded_at": string | null,"evidence_uploaded_by": string | null,"outcome": string | null,"refund_amount": number | null,"return_id": string | null,"wait_expires_at": string | null,"wait_started_at": string | null,"batch_id": string | null,"batch_index": number | null,"cancel_due_at": string | null,"created_at": string,"first_call_at": string | null,"first_call_lat": number | null,"first_call_lng": number | null,"id": string,"leave_at_door_authorized_at": string | null,"leave_at_door_authorized_by": string | null,"order_id": string,"report_kind": string,"report_lat": number | null,"report_lng": number | null,"reported_at": string | null,"resolution_note": string | null,"resolved_at": string | null,"resolved_by": string | null,"restaurant_id": string,"retry_call_at": string | null,"retry_call_lat": number | null,"retry_call_lng": number | null,"rider_id": string,"status": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "batch_id"?: string | null,"batch_index"?: number | null,"cancel_due_at"?: string | null,"created_at"?: string,"first_call_at"?: string | null,"first_call_lat"?: number | null,"first_call_lng"?: number | null,"id"?: string,"leave_at_door_authorized_at"?: string | null,"leave_at_door_authorized_by"?: string | null,"order_id": string,"report_kind"?: string,"report_lat"?: number | null,"report_lng"?: number | null,"reported_at"?: string | null,"resolution_note"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"restaurant_id": string,"retry_call_at"?: string | null,"retry_call_lat"?: number | null,"retry_call_lng"?: number | null,"rider_id": string,"status"?: string,"updated_at"?: string
+                    "declared_at"?: string | null,"dispute_closed_at"?: string | null,"dispute_opened_at"?: string | null,"dispute_status"?: string,"evidence_content_type"?: string | null,"evidence_object_path"?: string | null,"evidence_purged_at"?: string | null,"evidence_size_bytes"?: number | null,"evidence_uploaded_at"?: string | null,"evidence_uploaded_by"?: string | null,"outcome"?: string | null,"refund_amount"?: number | null,"return_id"?: string | null,"wait_expires_at"?: string | null,"wait_started_at"?: string | null,"batch_id"?: string | null,"batch_index"?: number | null,"cancel_due_at"?: string | null,"created_at"?: string,"first_call_at"?: string | null,"first_call_lat"?: number | null,"first_call_lng"?: number | null,"id"?: string,"leave_at_door_authorized_at"?: string | null,"leave_at_door_authorized_by"?: string | null,"order_id": string,"report_kind"?: string,"report_lat"?: number | null,"report_lng"?: number | null,"reported_at"?: string | null,"resolution_note"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"restaurant_id": string,"retry_call_at"?: string | null,"retry_call_lat"?: number | null,"retry_call_lng"?: number | null,"rider_id": string,"status"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "batch_id"?: string | null,"batch_index"?: number | null,"cancel_due_at"?: string | null,"created_at"?: string,"first_call_at"?: string | null,"first_call_lat"?: number | null,"first_call_lng"?: number | null,"id"?: string,"leave_at_door_authorized_at"?: string | null,"leave_at_door_authorized_by"?: string | null,"order_id"?: string,"report_kind"?: string,"report_lat"?: number | null,"report_lng"?: number | null,"reported_at"?: string | null,"resolution_note"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"restaurant_id"?: string,"retry_call_at"?: string | null,"retry_call_lat"?: number | null,"retry_call_lng"?: number | null,"rider_id"?: string,"status"?: string,"updated_at"?: string
+                    "declared_at"?: string | null,"dispute_closed_at"?: string | null,"dispute_opened_at"?: string | null,"dispute_status"?: string,"evidence_content_type"?: string | null,"evidence_object_path"?: string | null,"evidence_purged_at"?: string | null,"evidence_size_bytes"?: number | null,"evidence_uploaded_at"?: string | null,"evidence_uploaded_by"?: string | null,"outcome"?: string | null,"refund_amount"?: number | null,"return_id"?: string | null,"wait_expires_at"?: string | null,"wait_started_at"?: string | null,"batch_id"?: string | null,"batch_index"?: number | null,"cancel_due_at"?: string | null,"created_at"?: string,"first_call_at"?: string | null,"first_call_lat"?: number | null,"first_call_lng"?: number | null,"id"?: string,"leave_at_door_authorized_at"?: string | null,"leave_at_door_authorized_by"?: string | null,"order_id"?: string,"report_kind"?: string,"report_lat"?: number | null,"report_lng"?: number | null,"reported_at"?: string | null,"resolution_note"?: string | null,"resolved_at"?: string | null,"resolved_by"?: string | null,"restaurant_id"?: string,"retry_call_at"?: string | null,"retry_call_lat"?: number | null,"retry_call_lng"?: number | null,"rider_id"?: string,"status"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -597,16 +623,54 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
-                },"orders": {
+                },"order_unreachable_call_attempts": {
                   Row: {
-                    "accepted_at": string | null,"applied_offers": Json | null,"auto_completed_at": string | null,"awaiting_pickup_otp_at": string | null,"batch_id": string | null,"batch_index": number | null,"cancel_reason": string | null,"cancellation_fee_amount": number | null,"cancellation_refund_amount": number | null,"cancellation_stage": number | null,"cancelled_by": string | null,"created_at": string | null,"customer_help_message": string | null,"customer_name": string,"customer_phone": string,"deleted_at": string | null,"delivered_at": string | null,"delivery_address": string,"delivery_code_attempts": number,"delivery_code_encrypted": string | null,"delivery_code_hash": string | null,"delivery_code_locked_until": string | null,"delivery_code_required": boolean,"delivery_code_verified_at": string | null,"delivery_coordinates": Json | null,"delivery_fee": number | null,"delivery_override_at": string | null,"delivery_override_by": string | null,"delivery_override_reason": string | null,"discount_amount": number | null,"distance_km": number | null,"duration_seconds": number | null,"eta_last_updated": string | null,"eta_minutes": number | null,"food_ready_at": string | null,"friendly_id": string | null,"id": string,"idempotency_key": string | null,"invoice_fy": string | null,"invoice_issued_at": string | null,"invoice_number": string | null,"items": NonNullable<Json>,"last_location_timestamp": string | null,"lat": number | null,"latest_lat": number | null,"latest_lng": number | null,"leave_at_door_at": string | null,"leave_at_door_lat": number | null,"leave_at_door_lng": number | null,"lng": number | null,"manual_dispatch": boolean | null,"manual_dispatch_by": string | null,"manual_dispatch_note": string | null,"order_status": string | null,"paid_at": string | null,"payment_method": string,"payment_status": string | null,"pickup_otp_verified_at": string | null,"prep_deadline": string | null,"rapido_booked_at": string | null,"razorpay_order_id": string | null,"razorpay_payment_id": string | null,"refund_status": string | null,"refunded_amount": number | null,"restaurant_id": string | null,"rider_accepted_at": string | null,"rider_base_pay": number | null,"rider_earning": number | null,"rider_id": string | null,"rider_peak_pay": number | null,"rider_phone": string | null,"rider_return_pay": number | null,"rider_started_at": string | null,"route_fetched_at": string | null,"route_polyline": string | null,"tax_amount": number,"tax_rate": number,"total_amount": number,"tracking_url": string | null,"updated_at": string | null,"utf_at": string | null,"utf_by": string | null,"utf_reason": string | null,"whatsapp_opt_in": boolean,"whatsapp_opt_in_at": string | null
+                    "attempted_at": string,"id": string,"order_id": string,"report_id": string | null,"restaurant_id": string,"rider_id": string,"sequence": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "accepted_at"?: string | null,"applied_offers"?: Json | null,"auto_completed_at"?: string | null,"awaiting_pickup_otp_at"?: string | null,"batch_id"?: string | null,"batch_index"?: number | null,"cancel_reason"?: string | null,"cancellation_fee_amount"?: number | null,"cancellation_refund_amount"?: number | null,"cancellation_stage"?: number | null,"cancelled_by"?: string | null,"created_at"?: string | null,"customer_help_message"?: string | null,"customer_name": string,"customer_phone": string,"deleted_at"?: string | null,"delivered_at"?: string | null,"delivery_address": string,"delivery_code_attempts"?: number,"delivery_code_encrypted"?: string | null,"delivery_code_hash"?: string | null,"delivery_code_locked_until"?: string | null,"delivery_code_required"?: boolean,"delivery_code_verified_at"?: string | null,"delivery_coordinates"?: Json | null,"delivery_fee"?: number | null,"delivery_override_at"?: string | null,"delivery_override_by"?: string | null,"delivery_override_reason"?: string | null,"discount_amount"?: number | null,"distance_km"?: number | null,"duration_seconds"?: number | null,"eta_last_updated"?: string | null,"eta_minutes"?: number | null,"food_ready_at"?: string | null,"friendly_id"?: string | null,"id"?: string,"idempotency_key"?: string | null,"invoice_fy"?: string | null,"invoice_issued_at"?: string | null,"invoice_number"?: string | null,"items": NonNullable<Json>,"last_location_timestamp"?: string | null,"lat"?: number | null,"latest_lat"?: number | null,"latest_lng"?: number | null,"leave_at_door_at"?: string | null,"leave_at_door_lat"?: number | null,"leave_at_door_lng"?: number | null,"lng"?: number | null,"manual_dispatch"?: boolean | null,"manual_dispatch_by"?: string | null,"manual_dispatch_note"?: string | null,"order_status"?: string | null,"paid_at"?: string | null,"payment_method": string,"payment_status"?: string | null,"pickup_otp_verified_at"?: string | null,"prep_deadline"?: string | null,"rapido_booked_at"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"refund_status"?: string | null,"refunded_amount"?: number | null,"restaurant_id"?: string | null,"rider_accepted_at"?: string | null,"rider_base_pay"?: number | null,"rider_earning"?: number | null,"rider_id"?: string | null,"rider_peak_pay"?: number | null,"rider_phone"?: string | null,"rider_return_pay"?: number | null,"rider_started_at"?: string | null,"route_fetched_at"?: string | null,"route_polyline"?: string | null,"tax_amount"?: number,"tax_rate"?: number,"total_amount": number,"tracking_url"?: string | null,"updated_at"?: string | null,"utf_at"?: string | null,"utf_by"?: string | null,"utf_reason"?: string | null,"whatsapp_opt_in"?: boolean,"whatsapp_opt_in_at"?: string | null
+                    "attempted_at"?: string,"id"?: string,"order_id": string,"report_id"?: string | null,"restaurant_id": string,"rider_id": string,"sequence": number
                   }
                   Update: {
-                    "accepted_at"?: string | null,"applied_offers"?: Json | null,"auto_completed_at"?: string | null,"awaiting_pickup_otp_at"?: string | null,"batch_id"?: string | null,"batch_index"?: number | null,"cancel_reason"?: string | null,"cancellation_fee_amount"?: number | null,"cancellation_refund_amount"?: number | null,"cancellation_stage"?: number | null,"cancelled_by"?: string | null,"created_at"?: string | null,"customer_help_message"?: string | null,"customer_name"?: string,"customer_phone"?: string,"deleted_at"?: string | null,"delivered_at"?: string | null,"delivery_address"?: string,"delivery_code_attempts"?: number,"delivery_code_encrypted"?: string | null,"delivery_code_hash"?: string | null,"delivery_code_locked_until"?: string | null,"delivery_code_required"?: boolean,"delivery_code_verified_at"?: string | null,"delivery_coordinates"?: Json | null,"delivery_fee"?: number | null,"delivery_override_at"?: string | null,"delivery_override_by"?: string | null,"delivery_override_reason"?: string | null,"discount_amount"?: number | null,"distance_km"?: number | null,"duration_seconds"?: number | null,"eta_last_updated"?: string | null,"eta_minutes"?: number | null,"food_ready_at"?: string | null,"friendly_id"?: string | null,"id"?: string,"idempotency_key"?: string | null,"invoice_fy"?: string | null,"invoice_issued_at"?: string | null,"invoice_number"?: string | null,"items"?: NonNullable<Json>,"last_location_timestamp"?: string | null,"lat"?: number | null,"latest_lat"?: number | null,"latest_lng"?: number | null,"leave_at_door_at"?: string | null,"leave_at_door_lat"?: number | null,"leave_at_door_lng"?: number | null,"lng"?: number | null,"manual_dispatch"?: boolean | null,"manual_dispatch_by"?: string | null,"manual_dispatch_note"?: string | null,"order_status"?: string | null,"paid_at"?: string | null,"payment_method"?: string,"payment_status"?: string | null,"pickup_otp_verified_at"?: string | null,"prep_deadline"?: string | null,"rapido_booked_at"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"refund_status"?: string | null,"refunded_amount"?: number | null,"restaurant_id"?: string | null,"rider_accepted_at"?: string | null,"rider_base_pay"?: number | null,"rider_earning"?: number | null,"rider_id"?: string | null,"rider_peak_pay"?: number | null,"rider_phone"?: string | null,"rider_return_pay"?: number | null,"rider_started_at"?: string | null,"route_fetched_at"?: string | null,"route_polyline"?: string | null,"tax_amount"?: number,"tax_rate"?: number,"total_amount"?: number,"tracking_url"?: string | null,"updated_at"?: string | null,"utf_at"?: string | null,"utf_by"?: string | null,"utf_reason"?: string | null,"whatsapp_opt_in"?: boolean,"whatsapp_opt_in_at"?: string | null
+                    "attempted_at"?: string,"id"?: string,"order_id"?: string,"report_id"?: string | null,"restaurant_id"?: string,"rider_id"?: string,"sequence"?: number
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "order_unreachable_call_attempts_order_id_fkey"
+      columns: ["order_id"]
+isOneToOne: false
+      referencedRelation: "orders"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "order_unreachable_call_attempts_report_id_fkey"
+      columns: ["report_id"]
+isOneToOne: false
+      referencedRelation: "order_unreachable_reports"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "order_unreachable_call_attempts_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "order_unreachable_call_attempts_rider_id_fkey"
+      columns: ["rider_id"]
+isOneToOne: false
+      referencedRelation: "riders"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"orders": {
+                  Row: {
+                    "accepted_at": string | null,"applied_offers": Json | null,"auto_completed_at": string | null,"awaiting_pickup_otp_at": string | null,"batch_id": string | null,"batch_index": number | null,"cancel_reason": string | null,"cancellation_fee_amount": number | null,"cancellation_refund_amount": number | null,"cancellation_stage": number | null,"cancelled_by": string | null,"created_at": string | null,"customer_arrival_at": string | null,"customer_arrival_lat": number | null,"customer_arrival_lng": number | null,"customer_help_message": string | null,"customer_name": string,"customer_phone": string,"deleted_at": string | null,"delivered_at": string | null,"delivery_address": string,"delivery_code_attempts": number,"delivery_code_encrypted": string | null,"delivery_code_hash": string | null,"delivery_code_locked_until": string | null,"delivery_code_required": boolean,"delivery_code_verified_at": string | null,"delivery_coordinates": Json | null,"delivery_fee": number | null,"delivery_override_at": string | null,"delivery_override_by": string | null,"delivery_override_reason": string | null,"discount_amount": number | null,"distance_km": number | null,"duration_seconds": number | null,"eta_last_updated": string | null,"eta_minutes": number | null,"food_ready_at": string | null,"friendly_id": string | null,"id": string,"idempotency_key": string | null,"invoice_fy": string | null,"invoice_issued_at": string | null,"invoice_number": string | null,"items": NonNullable<Json>,"last_location_timestamp": string | null,"lat": number | null,"latest_lat": number | null,"latest_lng": number | null,"leave_at_door_at": string | null,"leave_at_door_lat": number | null,"leave_at_door_lng": number | null,"lng": number | null,"manual_dispatch": boolean | null,"manual_dispatch_by": string | null,"manual_dispatch_note": string | null,"order_status": string | null,"order_day": string | null,"paid_at": string | null,"payment_method": string,"payment_status": string | null,"pickup_otp_verified_at": string | null,"pickup_issue_at": string | null,"prep_deadline": string | null,"rapido_booked_at": string | null,"razorpay_order_id": string | null,"razorpay_payment_id": string | null,"refund_status": string | null,"refunded_amount": number | null,"restaurant_id": string | null,"rider_accepted_at": string | null,"rider_base_pay": number | null,"rider_earning": number | null,"rider_id": string | null,"rider_peak_pay": number | null,"rider_phone": string | null,"rider_return_pay": number | null,"rider_started_at": string | null,"route_fetched_at": string | null,"route_polyline": string | null,"tax_amount": number,"tax_rate": number,"total_amount": number,"tracking_url": string | null,"updated_at": string | null,"utf_at": string | null,"utf_by": string | null,"utf_reason": string | null,"whatsapp_opt_in": boolean,"whatsapp_opt_in_at": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "accepted_at"?: string | null,"applied_offers"?: Json | null,"auto_completed_at"?: string | null,"awaiting_pickup_otp_at"?: string | null,"batch_id"?: string | null,"batch_index"?: number | null,"cancel_reason"?: string | null,"cancellation_fee_amount"?: number | null,"cancellation_refund_amount"?: number | null,"cancellation_stage"?: number | null,"cancelled_by"?: string | null,"created_at"?: string | null,"customer_arrival_at"?: string | null,"customer_arrival_lat"?: number | null,"customer_arrival_lng"?: number | null,"customer_help_message"?: string | null,"customer_name": string,"customer_phone": string,"deleted_at"?: string | null,"delivered_at"?: string | null,"delivery_address": string,"delivery_code_attempts"?: number,"delivery_code_encrypted"?: string | null,"delivery_code_hash"?: string | null,"delivery_code_locked_until"?: string | null,"delivery_code_required"?: boolean,"delivery_code_verified_at"?: string | null,"delivery_coordinates"?: Json | null,"delivery_fee"?: number | null,"delivery_override_at"?: string | null,"delivery_override_by"?: string | null,"delivery_override_reason"?: string | null,"discount_amount"?: number | null,"distance_km"?: number | null,"duration_seconds"?: number | null,"eta_last_updated"?: string | null,"eta_minutes"?: number | null,"food_ready_at"?: string | null,"friendly_id"?: string | null,"id"?: string,"idempotency_key"?: string | null,"invoice_fy"?: string | null,"invoice_issued_at"?: string | null,"invoice_number"?: string | null,"items": NonNullable<Json>,"last_location_timestamp"?: string | null,"lat"?: number | null,"latest_lat"?: number | null,"latest_lng"?: number | null,"leave_at_door_at"?: string | null,"leave_at_door_lat"?: number | null,"leave_at_door_lng"?: number | null,"lng"?: number | null,"manual_dispatch"?: boolean | null,"manual_dispatch_by"?: string | null,"manual_dispatch_note"?: string | null,"order_status"?: string | null,"order_day"?: string | null,"paid_at"?: string | null,"payment_method": string,"payment_status"?: string | null,"pickup_otp_verified_at"?: string | null,"pickup_issue_at"?: string | null,"prep_deadline"?: string | null,"rapido_booked_at"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"refund_status"?: string | null,"refunded_amount"?: number | null,"restaurant_id"?: string | null,"rider_accepted_at"?: string | null,"rider_base_pay"?: number | null,"rider_earning"?: number | null,"rider_id"?: string | null,"rider_peak_pay"?: number | null,"rider_phone"?: string | null,"rider_return_pay"?: number | null,"rider_started_at"?: string | null,"route_fetched_at"?: string | null,"route_polyline"?: string | null,"tax_amount"?: number,"tax_rate"?: number,"total_amount": number,"tracking_url"?: string | null,"updated_at"?: string | null,"utf_at"?: string | null,"utf_by"?: string | null,"utf_reason"?: string | null,"whatsapp_opt_in"?: boolean,"whatsapp_opt_in_at"?: string | null
+                  }
+                  Update: {
+                    "accepted_at"?: string | null,"applied_offers"?: Json | null,"auto_completed_at"?: string | null,"awaiting_pickup_otp_at"?: string | null,"batch_id"?: string | null,"batch_index"?: number | null,"cancel_reason"?: string | null,"cancellation_fee_amount"?: number | null,"cancellation_refund_amount"?: number | null,"cancellation_stage"?: number | null,"cancelled_by"?: string | null,"created_at"?: string | null,"customer_arrival_at"?: string | null,"customer_arrival_lat"?: number | null,"customer_arrival_lng"?: number | null,"customer_help_message"?: string | null,"customer_name"?: string,"customer_phone"?: string,"deleted_at"?: string | null,"delivered_at"?: string | null,"delivery_address"?: string,"delivery_code_attempts"?: number,"delivery_code_encrypted"?: string | null,"delivery_code_hash"?: string | null,"delivery_code_locked_until"?: string | null,"delivery_code_required"?: boolean,"delivery_code_verified_at"?: string | null,"delivery_coordinates"?: Json | null,"delivery_fee"?: number | null,"delivery_override_at"?: string | null,"delivery_override_by"?: string | null,"delivery_override_reason"?: string | null,"discount_amount"?: number | null,"distance_km"?: number | null,"duration_seconds"?: number | null,"eta_last_updated"?: string | null,"eta_minutes"?: number | null,"food_ready_at"?: string | null,"friendly_id"?: string | null,"id"?: string,"idempotency_key"?: string | null,"invoice_fy"?: string | null,"invoice_issued_at"?: string | null,"invoice_number"?: string | null,"items"?: NonNullable<Json>,"last_location_timestamp"?: string | null,"lat"?: number | null,"latest_lat"?: number | null,"latest_lng"?: number | null,"leave_at_door_at"?: string | null,"leave_at_door_lat"?: number | null,"leave_at_door_lng"?: number | null,"lng"?: number | null,"manual_dispatch"?: boolean | null,"manual_dispatch_by"?: string | null,"manual_dispatch_note"?: string | null,"order_status"?: string | null,"order_day"?: string | null,"paid_at"?: string | null,"payment_method"?: string,"payment_status"?: string | null,"pickup_otp_verified_at"?: string | null,"pickup_issue_at"?: string | null,"prep_deadline"?: string | null,"rapido_booked_at"?: string | null,"razorpay_order_id"?: string | null,"razorpay_payment_id"?: string | null,"refund_status"?: string | null,"refunded_amount"?: number | null,"restaurant_id"?: string | null,"rider_accepted_at"?: string | null,"rider_base_pay"?: number | null,"rider_earning"?: number | null,"rider_id"?: string | null,"rider_peak_pay"?: number | null,"rider_phone"?: string | null,"rider_return_pay"?: number | null,"rider_started_at"?: string | null,"route_fetched_at"?: string | null,"route_polyline"?: string | null,"tax_amount"?: number,"tax_rate"?: number,"total_amount"?: number,"tracking_url"?: string | null,"updated_at"?: string | null,"utf_at"?: string | null,"utf_by"?: string | null,"utf_reason"?: string | null,"whatsapp_opt_in"?: boolean,"whatsapp_opt_in_at"?: string | null
                   }
                   Relationships: [
                     {
@@ -847,14 +911,14 @@ isOneToOne: true
                   ]
                 },"restaurant_profile": {
                   Row: {
-                    "address": string | null,"bill_footer": string | null,"city": string | null,"email": string | null,"fssai_license": string | null,"gst_rate": number,"gstin": string | null,"iso_license": string | null,"name": string | null,"phone": string | null,"pincode": string | null,"restaurant_id": string,"state": string | null,"tax_enabled": boolean,"updated_at": string
+                    "address": string | null,"bill_footer": string | null,"city": string | null,"email": string | null,"fssai_license": string | null,"gst_rate": number,"gstin": string | null,"iso_license": string | null,"name": string | null,"order_prefix": string,"phone": string | null,"pincode": string | null,"restaurant_id": string,"state": string | null,"tax_enabled": boolean,"updated_at": string,"visiting_card_address": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"phone"?: string | null,"pincode"?: string | null,"restaurant_id": string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string
+                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"order_prefix"?: string,"phone"?: string | null,"pincode"?: string | null,"restaurant_id": string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string,"visiting_card_address"?: string | null
                   }
                   Update: {
-                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"phone"?: string | null,"pincode"?: string | null,"restaurant_id"?: string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string
+                    "address"?: string | null,"bill_footer"?: string | null,"city"?: string | null,"email"?: string | null,"fssai_license"?: string | null,"gst_rate"?: number,"gstin"?: string | null,"iso_license"?: string | null,"name"?: string | null,"order_prefix"?: string,"phone"?: string | null,"pincode"?: string | null,"restaurant_id"?: string,"state"?: string | null,"tax_enabled"?: boolean,"updated_at"?: string,"visiting_card_address"?: string | null
                   }
                   Relationships: [
                     {
@@ -881,14 +945,14 @@ isOneToOne: true
                   ]
                 },"restaurant_settings_v2": {
                   Row: {
-                    "auto_reject_minutes": number,"cancellation_fee": number | null,"cancellation_fee_type": string,"close_time": string | null,"cod_enabled": boolean,"created_at": string,"delivery_enabled": boolean,"delivery_rate_per_km": number,"leave_at_door_enabled": boolean,"max_delivery_radius": number,"min_order_amount": number,"open_time": string | null,"peak_pay_amount": number,"peak_pay_enabled": boolean,"peak_pay_end": string | null,"peak_pay_start": string | null,"prep_time_minutes": number,"rating_display_threshold": number,"restaurant_id": string,"return_pay_enabled": boolean,"return_pay_per_km": number,"rider_base_rate_per_km": number,"updated_at": string
+                    "auto_reject_minutes": number,"batching_enabled": boolean,"cancellation_fee": number | null,"cancellation_fee_type": string,"close_time": string | null,"customer_unavailable_alert_template_lang": string | null,"customer_unavailable_alert_template_name": string | null,"cod_enabled": boolean,"created_at": string,"delivery_enabled": boolean,"delivery_rate_per_km": number,"leave_at_door_enabled": boolean,"max_delivery_radius": number,"min_order_amount": number,"open_time": string | null,"peak_pay_amount": number,"peak_pay_enabled": boolean,"peak_pay_end": string | null,"peak_pay_start": string | null,"prep_time_minutes": number,"rating_display_threshold": number,"restaurant_id": string,"return_pay_enabled": boolean,"return_pay_per_km": number,"rider_base_rate_per_km": number,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "auto_reject_minutes"?: number,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"cod_enabled"?: boolean,"created_at"?: string,"delivery_enabled"?: boolean,"delivery_rate_per_km"?: number,"leave_at_door_enabled"?: boolean,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"peak_pay_amount"?: number,"peak_pay_enabled"?: boolean,"peak_pay_end"?: string | null,"peak_pay_start"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id": string,"return_pay_enabled"?: boolean,"return_pay_per_km"?: number,"rider_base_rate_per_km"?: number,"updated_at"?: string
+                    "auto_reject_minutes"?: number,"batching_enabled"?: boolean,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"customer_unavailable_alert_template_lang"?: string | null,"customer_unavailable_alert_template_name"?: string | null,"cod_enabled"?: boolean,"created_at"?: string,"delivery_enabled"?: boolean,"delivery_rate_per_km"?: number,"leave_at_door_enabled"?: boolean,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"peak_pay_amount"?: number,"peak_pay_enabled"?: boolean,"peak_pay_end"?: string | null,"peak_pay_start"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id": string,"return_pay_enabled"?: boolean,"return_pay_per_km"?: number,"rider_base_rate_per_km"?: number,"updated_at"?: string
                   }
                   Update: {
-                    "auto_reject_minutes"?: number,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"cod_enabled"?: boolean,"created_at"?: string,"delivery_enabled"?: boolean,"delivery_rate_per_km"?: number,"leave_at_door_enabled"?: boolean,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"peak_pay_amount"?: number,"peak_pay_enabled"?: boolean,"peak_pay_end"?: string | null,"peak_pay_start"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id"?: string,"return_pay_enabled"?: boolean,"return_pay_per_km"?: number,"rider_base_rate_per_km"?: number,"updated_at"?: string
+                    "auto_reject_minutes"?: number,"batching_enabled"?: boolean,"cancellation_fee"?: number | null,"cancellation_fee_type"?: string,"close_time"?: string | null,"customer_unavailable_alert_template_lang"?: string | null,"customer_unavailable_alert_template_name"?: string | null,"cod_enabled"?: boolean,"created_at"?: string,"delivery_enabled"?: boolean,"delivery_rate_per_km"?: number,"leave_at_door_enabled"?: boolean,"max_delivery_radius"?: number,"min_order_amount"?: number,"open_time"?: string | null,"peak_pay_amount"?: number,"peak_pay_enabled"?: boolean,"peak_pay_end"?: string | null,"peak_pay_start"?: string | null,"prep_time_minutes"?: number,"rating_display_threshold"?: number,"restaurant_id"?: string,"return_pay_enabled"?: boolean,"return_pay_per_km"?: number,"rider_base_rate_per_km"?: number,"updated_at"?: string
                   }
                   Relationships: [
                     {
@@ -1041,6 +1105,38 @@ isOneToOne: false
       referencedColumns: ["id"]
     },{
       foreignKeyName: "rider_offer_rejections_rider_id_fkey"
+      columns: ["rider_id"]
+isOneToOne: false
+      referencedRelation: "riders_tracking"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"rider_debt_balances": {
+                  Row: {
+                    "created_at": string,"outstanding_penalty_debt": number,"restaurant_id": string,"rider_id": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"outstanding_penalty_debt"?: number,"restaurant_id": string,"rider_id": string,"updated_at"?: string
+                  }
+                  Update: {
+                    "created_at"?: string,"outstanding_penalty_debt"?: number,"restaurant_id"?: string,"rider_id"?: string,"updated_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "rider_debt_balances_restaurant_id_fkey"
+      columns: ["restaurant_id"]
+isOneToOne: false
+      referencedRelation: "restaurants"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_debt_balances_rider_id_fkey"
+      columns: ["rider_id"]
+isOneToOne: false
+      referencedRelation: "riders"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "rider_debt_balances_rider_id_fkey"
       columns: ["rider_id"]
 isOneToOne: false
       referencedRelation: "riders_tracking"
@@ -1269,6 +1365,11 @@ isOneToOne: false
                 }
           }
           Functions: {
+            "accept_second_order_batch_v2":
+{ Args: { "p_active_order_id": string,"p_candidate_order_id": string,"p_expected_active_accepted_at": string | null,"p_expected_active_created_at": string | null,"p_expected_active_distance_km": number | null,"p_expected_active_duration_seconds": number | null,"p_expected_active_eta_minutes": number | null,"p_expected_active_lat": number | null,"p_expected_active_lng": number | null,"p_expected_active_prep_deadline": string | null,"p_expected_active_rider_accepted_at": string | null,"p_expected_active_rider_earning": number | null,"p_expected_active_rider_peak_pay": number | null,"p_expected_active_status": string | null,"p_expected_base_rate_per_km": number,"p_expected_candidate_accepted_at": string | null,"p_expected_candidate_created_at": string | null,"p_expected_candidate_distance_km": number | null,"p_expected_candidate_duration_seconds": number | null,"p_expected_candidate_eta_minutes": number | null,"p_expected_candidate_lat": number | null,"p_expected_candidate_lng": number | null,"p_expected_candidate_prep_deadline": string | null,"p_expected_candidate_rider_earning": number | null,"p_expected_candidate_rider_peak_pay": number | null,"p_expected_candidate_status": string | null,"p_expected_peak_pay_amount": number,"p_expected_peak_pay_enabled": boolean,"p_expected_peak_pay_end": string | null,"p_expected_peak_pay_start": string | null,"p_expected_return_pay_enabled": boolean,"p_expected_return_pay_per_km": number,"p_expected_rider_location_lat": number | null,"p_expected_rider_location_lng": number | null,"p_expected_rider_location_updated_at": string | null,"p_first_base_pay": number,"p_first_order_id": string,"p_first_return_pay": number,"p_restaurant_id": string,"p_rider_id": string,"p_second_base_pay": number,"p_second_order_id": string,"p_second_return_pay": number,"p_trip_distance_km"?: number | null }; Returns: {
+              "accepted": boolean,"batch_id": string | null,"order_ids": (string)[] | null,"reason": string | null,"stop_order": Json | null
+            }[]
+                           },
             "allocate_order_invoice_number":
 { Args: { "p_order_id": string,"p_restaurant_id": string }; Returns: {
               "invoice_fy": string,"invoice_number": string
@@ -1369,6 +1470,11 @@ isOneToOne: false
 "gen_salt":
 { Args: { "": string }; Returns: string
                            },
+"get_dish_rating_stats":
+{ Args: { "p_min_count": number,"p_restaurant_id": string }; Returns: {
+              "average": number,"menu_item_id": string,"rating_count": number
+            }[]
+                           },
 "get_pending_recovery_otp":
 { Args: { "p_phone_local": string,"p_restaurant_id": string }; Returns: {
               "attempts": number,"code_hash": string,"expires_at": string,"id": string,"max_attempts": number
@@ -1409,6 +1515,46 @@ isOneToOne: false
                            },
 "purge_rider_offer_rejections":
 { Args: { "p_cutoff": string }; Returns: number
+                           },
+"get_customer_unavailable_case":
+{ Args: { "p_order_id": string,"p_restaurant_id": string }; Returns: {
+              "alert_error": string | null,"alert_sent_at": string | null,"alert_status": string | null,"attempt_count": number,"declared_at": string | null,"dispute_status": string,"evidence_purged_at": string | null,"evidence_uploaded_at": string | null,"last_attempt_at": string | null,"outcome": string | null,"report_id": string,"resolution_note": string | null,"resolved_at": string | null,"resolved_by": string | null,"status": string,"wait_expires_at": string,"wait_started_at": string
+            }[]
+                           },
+"record_customer_arrival":
+{ Args: { "p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
+              "arrival_at": string | null,"arrival_lat": number | null,"arrival_lng": number | null,"reason": string | null,"result": string
+            }[]
+                           },
+"record_customer_call_attempt":
+{ Args: { "p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
+              "attempt_count": number | null,"attempt_id": string | null,"attempted_at": string | null,"reason": string | null,"result": string,"sequence": number | null
+            }[]
+                           },
+"attach_customer_unavailable_evidence":
+{ Args: { "p_content_type": string,"p_object_path": string,"p_order_id": string,"p_restaurant_id": string,"p_rider_id": string,"p_size": number }; Returns: {
+              "case_id": string | null,"evidence_content_type": string | null,"evidence_object_path": string | null,"evidence_size_bytes": number | null,"evidence_uploaded_at": string | null,"reason": string | null,"result": string,"wait_expires_at": string | null
+            }[]
+                           },
+"list_expired_customer_unavailable_evidence":
+{ Args: { "p_limit"?: number,"p_restaurant_id": string }; Returns: {
+              "case_id": string,"dispute_closed_at": string | null,"evidence_object_path": string,"order_id": string,"resolved_at": string
+            }[]
+                           },
+"mark_customer_unavailable_evidence_purged":
+{ Args: { "p_case_id": string,"p_expected_path": string,"p_restaurant_id": string }; Returns: {
+              "purged": boolean
+            }[]
+                           },
+"set_customer_unavailable_dispute":
+{ Args: { "p_open": boolean,"p_order_id": string,"p_restaurant_id": string }; Returns: {
+              "case_id": string | null,"dispute_closed_at": string | null,"dispute_opened_at": string | null,"dispute_status": string | null,"reason": string | null,"result": string
+            }[]
+                           },
+"start_customer_unavailable_wait":
+{ Args: { "p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
+              "alert_outbox_id": string | null,"alert_status": string | null,"case_id": string | null,"declared_at": string | null,"outcome": string | null,"reason": string | null,"resolved_at": string | null,"result": string,"status": string | null,"wait_expires_at": string | null,"wait_started_at": string | null
+            }[]
                            },
 "record_customer_call":
 { Args: { "p_is_retry"?: boolean,"p_lat": number,"p_lng": number,"p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
@@ -1470,6 +1616,54 @@ isOneToOne: false
               "dispatched": boolean,"order_id": string
             }[]
                            }
+"cancel_order_batch_cleanup":
+{ Args: { "p_order_id": string,"p_restaurant_id": string,"p_survivor_base_pay"?: number | null,"p_survivor_duration_seconds"?: number | null,"p_survivor_earning"?: number | null,"p_survivor_eta_minutes"?: number | null,"p_survivor_return_pay"?: number | null }; Returns: {
+              "batch_deleted": boolean,"ok": boolean,"reason": string | null,"survivor_order_id": string | null
+            }[]
+                           },
+"cancel_order_batch_cleanup_v2":
+{ Args: { "p_expected_base_rate_per_km"?: number | null,"p_expected_peak_pay_amount"?: number | null,"p_expected_peak_pay_enabled"?: boolean | null,"p_expected_peak_pay_end"?: string | null,"p_expected_peak_pay_start"?: string | null,"p_expected_return_pay_enabled"?: boolean | null,"p_expected_return_pay_per_km"?: number | null,"p_expected_survivor_distance_km"?: number | null,"p_expected_survivor_duration_seconds"?: number | null,"p_expected_survivor_eta_minutes"?: number | null,"p_expected_survivor_id"?: string | null,"p_expected_survivor_lat"?: number | null,"p_expected_survivor_lng"?: number | null,"p_expected_survivor_prep_deadline"?: string | null,"p_expected_survivor_rider_base_pay"?: number | null,"p_expected_survivor_rider_earning"?: number | null,"p_expected_survivor_rider_peak_pay"?: number | null,"p_expected_survivor_rider_return_pay"?: number | null,"p_expected_survivor_status"?: string | null,"p_order_id": string,"p_restaurant_id": string,"p_survivor_base_pay"?: number | null,"p_survivor_duration_seconds"?: number | null,"p_survivor_earning"?: number | null,"p_survivor_eta_minutes"?: number | null,"p_survivor_return_pay"?: number | null }; Returns: {
+              "batch_deleted": boolean,"ok": boolean,"reason": string | null,"survivor_order_id": string | null
+            }[]
+                           },
+"dispatch_order_pickup":
+{ Args: { "p_dispatched_by"?: string,"p_order_id": string,"p_restaurant_id": string }; Returns: {
+              "dispatched": boolean,"order_id": string,"reason": string | null
+            }[]
+                           },
+"dispatch_order_pickup_v2":
+{ Args: { "p_dispatched_by"?: string,"p_order_id": string,"p_restaurant_id": string,"p_solo_metrics"?: Json | null }; Returns: {
+              "dispatched": boolean,"order_id": string,"reason": string | null
+            }[]
+                           },
+"normalize_invalid_prepickup_batch":
+{ Args: { "p_apply"?: boolean | null,"p_batch_id": string,"p_restaurant_id": string,"p_solo_metrics"?: Json | null }; Returns: boolean
+                           },
+"normalize_invalid_prepickup_batch_v2":
+{ Args: { "p_apply"?: boolean | null,"p_batch_id": string,"p_metrics"?: Json | null,"p_restaurant_id": string }; Returns: {
+              "normalized": boolean,"ok": boolean,"reason": string | null
+            }[]
+                           },
+"report_pickup_issue":
+{ Args: { "p_order_id": string,"p_restaurant_id": string,"p_rider_id": string,"p_survivor_base_pay"?: number | null,"p_survivor_duration_seconds"?: number | null,"p_survivor_earning"?: number | null,"p_survivor_eta_minutes"?: number | null,"p_survivor_return_pay"?: number | null }; Returns: {
+              "batch_deleted": boolean,"ok": boolean,"reason": string | null,"released_order_id": string | null,"survivor_order_id": string | null
+            }[]
+                           },
+"report_pickup_issue_v2":
+{ Args: { "p_expected_base_rate_per_km"?: number | null,"p_expected_peak_pay_amount"?: number | null,"p_expected_peak_pay_enabled"?: boolean | null,"p_expected_peak_pay_end"?: string | null,"p_expected_peak_pay_start"?: string | null,"p_expected_return_pay_enabled"?: boolean | null,"p_expected_return_pay_per_km"?: number | null,"p_expected_survivor_distance_km"?: number | null,"p_expected_survivor_duration_seconds"?: number | null,"p_expected_survivor_eta_minutes"?: number | null,"p_expected_survivor_id"?: string | null,"p_expected_survivor_lat"?: number | null,"p_expected_survivor_lng"?: number | null,"p_expected_survivor_prep_deadline"?: string | null,"p_expected_survivor_rider_base_pay"?: number | null,"p_expected_survivor_rider_earning"?: number | null,"p_expected_survivor_rider_peak_pay"?: number | null,"p_expected_survivor_rider_return_pay"?: number | null,"p_expected_survivor_status"?: string | null,"p_order_id": string,"p_restaurant_id": string,"p_rider_id": string,"p_survivor_base_pay"?: number | null,"p_survivor_duration_seconds"?: number | null,"p_survivor_earning"?: number | null,"p_survivor_eta_minutes"?: number | null,"p_survivor_return_pay"?: number | null }; Returns: {
+              "batch_deleted": boolean,"ok": boolean,"reason": string | null,"released_order_id": string | null,"survivor_order_id": string | null
+            }[]
+                           },
+"verify_order_pickup_code":
+{ Args: { "p_order_id": string,"p_restaurant_id": string,"p_rider_id": string }; Returns: {
+              "dispatched": boolean,"order_id": string,"reason": string | null
+            }[]
+                           },
+"verify_order_pickup_code_v2":
+{ Args: { "p_order_id": string,"p_restaurant_id": string,"p_rider_id": string,"p_solo_metrics"?: Json | null }; Returns: {
+              "dispatched": boolean,"order_id": string,"reason": string | null
+            }[]
+                           },
           }
           Enums: {
             [_ in never]: never

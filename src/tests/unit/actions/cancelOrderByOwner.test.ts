@@ -3,17 +3,20 @@ import { cancelOrderByOwner } from '@/app/actions/ownerActions';
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  rpc: vi.fn(),
   tenantDb: vi.fn(),
   verifyAdminSession: vi.fn(),
   executeRefund: vi.fn(),
   closePickupCode: vi.fn(),
-  dissolveBatchOnPreDispatchCancel: vi.fn(),
+  dissolveBatchForOrder: vi.fn(),
+  isInvalidPrePickupBatch: vi.fn(),
+  soloMetricsForInvalidPrePickupBatch: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', () => ({ verifyAdminSession: mocks.verifyAdminSession }));
 
 vi.mock('@/lib/supabaseAdmin', () => ({
-  supabaseAdmin: { from: mocks.from },
+  supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
 }));
 
 vi.mock('@/lib/tenantDb', () => ({
@@ -35,11 +38,24 @@ vi.mock('@/lib/pickupCode', () => ({
   closePickupCode: mocks.closePickupCode,
 }));
 
-vi.mock('@/lib/batchDissolution', () => ({ dissolveBatchOnPreDispatchCancel: mocks.dissolveBatchOnPreDispatchCancel }));
+vi.mock('@/lib/batchDissolution', () => ({
+  dissolveBatchForOrder: mocks.dissolveBatchForOrder,
+  isInvalidPrePickupBatch: mocks.isInvalidPrePickupBatch,
+  soloMetricsForInvalidPrePickupBatch: mocks.soloMetricsForInvalidPrePickupBatch,
+}));
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
 const ORDER_ID = '11111111-1111-4111-8111-111111111111';
+
+// Authoritative DB clock used for the release-window gate.
+const DB_NOW_ISO = '2027-01-01T00:00:00.000Z';
+// 60s before the DB clock → released (30s window; boundary included).
+const RELEASED_CREATED = '2026-12-31T23:59:00.000Z';
+// 10s before the DB clock → still inside the release window.
+const INSIDE_CREATED = '2026-12-31T23:59:50.000Z';
+// Exactly at the release boundary (30s before DB now).
+const BOUNDARY_CREATED = '2026-12-31T23:59:30.000Z';
 
 type Result = { data: unknown; error: unknown };
 
@@ -81,6 +97,10 @@ const baseOrder = {
   payment_status: 'paid',
   total_amount: 450,
   refunded_amount: 0,
+  created_at: RELEASED_CREATED,
+  paid_at: RELEASED_CREATED,
+  accepted_at: RELEASED_CREATED,
+  razorpay_payment_id: 'pay_test',
 };
 
 function program(order: Result, updated: Result = { data: { id: ORDER_ID, payment_status: 'requires_refund' }, error: null }) {
@@ -96,6 +116,7 @@ beforeEach(() => {
   mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin', tenantId: 'tenant-1' } });
   mocks.executeRefund.mockResolvedValue({ success: true });
   mocks.closePickupCode.mockResolvedValue(undefined);
+  mocks.rpc.mockResolvedValue({ data: DB_NOW_ISO, error: null });
   mocks.tenantDb.mockImplementation((tenantId: string) => ({
     select: (table: string, columns: string) =>
       mocks.from(table).select(columns).eq('restaurant_id', tenantId),
@@ -135,11 +156,127 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
     expect(mocks.from).not.toHaveBeenCalled();
   });
 
-  it('refuses before Accept — Reject is the bell exit', async () => {
-    program({ data: { ...baseOrder, order_status: 'confirmed' }, error: null });
+  it('refuses a created order — Reject is the bell exit before confirmation', async () => {
+    program({ data: { ...baseOrder, order_status: 'created' }, error: null });
     const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
     expect(res.success).toBe(false);
-    expect(res.error).toMatch(/after accept/i);
+    expect(res.error).toMatch(/not been confirmed/i);
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('cancels a released confirmed online order on the database clock', async () => {
+    const order = {
+      ...baseOrder,
+      order_status: 'confirmed',
+      paid_at: RELEASED_CREATED,
+      created_at: RELEASED_CREATED,
+    };
+    const { payloads } = program({ data: order, error: null });
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+    expect(res.success).toBe(true);
+    expect(payloads[0]).toMatchObject({
+      order_status: 'cancelled',
+      cancelled_by: 'owner',
+      payment_status: 'requires_refund',
+    });
+    expect(mocks.rpc).toHaveBeenCalledWith('db_now');
+    expect(mocks.executeRefund).toHaveBeenCalledWith(ORDER_ID, 450, 'tenant-1');
+  });
+
+  it('treats an online confirmed order as released exactly at the 30s boundary', async () => {
+    const order = {
+      ...baseOrder,
+      order_status: 'confirmed',
+      payment_method: 'online',
+      paid_at: BOUNDARY_CREATED,
+      created_at: INSIDE_CREATED,
+    };
+    program({ data: order, error: null });
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+    expect(res.success).toBe(true);
+  });
+
+  it('refuses a confirmed online order inside the release window even when created_at is older', async () => {
+    const order = {
+      ...baseOrder,
+      order_status: 'confirmed',
+      payment_method: 'online',
+      paid_at: INSIDE_CREATED,
+      created_at: RELEASED_CREATED,
+    };
+    program({ data: order, error: null });
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/customer free-cancel window/i);
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('uses created_at as the release anchor for a confirmed COD order', async () => {
+    const releasedCod = {
+      ...baseOrder,
+      order_status: 'confirmed',
+      payment_method: 'cod',
+      payment_status: 'pending',
+      paid_at: null,
+      created_at: BOUNDARY_CREATED,
+      razorpay_payment_id: null,
+    };
+    program({ data: releasedCod, error: null });
+    expect((await cancelOrderByOwner(ORDER_ID, 'Out of stock')).success).toBe(true);
+
+    vi.resetAllMocks();
+    mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin', tenantId: 'tenant-1' } });
+    mocks.tenantDb.mockImplementation((tenantId: string) => ({
+      select: (table: string, columns: string) =>
+        mocks.from(table).select(columns).eq('restaurant_id', tenantId),
+      update: (table: string, patch: Record<string, unknown>) =>
+        mocks.from(table).update(patch).eq('restaurant_id', tenantId),
+    }));
+    mocks.rpc.mockResolvedValue({ data: DB_NOW_ISO, error: null });
+    program({
+      data: { ...releasedCod, created_at: INSIDE_CREATED, paid_at: RELEASED_CREATED },
+      error: null,
+    });
+    const refused = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+    expect(refused.success).toBe(false);
+    expect(refused.error).toMatch(/customer free-cancel window/i);
+
+    vi.resetAllMocks();
+    mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin', tenantId: 'tenant-1' } });
+    mocks.tenantDb.mockImplementation((tenantId: string) => ({
+      select: (table: string, columns: string) =>
+        mocks.from(table).select(columns).eq('restaurant_id', tenantId),
+    }));
+    program({ data: releasedCod, error: null });
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'rpc down' } });
+    const failedClosed = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+    expect(failedClosed.success).toBe(false);
+    expect(failedClosed.error).toMatch(/release window/i);
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
+  });
+
+  it('allows preparing, ready, and out_for_delivery rules at the gate', async () => {
+    // preparing/ready are always owner-cancellable; out_for_delivery never is.
+    program({ data: { ...baseOrder, order_status: 'ready' }, error: null });
+    expect((await cancelOrderByOwner(ORDER_ID, 'Out of stock')).success).toBe(true);
+
+    vi.resetAllMocks();
+    mocks.verifyAdminSession.mockResolvedValue({ success: true, session: { role: 'admin', tenantId: 'tenant-1' } });
+    mocks.executeRefund.mockResolvedValue({ success: true });
+    mocks.closePickupCode.mockResolvedValue(undefined);
+    mocks.rpc.mockResolvedValue({ data: DB_NOW_ISO, error: null });
+    mocks.tenantDb.mockImplementation((tenantId: string) => ({
+      select: (table: string, columns: string) =>
+        mocks.from(table).select(columns).eq('restaurant_id', tenantId),
+      update: (table: string, patch: Record<string, unknown>) =>
+        mocks.from(table).update(patch).eq('restaurant_id', tenantId),
+    }));
+    program({ data: { ...baseOrder, order_status: 'out_for_delivery', rider_id: 'rider-1' }, error: null });
+    const res = await cancelOrderByOwner(ORDER_ID, 'Out of stock');
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/out for delivery/i);
+    expect(mocks.executeRefund).not.toHaveBeenCalled();
   });
 
   it('audits an assigned rider cancellation at payable stage 2', async () => {
@@ -310,12 +447,10 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
       error: null,
     });
-    mocks.dissolveBatchOnPreDispatchCancel.mockResolvedValue({ success: true, survivorId: 'survivor' });
+    mocks.dissolveBatchForOrder.mockResolvedValue({ success: true });
 
     expect((await cancelOrderByOwner(ORDER_ID, 'Oven broke')).success).toBe(true);
-    expect(mocks.dissolveBatchOnPreDispatchCancel).toHaveBeenCalledWith({
-      batchId: 'batch-1', cancelledOrderId: ORDER_ID, restaurantId: 'tenant-1',
-    });
+    expect(mocks.dissolveBatchForOrder).toHaveBeenCalledWith(ORDER_ID, 'batch-1', 'tenant-1');
   });
 
   it('surfaces a batch cleanup failure while still cancelling and refunding the order', async () => {
@@ -323,7 +458,7 @@ describe('cancelOrderByOwner — audited post-accept exit (S1-06 / S2-08)', () =
       data: { id: ORDER_ID, batch_id: 'batch-1', payment_status: 'requires_refund' },
       error: null,
     });
-    mocks.dissolveBatchOnPreDispatchCancel.mockResolvedValue({ success: false, error: 'Survivor update failed' });
+    mocks.dissolveBatchForOrder.mockResolvedValue({ success: false, error: 'Survivor update failed' });
 
     const result = await cancelOrderByOwner(ORDER_ID, 'Oven broke');
     expect(result).toMatchObject({

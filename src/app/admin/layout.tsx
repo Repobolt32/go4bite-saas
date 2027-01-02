@@ -36,6 +36,7 @@ import { markNavClick } from '@/lib/perf';
 import { useToast } from '@/components/ui/ToastProvider';
 import { logger } from '@/lib/logger';
 import { recordsEqual, listsEqualById } from '@/lib/listEquality';
+import { RELEASE_WINDOW_SECONDS, resolveReleaseAtMs } from '@/lib/releaseWindow';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const getIsElectron = () => typeof window !== 'undefined' && !!(window as any).electronAPI;
@@ -94,12 +95,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       return;
     }
 
-    const createdTime = order.created_at ? new Date(order.created_at).getTime() : Date.now();
-    const ageMs = Date.now() - createdTime;
-    const GRACE_PERIOD_MS = process.env.NEXT_PUBLIC_GRACE_PERIOD_MS 
-      ? parseInt(process.env.NEXT_PUBLIC_GRACE_PERIOD_MS, 10) 
-      : 30000;
-    const delay = GRACE_PERIOD_MS - ageMs;
+    // Shared release resolver: paid_at anchor for online orders, created_at
+    // for COD. No fixed created_at cutoff or client-side env override.
+    const releaseAt = resolveReleaseAtMs(order, RELEASE_WINDOW_SECONDS);
+    const delay = releaseAt === null ? 0 : releaseAt - Date.now();
 
     if (delay > 0) {
       // Schedule timeout to add to confirmedOrders once grace period ends

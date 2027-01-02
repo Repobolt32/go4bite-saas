@@ -14,14 +14,11 @@ import { ensureReturnOtp } from '@/lib/otpIssuer';
 import { scheduleRiderOrderPush } from '@/lib/riderPush';
 import { computeOrderCancellation, type CancelStage } from '@/lib/cancellation';
 import { closePickupCode } from '@/lib/pickupCode';
+import { dissolveBatchForOrder } from '@/lib/batchDissolution';
 import { toOrderRecord, OrderRecord, OrderRow } from '@/types/orders';
 import { detectImageType, extensionForImageType } from '@/lib/imageSignature';
 import { readTodayCancelledOrders } from '@/lib/adminLayoutRead';
-import {
-  DEFAULT_RIDER_PAYOUT,
-  buildDissolvedSurvivorPayoutPatch,
-  buildStageCancelRiderPayPatch,
-} from '@/lib/riderPayout';
+import { buildStageCancelRiderPayPatch } from '@/lib/riderPayout';
 import { getRiderPayoutConfig } from '@/lib/riderPayoutConfig';
 
 const ALLOWED_ORDER_STATUSES = ['created', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
@@ -67,67 +64,15 @@ const VALID_PAYMENT_TRANSITIONS: Record<string, string[]> = {
 // that no longer exists unless we restore it. Clears batch_id and batch_index
 // and restores the full solo earning (dead miles included). Voids the batches
 // audit row; a harmless no-op while Phase 0 never writes one.
-async function cleanupBatchSurvivors(batchId: string, excludedOrderId: string): Promise<{ success: boolean; error?: string }> {
-  try {
-    const { data: survivors, error: selectError } = await supabaseAdmin
-      .from('orders')
-      .select(
-        'id, distance_km, rider_base_pay, rider_return_pay, rider_peak_pay, rider_earning, order_status, restaurant_id',
-      )
-      .eq('batch_id', batchId)
-      .neq('id', excludedOrderId);
-
-    if (selectError) {
-      return { success: false, error: `survivor select failed: ${selectError.message}` };
-    }
-
-    for (const row of survivors ?? []) {
-      const survivor = row as {
-        id: string;
-        distance_km?: number | null;
-        rider_base_pay?: number | null;
-        rider_return_pay?: number | null;
-        rider_peak_pay?: number | null;
-        rider_earning?: number | null;
-        order_status: string | null;
-        restaurant_id?: string | null;
-      };
-      if (survivor.order_status === 'delivered' || survivor.order_status === 'cancelled') continue;
-      const updateData: {
-        batch_id: null;
-        batch_index: null;
-        rider_earning?: number;
-        rider_base_pay?: number;
-        rider_return_pay?: number;
-      } = { batch_id: null, batch_index: null };
-      // #148 / #150: restore solo trip payout (base + return + own frozen peak).
-      const dist = survivor.distance_km != null ? Number(survivor.distance_km) : Number.NaN;
-      const payoutConfig =
-        Number.isFinite(dist) && dist >= 0
-          ? await getRiderPayoutConfig(survivor.restaurant_id)
-          : DEFAULT_RIDER_PAYOUT;
-      Object.assign(updateData, buildDissolvedSurvivorPayoutPatch(survivor, payoutConfig));
-      const { error: updateError } = await supabaseAdmin
-        .from('orders')
-        .update(updateData, { count: 'exact' })
-        .eq('id', survivor.id);
-      if (updateError) {
-        return { success: false, error: `survivor ${survivor.id} cleanup failed: ${updateError.message}` };
-      }
-    }
-
-    const { error: deleteError } = await supabaseAdmin
-      .from('batches')
-      .delete()
-      .eq('id', batchId);
-    if (deleteError) {
-      return { success: false, error: `batch audit delete failed: ${deleteError.message}` };
-    }
-    return { success: true };
-  } catch (error) {
-    logger.error('Failed to cleanup batch survivors:', error);
-    return { success: false, error: 'cleanupBatchSurvivors threw' };
+async function cleanupBatchSurvivors(
+  batchId: string,
+  excludedOrderId: string,
+  tenantId: string | null | undefined,
+): Promise<{ success: boolean; error?: string }> {
+  if (!tenantId) {
+    return { success: false, error: 'Missing tenant for batch cleanup' };
   }
+  return dissolveBatchForOrder(excludedOrderId, batchId, tenantId);
 }
 
 export async function updateOrderStatus(
@@ -297,7 +242,7 @@ export async function updateOrderStatus(
     .update(updateData)
     .eq('id', orderId)
     .eq('order_status', currentStatus)
-    .select('id, payment_status')
+    .select('id, payment_status, batch_id')
     .single();
 
   if (error && error.code !== 'PGRST116') {
@@ -313,11 +258,26 @@ export async function updateOrderStatus(
     void closePickupCode(orderId, 'cancelled', 'admin');
   }
 
-  if (status === 'cancelled' && (order as { batch_id?: string | null }).batch_id && (cancelStage ?? 0) < 3) {
-    const cleanup = await cleanupBatchSurvivors((order as { batch_id: string }).batch_id, orderId);
+  let batchCleanupWarning: string | undefined;
+
+  // Use the guarded update's returned batch_id so a concurrent automatic
+  // acceptance that attached this order is still separated. Cleanup is
+  // idempotent pre- and post-pickup; failure warns instead of failing the
+  // already-committed cancellation.
+  const updatedBatchId =
+    'batch_id' in (updated as Record<string, unknown>)
+      ? (updated as { batch_id?: string | null }).batch_id
+      : (order as { batch_id?: string | null }).batch_id;
+  if (status === 'cancelled' && updatedBatchId) {
+    const cleanup = await cleanupBatchSurvivors(
+      updatedBatchId,
+      orderId,
+      auth.session?.tenantId ?? (order as { restaurant_id?: string | null }).restaurant_id,
+    );
     if (!cleanup.success) {
       logger.error('[cancelOrder] batch cleanup failed:', cleanup.error);
-      return { success: false, error: `Order cancelled, but batch cleanup failed: ${cleanup.error}` };
+      batchCleanupWarning =
+        'Order cancelled, but the other stop in its batch could not be released — contact support if it stays stuck.';
     }
   }
 
@@ -349,9 +309,10 @@ export async function updateOrderStatus(
           logger.error('Refund initiation failed during admin cancellation:', refundRes.error);
           revalidatePath('/admin/orders');
           revalidatePath('/admin/reports');
+          const refundWarning = `Order cancelled and refund flagged for retry: ${refundRes.error}. The recovery sweep will retry automatically.`;
           return {
             success: true,
-            warning: `Order cancelled and refund flagged for retry: ${refundRes.error}. The recovery sweep will retry automatically.`,
+            warning: batchCleanupWarning ? `${refundWarning} ${batchCleanupWarning}` : refundWarning,
           };
         }
       }
@@ -377,9 +338,10 @@ export async function updateOrderStatus(
       if (returnError && returnError.code !== '23505') {
         logger.error('Return record creation failed during stage-3 cancellation:', returnError);
         revalidatePath('/admin/orders');
+        const returnWarning = `Order cancelled, but the return record failed: ${returnError.message}. The refund is held until the return is recorded — record it manually or use the admin refund override.`;
         return {
           success: true,
-          warning: `Order cancelled, but the return record failed: ${returnError.message}. The refund is held until the return is recorded — record it manually or use the admin refund override.`,
+          warning: batchCleanupWarning ? `${returnWarning} ${batchCleanupWarning}` : returnWarning,
         };
       }
       const otpRes = await ensureReturnOtp(orderId);
@@ -392,7 +354,7 @@ export async function updateOrderStatus(
   }
   revalidatePath('/admin/orders');
   revalidatePath('/admin/reports');
-  return { success: true };
+  return batchCleanupWarning ? { success: true, warning: batchCleanupWarning } : { success: true };
 }
 
 export async function updatePaymentStatus(orderId: string, status: string) {
@@ -480,15 +442,14 @@ export async function deleteOrder(orderId: string) {
     return { success: false, error: error.message };
   }
 
-  // S2-10: only a pre-dispatch cancellation dissolves the pair. A delivered
-  // order or a stage-3 (dispatched) cancellation must leave the survivor's
-  // batched pay and ETA untouched.
-  const cancelledStage = Number((order as { cancellation_stage?: number | null }).cancellation_stage);
-  const preDispatchCancel =
-    order.order_status === 'cancelled' &&
-    !((order as { cancellation_stage?: number | null }).cancellation_stage != null && cancelledStage >= 3);
-  if (preDispatchCancel && (order as { batch_id?: string | null }).batch_id) {
-    const cleanup = await cleanupBatchSurvivors((order as { batch_id: string }).batch_id, orderId);
+  // #203: release any surviving stop from the batch for both pre- and
+  // post-pickup deletions (the helper restores solo metrics and is idempotent).
+  if ((order as { batch_id?: string | null }).batch_id) {
+    const cleanup = await cleanupBatchSurvivors(
+      (order as { batch_id: string }).batch_id,
+      orderId,
+      auth.session?.tenantId ?? (order as { restaurant_id?: string | null }).restaurant_id,
+    );
     if (!cleanup.success) {
       logger.error('[deleteOrder] batch cleanup failed:', cleanup.error);
       return { success: false, error: `Order deleted, but batch cleanup failed: ${cleanup.error}` };

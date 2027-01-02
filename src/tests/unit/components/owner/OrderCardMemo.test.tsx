@@ -129,7 +129,48 @@ describe('OrderCard cancellation', () => {
     await waitFor(() => expect(onCancel).toHaveBeenCalledWith(order.id, 'Oven broke'));
   });
 
-  it.each(['created', 'confirmed', 'out_for_delivery', 'delivered', 'cancelled'])(
+  it('allows owner cancellation on a released confirmed order', async () => {
+    const onCancel = vi.fn().mockResolvedValue(true);
+    const order = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'confirmed',
+        payment_method: 'online',
+        payment_status: 'paid',
+        paid_at: new Date(Date.now() - 60_000).toISOString(),
+        created_at: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    );
+    render(
+      <OrderCard order={order} updating={false}
+        onAccept={onAccept} onFoodReady={onFoodReady} onDispatch={onDispatch} onCancelOrder={onCancel} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Cancellation reason' }), {
+      target: { value: 'Out of stock' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
+    await waitFor(() => expect(onCancel).toHaveBeenCalledWith(order.id, 'Out of stock'));
+  });
+
+  it('hides the cancel control on a confirmed order still inside the release window', () => {
+    const createdAt = new Date(Date.now() - 5_000).toISOString();
+    const order = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'confirmed',
+        payment_method: 'online',
+        payment_status: 'paid',
+        paid_at: createdAt,
+        created_at: createdAt,
+      }),
+    );
+    render(
+      <OrderCard order={order} updating={false}
+        onAccept={onAccept} onFoodReady={onFoodReady} onDispatch={onDispatch} onCancelOrder={vi.fn()} />
+    );
+    expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull();
+  });
+
+  it.each(['created', 'out_for_delivery', 'delivered', 'cancelled'])(
     'hides the cancel control on a %s order',
     (order_status) => {
       const order = toOrderRecord(createMockOrderRow({ order_status }));

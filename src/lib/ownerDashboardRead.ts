@@ -1,4 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readOwnerOrders } from '@/lib/ownerOrdersRead';
+import {
+  readCancelledFingerprintState,
+  type CancelledFingerprintState,
+} from '@/lib/cancelledOrdersRead';
 import {
   readBatchRecommendations,
   readLostBatchAlerts,
@@ -8,7 +13,7 @@ import {
   type LostBatchAlert,
   type ReturnPenaltyCandidate,
 } from '@/lib/ownerAdvisoriesRead';
-import type { OrderRow } from '@/types/orders';
+import type { OwnerOrderRow } from '@/lib/ownerOrderColumns';
 import { logger } from '@/lib/logger';
 
 export type OwnerDashboardSnapshotSection =
@@ -16,7 +21,8 @@ export type OwnerDashboardSnapshotSection =
   | 'recommendations'
   | 'lostBatchAlerts'
   | 'pendingReturnIds'
-  | 'penaltyCandidates';
+  | 'penaltyCandidates'
+  | 'cancelled';
 
 export interface OwnerDashboardSnapshotOptions {
   query?: string;
@@ -26,15 +32,38 @@ export interface OwnerDashboardSnapshotOptions {
   includeLostBatchAlerts?: boolean;
   includePendingReturns?: boolean;
   includePenaltyCandidates?: boolean;
+  includeCancelled?: boolean;
 }
 
 export interface OwnerDashboardSnapshotData {
-  orders: OrderRow[];
+  orders: OwnerOrderRow[];
   recommendations: BatchRecommendationResult[];
   lostBatchAlerts: LostBatchAlert[];
   pendingReturnIds: string[];
   penaltyCandidates: ReturnPenaltyCandidate[];
+  cancelledFingerprint: string;
   failed?: Partial<Record<OwnerDashboardSnapshotSection, string>>;
+}
+
+function computeCancelledFingerprint(state: CancelledFingerprintState): string {
+  const sorted = [...state.orders].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const payload = sorted.map((order) => {
+    const ret = state.returns[order.id];
+    return [
+      order.id ?? null,
+      order.updated_at ?? null,
+      order.payment_status ?? null,
+      order.refund_status ?? null,
+      order.refunded_amount ?? null,
+      order.cancellation_refund_amount ?? null,
+      ret?.status ?? null,
+      ret?.confirmed_by ?? null,
+      ret?.force_closed_at ?? null,
+      ret?.penalty_amount ?? null,
+      ret?.handed_back_at ?? null,
+    ];
+  });
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
 export interface OwnerDashboardSnapshotResult {
@@ -60,8 +89,9 @@ export async function readOwnerDashboardSnapshot(
     const includeLostBatchAlerts = options.includeLostBatchAlerts !== false;
     const includePendingReturns = options.includePendingReturns !== false;
     const includePenaltyCandidates = options.includePenaltyCandidates !== false;
+    const includeCancelled = options.includeCancelled !== false;
 
-    type OrdersReadResult = { success: boolean; data?: OrderRow[]; error?: string };
+    type OrdersReadResult = { success: boolean; data?: OwnerOrderRow[]; error?: string };
     type RecsReadResult = {
       success: boolean;
       data?: BatchRecommendationResult[];
@@ -110,18 +140,33 @@ export async function readOwnerDashboardSnapshot(
         })
       : Promise.resolve({ success: true, data: [] });
 
+    const cancelledRead: Promise<
+      | { success: true; data: CancelledFingerprintState }
+      | { success: false; error: string }
+    > = includeCancelled
+      ? readCancelledFingerprintState(tenantId).catch((err) => {
+          logger.error('[readOwnerDashboardSnapshot] cancelled fingerprint read failed:', err);
+          return { success: false as const, error: 'Cancelled unavailable' };
+        })
+      : Promise.resolve({
+          success: true as const,
+          data: { orders: [], returns: {} } satisfies CancelledFingerprintState,
+        });
+
     const [
       ordersResult,
       recommendationsResult,
       alertsResult,
       pendingResult,
       penaltyResult,
+      cancelledResult,
     ] = await Promise.all([
       ordersRead,
       recommendationsRead,
       alertsRead,
       pendingRead,
       penaltyRead,
+      cancelledRead,
     ]);
 
     const failed: Partial<Record<OwnerDashboardSnapshotSection, string>> = {};
@@ -138,6 +183,14 @@ export async function readOwnerDashboardSnapshot(
     if (!penaltyResult.success) {
       failed.penaltyCandidates = penaltyResult.error ?? 'Penalty candidates unavailable';
     }
+    if (!cancelledResult.success) {
+      failed.cancelled = cancelledResult.error ?? 'Cancelled unavailable';
+    }
+
+    const cancelledFingerprint =
+      cancelledResult.success && cancelledResult.data
+        ? computeCancelledFingerprint(cancelledResult.data)
+        : '';
 
     const data: OwnerDashboardSnapshotData = {
       orders: ordersResult.success ? (ordersResult.data ?? []) : [],
@@ -145,6 +198,7 @@ export async function readOwnerDashboardSnapshot(
       lostBatchAlerts: alertsResult.success ? (alertsResult.data ?? []) : [],
       pendingReturnIds: pendingResult.success ? (pendingResult.data ?? []) : [],
       penaltyCandidates: penaltyResult.success ? (penaltyResult.data ?? []) : [],
+      cancelledFingerprint,
     };
     if (Object.keys(failed).length > 0) data.failed = failed;
 

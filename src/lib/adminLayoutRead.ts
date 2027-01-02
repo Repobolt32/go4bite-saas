@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { resolveBellState } from '@/lib/orderBell';
 import { logger } from '@/lib/logger';
+import { readDbNowMsOrAppClock } from '@/lib/dbClock';
 import type { OrderRow } from '@/types/orders';
 
 export interface AutoCompletedOrderRow {
@@ -54,8 +55,9 @@ export async function readConfirmedOrders(
 
     // S1-04: only released orders ring, anchored on COALESCE(paid_at, created_at)
     // for online orders and created_at for COD. Expired orders are left to
-    // auto-cancel and stop ringing.
-    const now = Date.now();
+    // auto-cancel and stop ringing. Uses the database clock for parity with
+    // the owner release predicate.
+    const now = await readDbNowMsOrAppClock();
     const ringing = ((data ?? []) as OrderRow[]).filter((order) => {
       const row = order as {
         payment_method?: string | null;

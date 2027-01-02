@@ -12,6 +12,9 @@ import ReturnControl from './ReturnControl';
 import ReturnOtpPanel from './ReturnOtpPanel';
 import { formatFriendlyId } from '@/lib/formatFriendlyId';
 import RapidoDispatch from './RapidoDispatch';
+import { isReleasedToOwner } from '@/lib/releaseWindow';
+import { getPaymentBadge } from '@/lib/orderBadges';
+import { useNow } from './useNow';
 
 
 interface OrderCardProps {
@@ -54,12 +57,6 @@ const statusBadge = (status: string | null) => {
     cancelled: 'bg-gray-50 text-gray-500 border-gray-200',
   };
   return `px-3 py-1 rounded-full text-[9px] font-semibold uppercase tracking-wide border ${colors[status || 'confirmed'] || colors.confirmed}`;
-};
-
-const paymentBadgeColors = {
-  COD: 'border-blue-200 bg-blue-50 text-blue-700',
-  PAID: 'border-green-200 bg-green-50 text-green-700',
-  UNPAID: 'border-red-200 bg-red-50 text-red-700',
 };
 
 function OFDElapsedTimer({ startedAt, isRapido, overdueAfter = 60, remindPhone, orderId }: { startedAt: string | null; isRapido: boolean; overdueAfter?: number; remindPhone?: string | null; orderId?: string }) {
@@ -133,12 +130,29 @@ function OrderCardInner({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelSubmitting, setCancelSubmitting] = useState(false);
+  const now = useNow(1000);
   // Rider presence, reported up by RiderPanel (null = unknown → fail open).
   const [riderOnline, setRiderOnline] = useState<boolean | null>(null);
   const riderOffline = riderOnline === false;
   const isBatchedTrip = !!order.batch_id;
   const isRapidoBooked = !!order.rapido_booked_at;
-  const paymentBadge = order.payment_method === 'cod' ? 'COD' : order.payment_status === 'paid' ? 'PAID' : 'UNPAID';
+  const paymentBadge = getPaymentBadge(order.payment_method, order.payment_status);
+  // Owner cancel applies to released confirmed orders and preparing/ready
+  // orders — never out_for_delivery. The server re-checks on the DB clock.
+  const confirmedReleased =
+    order.order_status === 'confirmed' &&
+    isReleasedToOwner(
+      {
+        payment_method: order.payment_method,
+        paid_at: order.paid_at,
+        created_at: order.created_at,
+      },
+      now,
+    );
+  const canCancelOwner =
+    !!onCancelOrder &&
+    (confirmedReleased || order.order_status === 'preparing' || order.order_status === 'ready') &&
+    !order.delivered_at;
   // The server refuses batched-trip dispatch for offline riders (E4), so the
   // button is disabled up-front. Solo dispatch has no online check server-side,
   // so it stays enabled — the chip still warns.
@@ -190,8 +204,8 @@ function OrderCardInner({
             <span className={statusBadge(order.order_status)}>
               {order.order_status?.replace(/_/g, ' ')}
             </span>
-            <span className={`rounded-full border px-3 py-1 text-[9px] font-semibold tracking-wide ${paymentBadgeColors[paymentBadge]}`}>
-              {paymentBadge}
+            <span className={`rounded-full border px-3 py-1 text-[9px] font-semibold tracking-wide ${paymentBadge.className}`}>
+              {paymentBadge.label}
             </span>
             {order.order_status === 'out_for_delivery' && order.pickup_otp_verified_at && (
               <span
@@ -310,6 +324,17 @@ function OrderCardInner({
           />
         )}
 
+        {order.order_status === 'preparing' && order.pickup_issue_at && (
+          <div
+            data-testid="pickup-issue-label"
+            role="status"
+            className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex items-center gap-2 text-xs font-semibold text-amber-800"
+          >
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>Pickup issue — confirm readiness</span>
+          </div>
+        )}
+
         {/* Inline dispatch failure (replaces alert() — visible on a busy screen) */}
         {dispatchError && (
           <div className="rounded-2xl border border-red-200 bg-red-50 p-3">
@@ -397,7 +422,7 @@ function OrderCardInner({
                 onClick={() => onAccept(order.id)}
                 className="flex-1 flex items-center justify-center gap-2 px-6 py-2.5 bg-green-500 hover:bg-green-600 text-white rounded-xl text-[10px] font-semibold uppercase tracking-wide btn-press"
               >
-                <CheckCircle2 size={14} /> Accept (5 min)
+                <CheckCircle2 size={14} /> Accept Order
               </button>
             </>
           )}
@@ -486,8 +511,7 @@ function OrderCardInner({
           )}
         </div>
 
-        {(order.order_status === 'preparing' || order.order_status === 'ready') &&
-          onCancelOrder && (
+        {canCancelOwner && (
             <div className="rounded-2xl border border-red-100 bg-red-50/50 p-3">
               {!cancelOpen ? (
                 <button

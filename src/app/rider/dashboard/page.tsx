@@ -12,6 +12,7 @@ import {
   getRiderSession,
 } from '@/app/actions/riderActions';
 import TerminalView from '@/components/rider/TerminalView';
+import type { CustomerUnavailableCaseSummary } from '@/lib/customerUnavailable';
 import { getRestoCoordinates } from '@/lib/validation';
 import { logger } from '@/lib/logger';
 import EarningsView from '@/components/rider/EarningsView';
@@ -61,7 +62,27 @@ interface ActiveOrder {
   batch_index: number | null;
   rider_accepted_at?: string | null;
   delivery_code_required?: boolean | null;
+  pickup_otp_verified_at?: string | null;
+  rider_started_at?: string | null;
+  pickup_issue_at?: string | null;
+  customer_arrival_at?: string | null;
+  customer_arrival_lat?: number | null;
+  customer_arrival_lng?: number | null;
+  customer_call_attempt_count?: number;
+  customer_call_last_attempt_at?: string | null;
+  customer_unavailable_case?: CustomerUnavailableCaseSummary | null;
 }
+
+interface PendingReturnItem {
+  returnId: string;
+  orderId: string;
+  createdAt: string | null;
+  friendlyId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  deliveryAddress?: string | null;
+  cancelledBy?: string | null;
+  cancelReason?: string | null;}
 
 // BUG-011 (c): the rider session JWT lives ONLY in an httpOnly cookie (set by
 // loginRider). No session helper writes to localStorage anymore — the token is
@@ -72,12 +93,18 @@ const DASHBOARD_REQUEST_TIMEOUT_MS = 10_000;
 const DASHBOARD_MAX_BACKOFF_MS = 60_000;
 const HISTORY_REQUEST_TIMEOUT_MS = 8_000;
 const HISTORY_TTL_MS = 30_000;
+// S2 (issue #7): a Deliver tap skips the GPS acquisition + upload round trips
+// when the background uploader's last fix is younger than this — the server's
+// 0.2 km gate already judges that position. 12 s sits in the ticket's 10–15 s
+// band and matches the uploader's 10 s upload cadence.
+const DELIVER_GPS_FRESHNESS_MS = 12_000;
 
 interface DashboardApiResponse {
   success: boolean;
   stats?: RiderStats;
   activeOrders?: ActiveOrder[];
-  pendingReturns?: { returnId: string; orderId: string; createdAt: string | null }[];
+  pendingReturns?: PendingReturnItem[];
+  serverNow?: string | null;
   penaltyNotice?: { count: number; total: number } | null;
   authExpired?: boolean;
   error?: string;
@@ -95,7 +122,8 @@ function safeRestoCoords(): { lat: number | null; lng: number | null } {
 export default function RiderDashboardPage() {
   const [rider, setRider] = useState<RiderSession | null>(null);
   const [activeOrders, setActiveOrders] = useState<ActiveOrder[]>([]);
-  const [pendingReturns, setPendingReturns] = useState<{ returnId: string; orderId: string; createdAt: string | null }[]>([]);
+  const [pendingReturns, setPendingReturns] = useState<PendingReturnItem[]>([]);
+  const [serverNow, setServerNow] = useState<string | null>(null);
   const [stats, setStats] = useState<RiderStats | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'terminal' | 'earnings' | 'history'>('terminal');
@@ -162,6 +190,7 @@ export default function RiderDashboardPage() {
     setGeoError,
     lastLat,
     lastLng,
+    lastFixAt,
     getCurrentPosition,
   } = useBackgroundLocation(
     rider?.id ?? '',
@@ -348,6 +377,7 @@ export default function RiderDashboardPage() {
         setActiveOrders(res.activeOrders as unknown as ActiveOrder[]);
       }
       if (res.pendingReturns !== undefined) setPendingReturns(res.pendingReturns);
+      if (res.serverNow !== undefined) setServerNow(res.serverNow);
       if (res.penaltyNotice !== undefined) setPenaltyNotice(res.penaltyNotice);
 
       if (!isLoggingOutRef.current && currentRider.restaurantId) {
@@ -643,24 +673,32 @@ export default function RiderDashboardPage() {
     try {
       // Best-effort fresh fix so the server's 0.2 km gate judges the CURRENT
       // position, not the last background write. Server stays fail-closed.
-      try {
-        const coords = await getCurrentPosition();
+      // S2 (issue #7): when the background uploader's fix is already fresh, the
+      // acquisition + upload round trips are skipped — the server is judging
+      // that same position, so re-sending it buys nothing.
+      const fixIsFresh =
+        lastFixAt != null && Date.now() - lastFixAt < DELIVER_GPS_FRESHNESS_MS;
+      if (!fixIsFresh) {
         try {
-          const res = await updateLocation(rider.token, rider.id, coords.latitude, coords.longitude);
-          if (!res.success) {
-            logger.warn('[RiderDashboard] Deliver-tap GPS upload rejected; using last stored fix:', res.error);
+          const coords = await getCurrentPosition();
+          try {
+            const res = await updateLocation(rider.token, rider.id, coords.latitude, coords.longitude);
+            if (!res.success) {
+              logger.warn('[RiderDashboard] Deliver-tap GPS upload rejected; using last stored fix:', res.error);
+            }
+          } catch (uploadErr) {
+            logger.warn('[RiderDashboard] Deliver-tap GPS upload failed; using last stored fix:', uploadErr);
           }
-        } catch (uploadErr) {
-          logger.warn('[RiderDashboard] Deliver-tap GPS upload failed; using last stored fix:', uploadErr);
+        } catch (gpsErr) {
+          logger.warn('[RiderDashboard] Deliver-tap GPS refresh failed; using last known fix:', gpsErr);
         }
-      } catch (gpsErr) {
-        logger.warn('[RiderDashboard] Deliver-tap GPS refresh failed; using last known fix:', gpsErr);
       }
       const result = await markOrderAsDeliveredRider(rider.token, orderId, rider.id, deliveryCode);
+      // S2 (issue #7): the spinner covers only acquisition + upload + delivery
+      // write. The stats refresh runs afterward in the background so the tap
+      // returns (and the confirmation modal closes) immediately.
       if (result.success) {
-        try { await refreshData({ force: true }); } catch (e) {
-          logger.error('[RiderDashboard] refreshData after delivery failed (delivery succeeded):', e);
-        }
+        void refreshData({ force: true });
       }
       return result;
     } catch (err) {
@@ -797,10 +835,12 @@ export default function RiderDashboardPage() {
           onDelivered={handleDelivered}
           onAcceptBroadcast={handleAcceptBroadcast}
           pendingReturns={pendingReturns}
+          serverNow={serverNow}
           restoLat={restoCoords.lat}
           restoLng={restoCoords.lng}
           onReturnVerified={handleReturnVerified}
           onPickupVerified={handlePickupVerified}
+          onPickupIssueReported={handlePickupVerified}
         />
       ) : activeTab === 'earnings' ? (
         <EarningsView

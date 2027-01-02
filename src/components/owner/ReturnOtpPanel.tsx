@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getOrderReturnOtp } from '@/app/actions/returnOtpActions';
 
 interface ReturnOtpPanelProps {
@@ -8,57 +8,129 @@ interface ReturnOtpPanelProps {
 }
 
 /**
- * Part C: owner-side handback code panel. Polls the return-OTP table with
- * expiry rendering. Renders nothing when no code is issued (owner only sees
- * a code after stage-3 return creation).
+ * Part C: owner-side handback code. Shows the single current Return Code with
+ * its remaining-seconds countdown, and re-fetches when the TTL expires.
  */
 export default function ReturnOtpPanel({ orderId }: ReturnOtpPanelProps) {
   const [otp, setOtp] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [attempts, setAttempts] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const inFlightRef = useRef(false);
+  const orderRef = useRef(orderId);
+  const refreshedForRef = useRef<number | null>(null);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const res = await getOrderReturnOtp(orderId);
-        if (!active || !res.success) return;
-        setOtp(res.data?.otp ?? null);
-        setExpiresAt(res.data?.expiresAt ?? null);
-        setAttempts(res.data?.attempts ?? 0);
-      } catch {
-        /* transient — retry next poll */
-      }
-    };
-    load();
-    const poll = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(poll);
-    };
+    orderRef.current = orderId;
+    setOtp(null);
+    setExpiresAt(null);
+    setAttempts(0);
+    refreshedForRef.current = null;
   }, [orderId]);
+
+  const load = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      const res = await getOrderReturnOtp(orderRef.current);
+      if (res.success && res.data) {
+        setOtp(res.data.otp ?? null);
+        setExpiresAt(res.data.expiresAt ?? null);
+        setAttempts(res.data.attempts ?? 0);
+        refreshedForRef.current = null;
+      }
+    } catch {
+      /* transient — retry next poll/expiry tick */
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const poll = setInterval(() => void load(), 5000);
+    return () => clearInterval(poll);
+  }, [orderId, load]);
 
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
   }, []);
 
-  const secsLeft = expiresAt
-    ? Math.max(0, Math.round((new Date(expiresAt).getTime() - now) / 1000))
-    : 0;
+  const expiresMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
+  const hasExpiry = Number.isFinite(expiresMs);
+  const secsLeft = hasExpiry ? Math.max(0, Math.ceil((expiresMs - now) / 1000)) : 0;
+
+  useEffect(() => {
+    if (!hasExpiry || secsLeft > 0) return;
+    if (refreshedForRef.current === expiresMs) return;
+    refreshedForRef.current = expiresMs;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const refresh = async () => {
+      if (inFlightRef.current) {
+        retryTimer = setTimeout(refresh, 1000);
+        return;
+      }
+      inFlightRef.current = true;
+      try {
+        const res = await getOrderReturnOtp(orderRef.current);
+        if (cancelled) return;
+        if (res.success && res.data) {
+          setOtp(res.data.otp ?? null);
+          setExpiresAt(res.data.expiresAt ?? null);
+          setAttempts(res.data.attempts ?? 0);
+          refreshedForRef.current = null;
+          const nextExpiryMs = res.data.expiresAt
+            ? new Date(res.data.expiresAt).getTime()
+            : NaN;
+          if (Number.isFinite(nextExpiryMs) && nextExpiryMs <= Date.now()) {
+            retryTimer = setTimeout(refresh, 2000);
+          }
+        } else {
+          retryTimer = setTimeout(refresh, 2000);
+        }
+      } catch {
+        if (!cancelled) retryTimer = setTimeout(refresh, 2000);
+      } finally {
+        inFlightRef.current = false;
+      }
+    };
+
+    void refresh();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [hasExpiry, secsLeft, expiresMs]);
 
   if (!otp) return null;
 
   return (
-    <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-2xl">
-      <div className="flex items-center justify-between mb-1">
-        <p className="text-xs font-semibold text-amber-700 uppercase tracking-wider">Return Code</p>
-        {expiresAt && <p className="text-xs text-amber-600">{secsLeft}s</p>}
+    <div
+      className="flex-1 min-w-0 min-h-[46px] h-full px-3 rounded-lg bg-white border border-[#E5E7EB] flex flex-col justify-center gap-0.5 text-xs text-[#1F2937]"
+      data-testid="return-otp-panel"
+    >
+      <div className="flex items-center gap-1.5">
+        <span className="font-semibold whitespace-nowrap">Return Code:</span>
+        <span
+          data-testid="return-otp-code"
+          className="font-bold tracking-wide tabular-nums"
+        >
+          {otp}
+        </span>
+        {hasExpiry && (
+          <span className="ml-auto text-[10px] font-semibold tabular-nums text-[#6B7280]">
+            {secsLeft}s
+          </span>
+        )}
       </div>
-      <p className="text-3xl font-bold tracking-[0.3em] text-amber-900">{otp}</p>
-      <p className="text-xs text-amber-600 mt-2">Read this code to the rider at handback.</p>
-      {attempts > 0 && <p className="text-xs text-amber-600 mt-1">Wrong attempts: {attempts}</p>}
+      {attempts > 0 && (
+        <span className="text-[10px] font-medium text-[#6B7280]">
+          Wrong attempts: {attempts}
+        </span>
+      )}
     </div>
   );
 }

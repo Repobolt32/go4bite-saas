@@ -34,6 +34,7 @@ const SNAPSHOT = {
   lostBatchAlerts: [],
   pendingReturnIds: ['ret-1'],
   penaltyCandidates: [],
+  cancelledFingerprint: 'fp-1',
 };
 
 describe('owner dashboard snapshot (action + GET route)', () => {
@@ -88,7 +89,7 @@ describe('owner dashboard snapshot (action + GET route)', () => {
 
   it('GET route forwards query flags and sets the no-store header', async () => {
     const req = new NextRequest(
-      'http://localhost/api/admin/dashboard-snapshot?includeOrders=0&includeRecommendations=0&includeAlerts=0&includeReturns=1&includePenalties=0&q=Ananya&since=2026-12-18T00:00:00Z',
+      'http://localhost/api/admin/dashboard-snapshot?includeOrders=0&includeRecommendations=0&includeAlerts=0&includeReturns=1&includePenalties=0&includeCancelled=0&q=Ananya&since=2026-12-18T00:00:00Z',
     );
     const res = await getDashboardSnapshotRoute(req);
 
@@ -102,6 +103,7 @@ describe('owner dashboard snapshot (action + GET route)', () => {
       includeLostBatchAlerts: false,
       includePendingReturns: true,
       includePenaltyCandidates: false,
+      includeCancelled: false,
     });
 
     const json = await res.json();
@@ -122,6 +124,7 @@ describe('owner dashboard snapshot (action + GET route)', () => {
       includeLostBatchAlerts: true,
       includePendingReturns: true,
       includePenaltyCandidates: true,
+      includeCancelled: true,
     });
   });
 

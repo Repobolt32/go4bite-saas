@@ -59,8 +59,8 @@ beforeEach(() => {
 });
 
 describe('sweepStaleReturns (S2-07)', () => {
-  it('uses the fixed 120-minute window', () => {
-    expect(RETURN_FORCE_CLOSE_MINUTES).toBe(120);
+  it('uses the shared env-defaulted 20-minute window', () => {
+    expect(RETURN_FORCE_CLOSE_MINUTES).toBe(20);
   });
 
   it('resolves a handed-back return as returned, never force-closed or penalized', async () => {
@@ -87,11 +87,11 @@ describe('sweepStaleReturns (S2-07)', () => {
     expect(tenantMocks.updates[0].patch.penalty_amount).toBeUndefined();
     expect(supabaseMocks.rpc).toHaveBeenCalledWith('force_close_stale_returns', {
       p_restaurant_id: 'tenant-a',
-      p_timeout_minutes: 120,
+      p_timeout_minutes: RETURN_FORCE_CLOSE_MINUTES,
     });
     expect(supabaseMocks.rpc).toHaveBeenCalledWith('force_close_stale_returns', {
       p_restaurant_id: 'tenant-b',
-      p_timeout_minutes: 120,
+      p_timeout_minutes: RETURN_FORCE_CLOSE_MINUTES,
     });
   });
 
@@ -105,11 +105,11 @@ describe('sweepStaleReturns (S2-07)', () => {
     expect(tenantMocks.updates).toHaveLength(0);
     expect(supabaseMocks.rpc).toHaveBeenNthCalledWith(1, 'force_close_stale_returns', {
       p_restaurant_id: 'tenant-a',
-      p_timeout_minutes: 120,
+      p_timeout_minutes: RETURN_FORCE_CLOSE_MINUTES,
     });
     expect(supabaseMocks.rpc).toHaveBeenNthCalledWith(2, 'force_close_stale_returns', {
       p_restaurant_id: 'tenant-b',
-      p_timeout_minutes: 120,
+      p_timeout_minutes: RETURN_FORCE_CLOSE_MINUTES,
     });
   });
 

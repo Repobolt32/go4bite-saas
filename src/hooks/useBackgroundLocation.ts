@@ -27,6 +27,8 @@ interface LocationSyncPlugin {
     url: string;
     intervalMillis?: number;
     distanceFilterMeters?: number;
+    /** Same-point upload cadence while stationary (S3 heartbeat). */
+    stationaryHeartbeatMillis?: number;
   }): Promise<{ started?: boolean; backgroundGranted?: boolean } | void>;
   stopTracking(): Promise<void>;
   addListener(
@@ -51,6 +53,14 @@ export const LocationSync = registerPlugin<LocationSyncPlugin>('LocationSync');
 
 const MIN_MOVE_KM = 0.025;
 
+/**
+ * S3: stationary heartbeat. The native request gates fixes on distance (25 m),
+ * so a parked rider uploads nothing and the customer map freezes. This
+ * time-based interval keeps an unchanged position flowing (~60 s) while the
+ * moving cadence keeps the 25 m gate.
+ */
+const STATIONARY_HEARTBEAT_MILLIS = 60000;
+
 export function useBackgroundLocation(
   riderId: string,
   isOnline: boolean,
@@ -60,6 +70,9 @@ export function useBackgroundLocation(
   const [geoError, setGeoError] = useState<string | null>(null);
   const [lastLat, setLastLat] = useState<number | null>(null);
   const [lastLng, setLastLng] = useState<number | null>(null);
+  // Epoch ms of the latest fix (web watcher, native service, or one-shot).
+  // The Deliver tap uses this as its freshness source (issue #7 / S2).
+  const [lastFixAt, setLastFixAt] = useState<number | null>(null);
   const consecutiveErrorsRef = useRef(0);
   const lastUpdateRef = useRef<number>(0);
   const lastSentRef = useRef<{ lat: number; lng: number } | null>(null);
@@ -76,6 +89,7 @@ export function useBackgroundLocation(
     url: string;
     intervalMillis: number;
     distanceFilterMeters: number;
+    stationaryHeartbeatMillis: number;
   } | null>(null);
 
   useEffect(() => {
@@ -105,6 +119,7 @@ export function useBackgroundLocation(
         (pos) => {
           setLastLat(pos.coords.latitude);
           setLastLng(pos.coords.longitude);
+          setLastFixAt(Date.now());
           setGeoError(null);
           consecutiveErrorsRef.current = 0;
           resolve({
@@ -162,6 +177,7 @@ export function useBackgroundLocation(
           const { latitude, longitude } = position.coords;
           setLastLat(latitude);
           setLastLng(longitude);
+          setLastFixAt(Date.now());
           const now = Date.now();
           if (now - lastUpdateRef.current >= 10000) {
             const movedEnough =
@@ -225,6 +241,7 @@ export function useBackgroundLocation(
             const { latitude, longitude } = pos.coords;
             setLastLat(latitude);
             setLastLng(longitude);
+            setLastFixAt(Date.now());
             lastUpdateRef.current = Date.now();
             const res = await updateLocation(sessionTokenRef.current || '', riderId, latitude, longitude);
             if (!isSubscribed) return;
@@ -262,6 +279,7 @@ export function useBackgroundLocation(
             if (!isSubscribed) return;
             setLastLat(data.lat);
             setLastLng(data.lng);
+            setLastFixAt(Date.now());
             setGeoError(null);
             consecutiveErrorsRef.current = 0;
           };
@@ -314,6 +332,7 @@ export function useBackgroundLocation(
             url: targetBaseUrl + '/api/rider/location',
             intervalMillis: 10000,
             distanceFilterMeters: 25,
+            stationaryHeartbeatMillis: STATIONARY_HEARTBEAT_MILLIS,
           };
           const startResult = await LocationSync.startTracking({
             ...nativeParamsRef.current,
@@ -382,6 +401,7 @@ export function useBackgroundLocation(
     setGeoError,
     lastLat,
     lastLng,
+    lastFixAt,
     getCurrentPosition,
   };
 }

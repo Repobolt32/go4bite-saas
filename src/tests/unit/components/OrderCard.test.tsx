@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('framer-motion', () => ({
   motion: {
@@ -26,6 +26,10 @@ vi.mock('@/app/actions/ownerActions', () => ({
 import { createRapidoDropUrl } from '@/app/actions/rapidoDropActions';
 import OrderCard from '@/components/owner/OrderCard';
 import { toOrderRecord, type OrderRow } from '@/types/orders';
+
+afterEach(() => {
+  cleanup();
+});
 
 function createMockOrderRow(overrides: Partial<OrderRow> = {}): OrderRow {
   return {
@@ -281,7 +285,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     }
   });
 
-  it('Rapido toggle opens and closes the unified panel with WhatsApp tools and QR', async () => {
+  it('Rapido toggle opens and closes the unified panel with owner WhatsApp tools and QR (no customer WhatsApp shortcut)', async () => {
     const order = toOrderRecord(createMockOrderRow({ order_status: 'ready', rider_id: null }));
     render(
       <OrderCard
@@ -293,7 +297,7 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /^Rapido$/i }));
     expect(await screen.findByTestId('rapido-drop-qr')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Msg Customer/i })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Msg Customer/i })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Get Address/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Close Rapido panel/i }));
     expect(screen.queryByTestId('rapido-panel')).not.toBeInTheDocument();
@@ -630,5 +634,39 @@ describe('OrderCard unified action buttons [Gap1 rev.]', () => {
     expect(badge).toHaveAttribute('title', reason);
     expect(badge.textContent).toContain('…');
     expect(badge.textContent).not.toContain(reason);
+  });
+});
+
+describe('OrderCard pickup issue readiness label', () => {
+  it('shows the pickup issue label for a preparing order awaiting readiness confirmation', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'preparing',
+        pickup_issue_at: '2027-01-01T10:00:00.000Z',
+      })
+    );
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.getByTestId('pickup-issue-label')).toHaveTextContent(
+      /Pickup issue — confirm readiness/i
+    );
+  });
+
+  it('hides the pickup issue label once readiness is reconfirmed', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({ order_status: 'preparing', pickup_issue_at: null })
+    );
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.queryByTestId('pickup-issue-label')).not.toBeInTheDocument();
+  });
+
+  it('hides the pickup issue label outside the preparing state', () => {
+    const order = toOrderRecord(
+      createMockOrderRow({
+        order_status: 'ready',
+        pickup_issue_at: '2027-01-01T10:00:00.000Z',
+      })
+    );
+    render(<OrderCard order={order} updating={false} {...baseHandlers} />);
+    expect(screen.queryByTestId('pickup-issue-label')).not.toBeInTheDocument();
   });
 });

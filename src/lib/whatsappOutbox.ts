@@ -8,6 +8,23 @@ import {
 import { buildTrackingUrl, getTrackingBaseUrl } from '@/lib/trackingToken';
 import { normalizeTenantSlug } from '@/lib/tenantSlug';
 import { recordCronHeartbeat } from '@/lib/cronHeartbeat';
+import { formatFriendlyId } from '@/lib/formatFriendlyId';
+import { CUSTOMER_UNAVAILABLE_ALERT_EVENT } from '@/lib/customerUnavailable';
+
+function buildAlertParameters(order: {
+  id?: string | null;
+  friendly_id?: string | null;
+  customer_name?: string | null;
+}): [string, string] {
+  const rawName = (order.customer_name || '').trim();
+  const firstName = rawName.split(/\s+/)[0] || 'there';
+  const orderRef = order.id
+    ? formatFriendlyId(order.friendly_id, order.id)
+    : order.friendly_id && order.friendly_id.trim()
+      ? order.friendly_id.trim()
+      : 'ORDER';
+  return [firstName, orderRef];
+}
 
 export interface WhatsAppOutboxSummary {
   claimed: number;
@@ -27,8 +44,12 @@ export interface RunWhatsAppOutboxOptions {
 }
 
 /**
- * Processes due confirmation messages from whatsapp_outbox.
- * Fails closed without claiming if WhatsApp or tracking URL is not configured.
+ * Processes due WhatsApp outbox rows: order confirmations and (#214) urgent
+ * customer-unavailable alerts.
+ *
+ * Fails closed without claiming when WhatsApp transport or no template config
+ * is available. Confirmation rows need the confirmation template + tracking
+ * base; urgent alerts need the alert template and never need a tracking URL.
  */
 export async function runWhatsAppOutbox(
   limit: number = 5,
@@ -40,8 +61,17 @@ export async function runWhatsAppOutbox(
   const hasTemplate = Boolean(process.env.WHATSAPP_TEMPLATE_NAME);
   const baseUrl = options?.baseUrl || getTrackingBaseUrl();
   const hasTrackingBase = Boolean(baseUrl);
+  const hasAlertTemplate = Boolean(
+    process.env.WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_NAME?.trim(),
+  );
+  const confirmationConfigured = hasTemplate && hasTrackingBase;
 
-  if (!isEnabled || !hasPhoneId || !hasToken || !hasTemplate || !hasTrackingBase) {
+  if (
+    !isEnabled ||
+    !hasPhoneId ||
+    !hasToken ||
+    (!confirmationConfigured && !hasAlertTemplate)
+  ) {
     return { skipped: 'not_configured' };
   }
 
@@ -50,7 +80,6 @@ export async function runWhatsAppOutbox(
     ? { p_limit: limit, p_restaurant_id: scopedTenantId }
     : { p_limit: limit };
 
-  // Atomically claim rows via RPC
   const { data: claimedRows, error: claimErr } = await supabaseAdmin.rpc(
     'claim_whatsapp_outbox',
     claimParams
@@ -72,6 +101,12 @@ export async function runWhatsAppOutbox(
 
   for (const row of claimedRows) {
     try {
+      const eventType =
+        typeof row.event_type === 'string' && row.event_type
+          ? row.event_type
+          : 'order_confirmation';
+      const isUrgentAlert = eventType === CUSTOMER_UNAVAILABLE_ALERT_EVENT;
+
       // Re-read order state to ensure fresh status and verify opt-in + tenant ownership
       const { data: order, error: orderErr } = await supabaseAdmin
         .from('orders')
@@ -105,7 +140,17 @@ export async function runWhatsAppOutbox(
         continue;
       }
 
-      // Re-check eligibility:
+      // Urgent alerts are tenant-scoped: an order without a tenant fails closed.
+      if (isUrgentAlert && !order.restaurant_id) {
+        await supabaseAdmin.rpc('finish_whatsapp_outbox', {
+          p_id: row.id,
+          p_status: 'skipped',
+          p_error: 'Tenant unavailable',
+        });
+        skipped++;
+        continue;
+      }
+
       // 1. Opt-in withdrawn
       if (order.whatsapp_opt_in !== true) {
         await supabaseAdmin.rpc('finish_whatsapp_outbox', {
@@ -152,7 +197,8 @@ export async function runWhatsAppOutbox(
         continue;
       }
 
-      // 5. Resolve tenant slug for tracking link when restaurant_id is set
+      // 5. Resolve tenant slug/status. Alerts require an active tenant but no
+      // tracking link; confirmations additionally need a valid slug.
       let tenantSlug: string | undefined;
       if (order.restaurant_id) {
         const { data: restaurant, error: tenantErr } = await supabaseAdmin
@@ -162,7 +208,12 @@ export async function runWhatsAppOutbox(
           .single();
 
         const validSlug = normalizeTenantSlug(restaurant?.slug);
-        if (tenantErr || !restaurant || restaurant.status !== 'active' || !validSlug) {
+        if (
+          tenantErr ||
+          !restaurant ||
+          restaurant.status !== 'active' ||
+          (!isUrgentAlert && !validSlug)
+        ) {
           await supabaseAdmin.rpc('finish_whatsapp_outbox', {
             p_id: row.id,
             p_status: 'skipped',
@@ -171,35 +222,111 @@ export async function runWhatsAppOutbox(
           skipped++;
           continue;
         }
-        tenantSlug = validSlug;
-      }
-
-      // Generate tracking URL
-      const trackingUrl = tenantSlug
-        ? await buildTrackingUrl(order.id, {
-            baseUrl,
-            slug: tenantSlug,
-            tenantId: order.restaurant_id,
-          })
-        : await buildTrackingUrl(order.id, baseUrl ? { baseUrl } : undefined);
-      if (!trackingUrl) {
+        tenantSlug = validSlug ?? undefined;
+      } else if (isUrgentAlert) {
         await supabaseAdmin.rpc('finish_whatsapp_outbox', {
           p_id: row.id,
-          p_status: 'failed',
-          p_error: 'Failed to generate tracking URL',
+          p_status: 'skipped',
+          p_error: 'Tenant unavailable',
         });
-        failed++;
+        skipped++;
         continue;
       }
 
-      // Build parameters
-      const parameters = buildWhatsAppOrderParameters(order, trackingUrl);
+      let sendOptions: {
+        to: string;
+        parameters: string[];
+        templateName?: string;
+        templateLang?: string;
+      };
 
-      // Send template
-      const sendResult = await sendWhatsAppTemplate({
-        to: phone,
-        parameters,
-      });
+      if (isUrgentAlert) {
+        // Tenant-aware template config: optional per-tenant override, then env.
+        let tenantTemplateName: string | null = null;
+        let tenantTemplateLang: string | null = null;
+        if (order.restaurant_id) {
+          try {
+            const { data: settings } = await supabaseAdmin
+              .from('restaurant_settings_v2')
+              .select(
+                'customer_unavailable_alert_template_name, customer_unavailable_alert_template_lang'
+              )
+              .eq('restaurant_id', order.restaurant_id)
+              .maybeSingle();
+            const cfg = settings as
+              | {
+                  customer_unavailable_alert_template_name?: string | null;
+                  customer_unavailable_alert_template_lang?: string | null;
+                }
+              | null;
+            tenantTemplateName = cfg?.customer_unavailable_alert_template_name?.trim() || null;
+            tenantTemplateLang = cfg?.customer_unavailable_alert_template_lang?.trim() || null;
+          } catch (cfgErr) {
+            logger.warn('[whatsappOutbox] tenant alert template config read failed:', cfgErr);
+          }
+        }
+
+        const envAlertTemplate =
+          process.env.WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_NAME?.trim() || null;
+        const alertTemplate = tenantTemplateName || envAlertTemplate;
+        if (!alertTemplate) {
+          await supabaseAdmin.rpc('finish_whatsapp_outbox', {
+            p_id: row.id,
+            p_status: 'failed',
+            p_error:
+              'Missing required WhatsApp urgent alert template configuration (WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_NAME)',
+          });
+          failed++;
+          continue;
+        }
+        const alertLang =
+          tenantTemplateLang ||
+          process.env.WHATSAPP_CUSTOMER_UNAVAILABLE_TEMPLATE_LANG?.trim() ||
+          process.env.WHATSAPP_TEMPLATE_LANG?.trim() ||
+          'en';
+
+        sendOptions = {
+          to: phone,
+          parameters: buildAlertParameters(order),
+          templateName: alertTemplate,
+          templateLang: alertLang,
+        };
+      } else {
+        if (!hasTemplate || !hasTrackingBase) {
+          await supabaseAdmin.rpc('finish_whatsapp_outbox', {
+            p_id: row.id,
+            p_status: 'pending',
+            p_error: 'Confirmation template configuration not available',
+            p_next_attempt_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          });
+          skipped++;
+          continue;
+        }
+
+        const trackingUrl = tenantSlug
+          ? await buildTrackingUrl(order.id, {
+              baseUrl,
+              slug: tenantSlug,
+              tenantId: order.restaurant_id,
+            })
+          : await buildTrackingUrl(order.id, baseUrl ? { baseUrl } : undefined);
+        if (!trackingUrl) {
+          await supabaseAdmin.rpc('finish_whatsapp_outbox', {
+            p_id: row.id,
+            p_status: 'failed',
+            p_error: 'Failed to generate tracking URL',
+          });
+          failed++;
+          continue;
+        }
+
+        sendOptions = {
+          to: phone,
+          parameters: buildWhatsAppOrderParameters(order, trackingUrl),
+        };
+      }
+
+      const sendResult = await sendWhatsAppTemplate(sendOptions);
 
       if (sendResult.status === 'sent') {
         await supabaseAdmin.rpc('finish_whatsapp_outbox', {

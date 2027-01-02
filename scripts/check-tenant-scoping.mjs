@@ -19,19 +19,25 @@ const TENANT_TABLES = [
   'batches',
   'categories',
   'customers',
+  // #223: dish ratings belong to one restaurant; aggregates are tenant-scoped.
+  'dish_ratings',
   'invoice_fy_counters',
   'items',
   'menu_items',
   'offers',
   // S1 order graph: every order and its money/child rows belongs to one tenant.
+  'order_daily_counters',
   'order_items',
   'order_pickup_codes',
   'order_returns',
-  // S3 customer-unreachable: the report row is tenant-owned.
+  // S3/#214 customer-unavailable: reports and the call-attempt ledger are tenant-owned.
+  'order_unreachable_call_attempts',
   'order_unreachable_reports',
   'orders',
   'payments',
   'restaurant_settings_v2',
+  // #210: per-(restaurant_id, rider_id) penalty debt balance (debt scope diverges from upstream global rider column).
+  'rider_debt_balances',
   // S2 rider membership: both tables carry restaurant_id.
   'rider_join_codes',
   'rider_memberships',
@@ -45,6 +51,8 @@ const TENANT_TABLES = [
   'restaurant_members',
   'taxes',
   'variations',
+  // #216: customer-unavailable alert rows are tenant-owned.
+  'whatsapp_outbox',
 ];
 
 // The auth module's switcher and password-change revocation read an account's
@@ -65,7 +73,23 @@ const RIDER_RPC_SURFACE = /rider|membership|pickup|deliver|dispatch|settle|locat
 // Tenant RPCs must accept p_restaurant_id. S1-02 converted order creation; each
 // later S1/S2 ticket adds its tenant-aware RPC here.
 const TENANT_RPCS = [
+  // Ticket #203: per-parcel pickup/dispatch, pickup-issue recovery,
+  // batch-safe cancellation and legacy invalid-batch normalization.
+  'cancel_order_batch_cleanup',
+  'cancel_order_batch_cleanup_v2',
+  'dispatch_order_pickup',
+  'dispatch_order_pickup_v2',
+  'normalize_invalid_prepickup_batch',
+  'normalize_invalid_prepickup_batch_v2',
+  'report_pickup_issue',
+  'report_pickup_issue_v2',
+  'verify_order_pickup_code',
+  'verify_order_pickup_code_v2',
+  // Ticket #202: automatic second-order batching acceptance.
+  'accept_second_order_batch_v2',
   'allocate_order_invoice_number',
+  // #216: customer-unavailable evidence + dispute RPCs.
+  'attach_customer_unavailable_evidence',
   // S4-08: webhook replay ledger keyed (restaurant_id, event_id).
   'claim_webhook_event',
   'finalize_webhook_event',
@@ -76,18 +100,26 @@ const TENANT_RPCS = [
   'deliver_order_leave_at_door',
   'disconnect_rider_membership',
   'dispatch_pickup_order',
+  'get_customer_unavailable_case',
+  'get_dish_rating_stats',
   'get_pending_recovery_otp',
   'issue_recovery_otp',
+  'list_expired_customer_unavailable_evidence',
   'mark_customer_reached',
+  'mark_customer_unavailable_evidence_purged',
   'open_unreachable_report',
+  'record_customer_arrival',
   'record_customer_call',
+  'record_customer_call_attempt',
   'record_pickup_code_failure',
   'record_recovery_otp_failure',
   'record_rider_location',
   'record_unreachable_retry',
   'redeem_rider_join_code',
   'resolve_customer_unreachable',
+  'set_customer_unavailable_dispute',
   'settle_rider_week',
+  'start_customer_unavailable_wait',
   'verify_delivery_code',
   'verify_pickup_code',
 ];
@@ -101,7 +133,6 @@ const DEBT_ALLOWLIST = new Map([
   ['src/app/actions/onboardingActions.ts', 'P4 (accounts/provisioning)'],
   ['src/app/actions/offerActions.ts', 'P2 (offers surface)'],
   ['src/app/actions/orderActions.ts', 'P2 (order graph)'],
-  ['src/app/actions/ratingActions.ts', 'P2 (order graph)'],
   ['src/lib/pickupCode.ts', 'P3 (upsert writes restaurant_id; close is by order id)'],
   ['src/lib/tenantDb.ts', 'gatekeeper itself'],
 ]);

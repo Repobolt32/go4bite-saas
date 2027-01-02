@@ -1,10 +1,79 @@
-# Current work — updated 2026-12-27
+# Current work — updated 2027-01-01
 
 Read this before exploring or continuing implementation. It is the cached answer to
 "where are we?", so a fresh session does not need to re-derive it from `git log`,
 `gh issue list`, and the spec. Update it at the end of each batch.
 
 ## Now
+
+- **Spec #193 — shipping 14 of 23 tickets on `feat/batch1-parity-owner-orders`
+  (PR #225, 2027-01-01):**
+  - Included: Batch 1 (#194, #197, #198, #200) plus #202 (automatic ready-only
+    batching core), #203 (per-parcel pickup dispatch, pickup issue recovery,
+    batch-safe cancellation), #205 (per-tenant batching switch + cap 1/2), #210
+    (penalty carry-forward debt balance), #214 (customer-unavailable 7-minute
+    DB-clocked wait, call attempts, location proof), #216 (private evidence
+    bucket, owner review, retention cron), #218 (visiting card + report date
+    range), #219 (tracker overhaul + poll reliability + slim Deliver tap), #222
+    (60 s stationary heartbeat JS + Android), #223 (tenant-scoped dish ratings
+    aggregate). 17 additive migrations (`20270101000001`–`20270101001800`), all
+    registered; approval-gated files untouched; no files deleted.
+  - Batch gate passed on tip `d9a2a76`: `npm run lint` (0 errors, 7 pre-existing
+    warnings), `npm run typecheck`, touched unit tests (109 files / 1545 tests
+    with `--pool forks` for jsdom isolation), `npm run test:db` (10 files /
+    71 tests), `npm run build`, `npm run verify:static`, `npm run verify:scheduler`.
+    Stale expectations in `hunt022-023.test.ts` and `bootstrapReplay.test.ts`
+    updated for #205 switch fields, #214 delivery location proof and #210
+    non-negative cash settlement.
+  - **Deferred (9 open tickets, not closed by PR #225):** #206 (destructive manual
+    batching retirement — owner confirmation required), #207/#208/#209 (batch
+    holds, guards/UI, alerts/cron), #211 (immutable earnings ledger Phase 1 —
+    committed `321324c` on `ticket/211-settlement-ledger`, unmerged), #212/#213
+    (debt surfaces, rider lock, adjustment ledger), #217 (customer-unavailable
+    guarded declaration + money path), #221 (single rider auth verification —
+    approval-gated `src/lib/auth.ts`, owner confirmation required).
+
+- **Batch 1 owner-orders parity (#193: #194, #197, #198, #200) — branch
+  `feat/batch1-parity-owner-orders` (2027-01-01):**
+  - **#194:** pickup-code confirmation now issues order + code reads in parallel and skips
+    rebuilding the confirmed order's route polyline when it already exists; rider stat reads
+    run in parallel; pickup-code entry clears immediately after a successful confirmation.
+    Daily human-readable order numbers (`PREFIX-NNNN`, per tenant + IST day, resets at IST
+    midnight, widens past 9999) via additive migration
+    `20270101000001_daily_order_friendly_id.sql` (tenant-keyed `order_daily_counters`,
+    trigger `assign_order_friendly_id` in the SECURITY DEFINER audit, blank-only backfill,
+    per-tenant/day unique index, registered in `scripts/apply_migrations.mjs`, types
+    regenerated). Shared release-window resolver `src/lib/releaseWindow.ts` (30 s, `paid_at`
+    anchor for online / `created_at` for COD) plus database clock `src/lib/dbClock.ts`
+    (`db_now()`); owner order reads/pages hide unreleased confirmed orders, fixed 30 s
+    `created_at` cutoff and `NEXT_PUBLIC_GRACE_PERIOD_MS` removed; bell timing unchanged.
+  - **#197:** owner dashboard three views (Orders | Cancelled | All Orders) over one active
+    board (`confirmed`/`preparing`/`ready`/`out_for_delivery`); readers
+    `ownerOrdersRead` / `cancelledOrdersRead` / `completedOrdersRead` with shared helpers;
+    active reader honors only active status filters, cap 50, tenant filter, uncached; client
+    polls 15 s with abort, fingerprint skip and StrictMode duplicate guard; unified Rapido
+    control (Msg Customer removed, tenant checks kept).
+  - **#198:** Cancelled view defaults to unresolved with fingerprint/`cancelled_q` search
+    (all cancelled incl. settled, 15/page, linked order/return) and pending-return cards
+    show unified Return Code countdown, confirm returned, penalty confirmation (100% or
+    custom + mandatory reason), overdue "Food not returned"; non-pending cards show a
+    read-only refund footer. Return force-close threshold unified to env-driven
+    `RETURN_FORCE_CLOSE_MINUTES` default **20** (policy change from hard-coded 120) shared by
+    card gate, action and sweep. All Orders lazily loads delivered + settled cancellations,
+    default 7 IST days, 15/page, optional `?q=`/date range, tenant-filtered, uncached,
+    server-validated; minimal date-input `ReportRangePicker` (no `react-day-picker` dep).
+  - **#200:** owner cancellation accepts released `confirmed` (DB-clock release gate),
+    `preparing`, `ready`, never `out_for_delivery`; no return/OTP/penalty; full online refund
+    once via `executeRefund` + late-capture reconciliation; frozen rider pay untouched;
+    `cancelled_by='owner'` labelled "Restaurant cancelled".
+  - **Batch gate:** lint (0 errors, 4 pre-existing warnings), typecheck, touched unit tests
+    (35 files / 350 tests), `npm run test:db` embedded-Postgres replay (2 files / 10 tests),
+    `npm run build`, `npm run verify:static`, `npm run verify:build-secrets`, and one batch
+    diff review whose findings were fixed (All Orders tab re-entry cache, tenant-prefixed
+    tab URL, uncaptured-payment refund display/unresolved predicate, server-configured
+    force-close window prop, cancelled search spinner reset, penalty input validation,
+    stale two-hour docs). Note: grouped jsdom runs on the 2-CPU machine can need
+    `--pool forks`; each touched file passes individually.
 
 - **Spec #135 implementation complete on `spec/135-integration` (2026-12-27, PR #156):**
   all remaining adoption tickets implemented on a single integration branch (`spec/135-integration`,
