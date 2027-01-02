@@ -289,9 +289,11 @@ describe('readCancelledOrders — unresolved default view', () => {
   });
 
   it('looks up a target outside the scanned rows with tenant scoping', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-01T20:00:00.000Z')); // 2027-01-02 IST
     setDb({
       orders: [
-        row({ id: 'today-only', friendly_id: 'A-1' }),
+        row({ id: 'today-only', friendly_id: 'A-1', created_at: '2027-01-02T09:00:00.000Z' }),
         row({ id: 'older-target', friendly_id: 'A-OLD', created_at: '2026-12-20T09:00:00.000Z', payment_status: 'refunded' }),
         row({ id: 'other-tenant-target', restaurant_id: TENANT_B, friendly_id: 'B-OLD' }),
       ],
