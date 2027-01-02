@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   mockFrom: vi.fn(),
@@ -241,6 +241,10 @@ function offerScript(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Fixtures share NOW_ISO with the mocked db_now RPC; isOrderStale falls back
+  // to Date.now(), so pin the wall clock too (without faking async timers).
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW_MS);
   clearTripRouteCaches();
   mocks.verifyAdminSession.mockResolvedValue({ success: false });
   mocks.verifyRiderToken.mockResolvedValue({
@@ -254,6 +258,10 @@ beforeEach(() => {
   mocks.getRiderPayoutConfig.mockResolvedValue(PAYOUT_CONFIG);
   mocks.isAutomaticBatchingEnabled.mockResolvedValue(true);
   mockRpc();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('getOffersForRider automatic second-order offer', () => {
