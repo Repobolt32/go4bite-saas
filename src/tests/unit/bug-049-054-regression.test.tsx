@@ -5,6 +5,16 @@ import { join } from 'node:path';
 
 const mockGetRiderLocation = vi.fn();
 
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({
+    refresh: vi.fn(),
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    prefetch: vi.fn(),
+  }),
+}));
+
 vi.mock('@/app/actions/trackActions', () => ({
   getRiderLocationForOrder: (...args: unknown[]) => mockGetRiderLocation(...args),
 }));
